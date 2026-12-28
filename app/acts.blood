@@ -257,6 +257,10 @@ fn State.act(mut s: State, move a: Act, reach: Reach, flags: Vec<std.sync.Atomic
             if s.prefs is .None { s.open_prefs() }
             if s.prefs is .Some(_) { s.pref_act(.Add) }
         }
+        .ToolServers => {
+            if s.prefs is .None { s.open_prefs() }
+            if s.prefs is .Some(_) { if s.settings.tool_server.is_empty() { s.pref_act(.AddTool) } else { s.prefs = .Some(Prefs { focus: .Tool(0) }) } }
+        }
         .Compact => if s.page.running || s.page.sending is .Some(_) { s.say = .Some("Wait for the reply, or stop it, to compact the chat") } else if here.is_empty() { s.say = .Some("There is nothing to compact yet") } else {
             s.page.stick = true
             s.page.sending = .Some(Outgoing { text: "", pictures: [], compact: true })
@@ -329,7 +333,11 @@ fn State.switch_access(mut s: State, root: str) needs { std.sys.Fs, std.sys.Cloc
         return
     }
     s.page.full = on
+    s.end_servers(s.page.id)
 }
+
+/// Ends a chat's tool servers. The next call starts them again, as things are then.
+fn State.end_servers(mut s: State, id: str) { if !id.is_empty() { s.wants.end_servers.push((s.shelf.home_of(id), "")) } }
 
 /// Adds one event to a chat that is not running.
 fn log_event(root: str, id: str, move e: hemo.Event) -> bool needs { std.sys.Fs, std.sys.Clock } {
@@ -365,6 +373,7 @@ fn State.move_chat(mut s: State, root: str, id: str, project: str) needs { std.s
     let folder = if to.is_empty() { own } else { to }
     c.project = project.clone()
     s.keep_card(c)
+    s.end_servers(id)
     s.each_page(id) { mut p =>
         p.folder = folder.clone()
         p.log.folder = folder.clone()
@@ -453,6 +462,7 @@ fn State.trash(mut s: State, id: str, reach: Reach) needs { std.sys.Fs, Shim } {
         let blank = s.fresh("")
         s.show(move blank)
     }
+    s.end_servers(id)
     s.say = .Some("Moved to the Trash")
 }
 

@@ -12,6 +12,8 @@ pub enum Show {
     /// Tokens in the last request and its reply.
     Usage { prompt: u64, completion: u64 }
     Notice(str)
+    /// The model gets this from now on, besides what it had.
+    Given(Context)
     /// The older part of the chat is being summarized, then what came of it.
     Compacting
     Compacted(Context)

@@ -1,16 +1,18 @@
-/// The settings screen: servers, their models, and the way to the system prompt. It is one list of
+/// The settings screen: servers, their models, tool servers, and the way to the system prompt. It is one list of
 /// cells, from which drawing, clicks, the Tab order and the test dump all follow.
 namespace app
 
 /// Something the keyboard can stop at. Models are counted within the provider shown.
 @derive(Copy, Eq, Show)
-pub enum Stop { Back, Provider(u64), Add, Prompt, Percent, Url, Key, Context(u64), Sees(u64), Remove }
+pub enum Stop { Back, Provider(u64), Add, Prompt, Percent, Url, Key, Context(u64), Sees(u64), Remove, Tool(u64), AddTool, Command, Name, Folder, On }
 
 pub struct Cell { pub col: u64, pub text: str, pub tone: Tone = .Text, pub stop: Option<Stop> = .None, pub cols: u64 = 0 }
 
 pub struct Prefs {
     /// The provider being edited, or `.None` for the first screen.
     pub at: Option<u64> = .None
+    /// The tool server being edited. Never both.
+    pub tool: Option<u64> = .None
     pub focus: Stop = .Add
     /// The text being edited, when `focus` is a field, and what it was.
     pub box: Composer = Composer {}
@@ -27,17 +29,30 @@ pub struct Prefs {
     pub scroll: f32 = 0.0
 }
 
-/// A change to the settings, made by the loop because it writes to disk.
+/// Whether it shows one server, of either kind.
+fn Prefs.inside(p: Prefs) -> bool { p.at is .Some(_) || p.tool is .Some(_) }
+
+/// A change to the settings, made by the loop because it writes to disk. `provider` counts tool servers for their fields.
 pub enum Change { Text { provider: u64, stop: Stop, text: str }, Press(Stop) }
 
 priv const PREF_LINE: f32 = 26.0
 /// Where the fields start.
 priv const FIELD: u64 = 10
+/// The same for a tool server, whose labels are longer.
+priv const TOOL_FIELD: u64 = 19
 priv const SIZE_COLS: u64 = 10
 
-fn is_field(s: Stop) -> bool { s is .Percent | .Url | .Key | .Context(_) }
+fn is_field(s: Stop) -> bool { s is .Percent | .Url | .Key | .Context(_) | .Command | .Name | .Folder }
+fn is_tool_field(s: Stop) -> bool { s is .Command | .Name | .Folder }
 
-fn field_text(s: hemo.Settings, at: Option<u64>, stop: Stop) -> str {
+fn field_text(s: hemo.Settings, p: Prefs, stop: Stop) -> str {
+    let at = p.at
+    if is_tool_field(stop) {
+        let .Some(k) = p.tool else { return "" }
+        if k >= s.tool_server.len() { return "" }
+        let x: view hemo.ToolServer = s.tool_server[k]
+        return match stop { .Command => x.command.clone(), .Name => x.name.clone(), _ => x.folder.clone() }
+    }
     if stop == .Percent { return if s.compact_at > 0 { "${s.compact_at}" } else { "" } }
     let .Some(i) = at else { return "" }
     if i >= s.provider.len() { return "" }
@@ -50,6 +65,7 @@ fn field_text(s: hemo.Settings, at: Option<u64>, stop: Stop) -> str {
 
 /// The screen as rows of cells, for a window `cols` wide.
 pub fn Prefs.rows(p: Prefs, s: hemo.Settings, cols: u64) -> Vec<Vec<Cell>> {
+    if p.tool is .Some(k) { return p.tool_rows(s, k, cols) }
     let out: Vec<Vec<Cell>> = []
     let .Some(i) = p.at else {
         out.push([Cell { col: 0, text: "Servers", tone: .Head }])
@@ -62,6 +78,18 @@ pub fn Prefs.rows(p: Prefs, s: hemo.Settings, cols: u64) -> Vec<Vec<Cell>> {
             ])
         }
         out.push([Cell { col: 2, text: "+ Add a server", tone: .Title, stop: .Some(.Add), cols: cols - 4 }])
+        out.push([])
+        out.push([Cell { col: 0, text: "Tool servers", tone: .Head }])
+        for k in 0..s.tool_server.len() {
+            let x: view hemo.ToolServer = s.tool_server[k]
+            let n = x.tool.len()
+            let room = cols - std.num.min(cols, 29)
+            out.push([
+                Cell { col: 2, text: cut(x.name, 24), tone: if x.on { .Bold } else { .Dim }, stop: .Some(.Tool(k)), cols: cols - 4 }
+                Cell { col: 28, text: cut("${if x.on { "$n ${if n == 1 { "tool" } else { "tools" }}" } else { "off" }}  ·  ${x.command}", room), tone: .Dim }
+            ])
+        }
+        out.push([Cell { col: 2, text: "+ Add a tool server", tone: .Title, stop: .Some(.AddTool), cols: cols - 4 }])
         out.push([])
         out.push([Cell { col: 0, text: "System prompt", tone: .Head }])
         out.push([Cell { col: 2, text: "Edit the system prompt", stop: .Some(.Prompt), cols: cols - 4 }])
@@ -112,6 +140,37 @@ pub fn Prefs.rows(p: Prefs, s: hemo.Settings, cols: u64) -> Vec<Vec<Cell>> {
     out
 }
 
+/// The page of one tool server.
+fn Prefs.tool_rows(p: Prefs, s: hemo.Settings, k: u64, cols: u64) -> Vec<Vec<Cell>> {
+    let out: Vec<Vec<Cell>> = []
+    if k >= s.tool_server.len() { return out }
+    let x: view hemo.ToolServer = s.tool_server[k]
+    let wide = std.num.clamp(cols - std.num.min(cols, TOOL_FIELD + 1), 10, 100)
+    out.push([Cell { col: 0, text: "‹ All settings", tone: .Link, stop: .Some(.Back), cols: 14 }])
+    out.push([])
+    for (label, text, hint, stop) in [
+        ("Command", x.command.clone(), "As in a terminal, such as npx -y some-server", Stop.Command), ("Name", x.name.clone(), "From the command", Stop.Name)
+        ("Can also write in", x.folder.clone(), "Only the chat's folder", Stop.Folder)
+    ] {
+        out.push([Cell { col: 0, text: label.clone(), tone: .Dim }, Cell { col: TOOL_FIELD, text: if text.is_empty() { hint.clone() } else { text.clone() }, tone: if text.is_empty() { .Dim } else { .Text }, stop: .Some(stop), cols: wide }])
+    }
+    out.push([Cell { col: 0, text: "On", tone: .Dim }, Cell { col: TOOL_FIELD, text: if x.on { "[x]" } else { "[ ]" }, stop: .Some(.On), cols: 3 }])
+    out.push([Cell { col: TOOL_FIELD, text: p.why.clone(), tone: .Warn }])
+    out.push([Cell { col: 0, text: "Tools", tone: .Head }, Cell { col: 7, text: cut("The model sees only these lines until it loads one.", cols - std.num.min(cols, 8)), tone: .Dim }])
+    let names: u64 = 10
+    for t in x.tool { names = std.num.max(names, text_cols(t.name)) }
+    names = std.num.min(names, cols / 2)
+    for t in x.tool {
+        let about = if t.about.is_empty() { "" } else { t.about.lines()[0].clone() }
+        out.push([Cell { col: 0, text: cut(t.name, names) }, Cell { col: names + 2, text: cut(about, cols - std.num.min(cols, names + 3)), tone: .Dim }])
+    }
+    let state = if p.reading { "Starting it…" } else if !p.read_problem.is_empty() { p.read_problem.clone() } else if x.tool.is_empty() && !x.command.is_empty() { "It offers no tools." } else { "" }
+    if !state.is_empty() { for l in lines_of(state, std.num.max(cols, 10)) { out.push([Cell { col: 0, text: state[l.start..l.end].clone(), tone: if p.reading { .Dim } else { .Warn } }]) } }
+    out.push([])
+    out.push([Cell { col: 0, text: if p.sure { "Press again to remove it" } else { "Remove this tool server" }, tone: .Removed, stop: .Some(.Remove), cols: 38 }])
+    out
+}
+
 /// Tab and Shift-Tab, and the arrows.
 @derive(Copy, Eq)
 pub enum Way { Next, Back, Up, Down }
@@ -158,7 +217,7 @@ fn State.pref_go(mut s: State, to: Stop) {
     s.pref_keep(p)
     p.focus = to
     p.sure = p.sure && to is .Remove
-    p.before = field_text(s.settings, p.at, to)
+    p.before = field_text(s.settings, p, to)
     p.box = Composer { text: p.before.clone(), cols: 100000 }
     if p.refused is .Some(r) && r.0 == to { p.box.text = r.1.clone() }
     p.box.select_all()
@@ -177,7 +236,7 @@ fn State.pref_go(mut s: State, to: Stop) {
 /// Asks the loop to save the field being edited, if it was changed.
 fn State.pref_keep(mut s: State, p: Prefs) {
     if !is_field(p.focus) || p.box.text == p.before { return }
-    if p.at is .Some(_) || p.focus == .Percent { s.wants.acts.push(.Pref(.Text { provider: p.at ?? 0, stop: p.focus, text: p.box.text.clone() })) }
+    if p.inside() || p.focus == .Percent { s.wants.acts.push(.Pref(.Text { provider: p.at ?? p.tool ?? 0, stop: p.focus, text: p.box.text.clone() })) }
 }
 
 fn State.pref_key(mut s: State, key: ui.KeyIn, m: ui.Mods) {
@@ -188,7 +247,7 @@ fn State.pref_key(mut s: State, key: ui.KeyIn, m: ui.Mods) {
         .Escape => {
             // Out of a provider first, then out of the settings.
             s.pref_go(focus)
-            s.wants.acts.push(if p.at is .Some(_) { .Pref(.Press(.Back)) } else { .Settings })
+            s.wants.acts.push(if p.inside() { .Pref(.Press(.Back)) } else { .Settings })
         }
         .Tab | .Up | .Down => s.pref_go(next_stop(p.rows(s.settings, s.pref_cols()), focus, if key is .Up { .Up } else if key is .Down { .Down } else if m.shift { .Back } else { .Next }))
         .Enter if field => s.pref_go(next_stop(p.rows(s.settings, s.pref_cols()), focus, .Next))
@@ -306,6 +365,13 @@ fn State.pref_flush(mut s: State) needs { std.sys.Fs, std.sys.Clock, hemo.Keyrin
 fn State.drop_blank(mut s: State) needs { std.sys.Fs, hemo.Keyring } {
     let i = s.settings.provider.len()
     let some = false
+    for k in 0..s.settings.tool_server.len() {
+        let at = s.settings.tool_server.len() - 1 - k
+        if !s.settings.tool_server[at].command.is_empty() { continue }
+        let _: Option<hemo.ToolServer> = try s.settings.tool_server.remove(at)
+        some = true
+        break
+    }
     while i > 0 {
         i -= 1
         if !s.settings.provider[i].base_url.is_empty() || !s.settings.provider[i].model.is_empty() { continue }
@@ -323,7 +389,7 @@ fn State.remove_provider(mut s: State, i: u64) needs { hemo.Keyring } {
 fn State.change(mut s: State, c: Change) needs { std.sys.Fs, std.sys.Clock, hemo.Keyring } {
     match c {
         .Text { provider, stop, text } => {
-            if stop != .Percent && provider >= s.settings.provider.len() { return }
+            if stop != .Percent && provider >= (if is_tool_field(stop) { s.settings.tool_server.len() } else { s.settings.provider.len() }) { return }
             let why = s.set_field(provider, stop, text.trim().clone())
             if s.prefs is .Some(p) {
                 let q = p.clone()
@@ -334,6 +400,7 @@ fn State.change(mut s: State, c: Change) needs { std.sys.Fs, std.sys.Clock, hemo
             if why.is_empty() {
                 s.keep_settings()
                 if stop is .Url | .Key { s.read_models(provider) }
+                if stop is .Command | .Folder { s.check_server(provider) }
             }
         }
         .Press(stop) => s.pref_act(stop)
@@ -368,9 +435,34 @@ fn State.set_field(mut s: State, i: u64, stop: Stop, text: str) -> str needs { s
             let .Some(n) = hemo.parse_size(text) else { return "Write the context as a number of tokens, such as 131072 or 128k." }
             if k < s.settings.provider[i].model.len() { s.settings.provider[i].model[k].context = if n == s.settings.provider[i].model[k].server_context { 0 } else { n } }
         }
+        .Command => {
+            if text.is_empty() { return "A tool server needs a command." }
+            s.settings.tool_server[i].command = text.clone()
+            if s.settings.tool_server[i].name.is_empty() { s.settings.tool_server[i].name = s.free_tool_name(text) }
+        }
+        .Name => {
+            if text.is_empty() { return "A tool server needs a name." }
+            // The model calls its tools by this name.
+            if hemo.clean_name(text) != text { return "Use only letters, digits, dashes and underscores." }
+            for k in 0..s.settings.tool_server.len() { if k != i && s.settings.tool_server[k].name == text { return "Another tool server has that name." } }
+            let old = std.mem.replace(mut s.settings.tool_server[i].name, text.clone())
+            s.wants.end_servers.push(("", old))
+        }
+        .Folder => s.settings.tool_server[i].folder = text.clone()
         _ => {}
     }
     ""
+}
+
+/// A name for a new tool server: the program its command runs, with a number if another has that.
+fn State.free_tool_name(s: State, command: str) -> str {
+    let base = hemo.clean_name(file_name(command.trim().split(" ")[0].replace("\"", "").replace("'", "")))
+    if base.is_empty() { base = "tools" }
+    for n in 1..1000u64 {
+        let name = if n == 1 { base.clone() } else { "$base-$n" }
+        if !s.settings.tool_server.any({ x => x.name == name }) { return name }
+    }
+    base
 }
 
 /// A name for a new server: its host and port, with a number if another has that.
@@ -395,12 +487,40 @@ fn State.pref_act(mut s: State, stop: Stop) needs { std.sys.Fs, hemo.Keyring } {
             s.settings.provider.push(hemo.ProviderRow { name: "", base_url: "" })
             s.open_provider(s.settings.provider.len() - 1)
         }
+        .Tool(k) => s.open_tool(k)
+        .AddTool => {
+            s.settings.tool_server.push(hemo.ToolServer {})
+            s.open_tool(s.settings.tool_server.len() - 1)
+        }
+        .Back if p.tool is .Some(_) => {
+            let was = s.settings.tool_server.len()
+            s.drop_blank()
+            s.prefs = .Some(Prefs { focus: if s.settings.tool_server.len() < was { .AddTool } else { .Tool(p.tool ?? 0) } })
+        }
         .Back => {
             let was = s.settings.provider.len()
             s.drop_blank()
             s.prefs = .Some(Prefs { focus: if s.settings.provider.is_empty() || s.settings.provider.len() < was { .Add } else { .Provider(at) } })
         }
         _ => {}
+    }
+    if p.tool is .Some(k) && k < s.settings.tool_server.len() {
+        if stop is .On {
+            let on = !s.settings.tool_server[k].on
+            s.settings.tool_server[k].on = on
+            if !on { s.wants.end_servers.push(("", s.settings.tool_server[k].name.clone())) }
+            s.keep_settings()
+        } else if stop is .Remove {
+            let q = p.clone()
+            q.sure = true
+            if p.sure {
+                let gone: Option<hemo.ToolServer> = try s.settings.tool_server.remove(k)
+                if gone is .Some(x) && !x.name.is_empty() { s.wants.end_servers.push(("", x.name.clone())) }
+                s.keep_settings()
+                q = Prefs { focus: .AddTool }
+            }
+            s.prefs = .Some(move q)
+        }
     }
     if p.at is .None || at >= s.settings.provider.len() { return }
     match stop {
@@ -430,6 +550,44 @@ fn State.open_provider(mut s: State, i: u64) {
     s.prefs = .Some(Prefs { at: .Some(i), focus: .Url })
     s.pref_go(.Url)
     s.read_models(i)
+}
+
+fn State.open_tool(mut s: State, k: u64) {
+    if k >= s.settings.tool_server.len() { return }
+    s.prefs = .Some(Prefs { tool: .Some(k), focus: .Command })
+    s.pref_go(.Command)
+    s.check_server(k)
+}
+
+/// Asks the loop to start a tool server, to see that it works and what it offers.
+fn State.check_server(mut s: State, k: u64) {
+    if s.settings.tool_server[k].command.is_empty() { return }
+    if !s.wants.check.contains(k) { s.wants.check.push(k) }
+    if s.prefs is .Some(p) && p.tool == .Some(k) {
+        let q = p.clone()
+        q.reading = true
+        q.read_problem = ""
+        s.prefs = .Some(q)
+    }
+}
+
+/// Takes in what a tool server offers, unless its settings have changed since it was started.
+fn State.hear_server(mut s: State, asked: hemo.ToolServer, got: Result<hemo.ToolServer, str>) needs { std.sys.Fs } {
+    for i in 0..s.settings.tool_server.len() {
+        let x: view hemo.ToolServer = s.settings.tool_server[i]
+        if x.command != asked.command || x.folder != asked.folder { continue }
+        if got is .Ok(now) {
+            s.settings.tool_server[i].about = now.about.clone()
+            s.settings.tool_server[i].tool = now.tool.clone()
+            s.keep_settings()
+        }
+        if s.prefs is .Some(p) && p.tool == .Some(i) {
+            let q = p.clone()
+            q.reading = false
+            q.read_problem = match got { .Ok(_) => "", .Err(why) => why.clone() }
+            s.prefs = .Some(q)
+        }
+    }
 }
 
 /// Asks the loop to read a provider's models from its server.

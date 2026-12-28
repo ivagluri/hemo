@@ -8,6 +8,8 @@ pub struct Setup {
     pub model: Model
     pub effort: str = ""
     pub place: Place
+    /// The tool servers in the settings.
+    pub servers: Vec<ToolServer> = []
     /// Paths of pictures to send with the message.
     pub attached: Vec<str> = []
     /// Compacts the chat when it reaches this much of the context, in percent. 0 is never.
@@ -30,9 +32,9 @@ const HOUR_MS: u64 = 3600000
 
 /// Runs one turn. Fails only when the chat log can't be written, because going on would lose work.
 pub fn run_turn(move c: Chat, move s: Setup, text: str) -> Turn
-    needs { http.Client, std.sys.Fs, std.sys.Process, std.sys.Clock, Sandbox, Front } fails { std.sys.IoError } {
+    needs { http.Client, std.sys.Fs, std.sys.Process, std.sys.Clock, Sandbox, Front, Servers } fails { std.sys.IoError } {
     c.say(Message { text: text.clone(), pictures: s.attached.clone() })?
-    let tools = tool_list(s.model.images)
+    let tools = c.tools(s.model.images)
     let tries: u64 = 0
     let steps: u64 = 0
     // How often each call has given each result in this turn.
@@ -92,6 +94,8 @@ pub fn run_turn(move c: Chat, move s: Setup, text: str) -> Turn
             continue
         }
         let skip = false
+        let have = loaded_in(tools)
+        let fresh: Vec<str> = []
         for call in calls {
             let from = std.perf.now_ns()
             let out = if Front.stopped() { Outcome { text: "Stopped by the user before this ran.", failed: true } } else if skip {
@@ -101,7 +105,7 @@ pub fn run_turn(move c: Chat, move s: Setup, text: str) -> Turn
                 Front.show(.ToolStart { call: call.clone(), line: describe(call) })
                 s.place.serial = c.events.len()
                 s.place.full_access = c.is_full_access()
-                run_tool(s.place, call)
+                run_call(s, call, have, mut fresh)
             }
             let what = "${call.name}\n${call.args}\n${out.text}"
             let same = (seen.lookup(what) ?? 0) + 1
@@ -121,11 +125,34 @@ pub fn run_turn(move c: Chat, move s: Setup, text: str) -> Turn
             // Every call needs a result before the person's message can follow, so the rest get one without running.
             skip = skip || Front.waiting()
         }
+        // After the whole batch, because nothing may come between a call and its result.
+        if !fresh.is_empty() {
+            for name in fresh { have.push(name.clone()) }
+            let before = move tools
+            tools = tools_for(s.servers, have, s.model.images)
+            c.append(Event { kind: "tools", name: LOADER, text: tools.clone() })?
+            if context_changes("", "", before, tools) is .Some(x) { Front.show(.Given(x)) }
+        }
         if score >= CIRCLING && !skip {
             return Turn { chat: move c, end: .Failed("Stopped: the model kept repeating the same calls and getting the same results. Send a message to go on.") }
         }
     }
     Turn { chat: move c, end: .Failed("Stopped after ${s.max_steps} steps in one turn. Send a message to go on.") }
+}
+
+/// Runs one call: loading tools, a server's tool, or one of Hemo's own.
+fn run_call(s: Setup, call: Call, have: Vec<str>, mut fresh: Vec<str>) -> Outcome needs { std.sys.Fs, std.sys.Process, Sandbox, Front, Servers } {
+    if call.name == LOADER && !s.servers.is_empty() { return choose_tools(s.servers, have, call.args, mut fresh) }
+    let .Some((i, k)) = find_tool(s.servers, call.name) else { return run_tool(s.place, call) }
+    if !have.contains(call.name) && !fresh.contains(call.name) {
+        // Small models skip the step. Without the description the arguments were a guess.
+        fresh.push(call.name.clone())
+        return Outcome { text: "${call.name} was not loaded, so this did not run. It is loaded now: read its description, then call it again.", failed: true }
+    }
+    match Servers.call(s.servers[i], s.servers[i].tool[k].name, call.args, s.place) {
+        .Ok(raw) => server_outcome(s.place, raw)
+        .Err(why) => Outcome { text: why.clone(), failed: true }
+    }
 }
 
 /// Adds what the person said to the chat. A picture that can't be used is said to be missing.

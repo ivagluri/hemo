@@ -77,7 +77,7 @@ try:
     saved = T + "/data/System prompt.md"
     assert not os.path.exists(saved)
     d = play([
-        "type half a message", "key , cmd", "sleep 50", "key down", "key down", "key enter", "sleep 200", dump("edit"), f"shot {SHOTS}/7-prompt.png", "type EXTRA", "key escape", "sleep 50", dump("warn"),
+        "type half a message", "key , cmd", "sleep 50", "key down", "key down", "key down", "key enter", "sleep 200", dump("edit"), f"shot {SHOTS}/7-prompt.png", "type EXTRA", "key escape", "sleep 50", dump("warn"),
         "type  MORE", "key escape", "sleep 50", dump("warn2"), "key escape", "sleep 50", dump("left"),
         "key a cmd", "type /prompt", "key enter", "sleep 200", "key a cmd", "type Be a pirate.\\nAlways.", "key s cmd", "sleep 200", dump("saved"),
         "type hello", "key enter", "wait",
@@ -132,7 +132,7 @@ try:
     system = asked()[-1][0]["content"]
     assert system.index("Root rules.") < system.index("Package rules.") < system.index("Working folder: "), system
     rows = d["read"][1]
-    line = "None|Context: system prompt, ../AGENTS.md, CLAUDE.md, folder and date (about "
+    line = "None|Context: system prompt, ../AGENTS.md, CLAUDE.md, folder and date, 5 tools (about "
     assert rows.count("Context: ") == 1 and rows.index(line) < rows.index("User|hello") and "Root rules." not in rows, rows
     # Opened, it holds exactly what was sent, and the switches for thinking and output leave it alone.
     for x in (d["open"][1], d["still"][1]):

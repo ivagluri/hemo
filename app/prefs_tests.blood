@@ -15,6 +15,20 @@ test "Tab goes through every stop and round, arrows keep to a column" {
     assert app.next_stop(rows, .Back, .Up) == .Back && app.next_stop(rows, .Remove, .Down) == .Remove
 }
 
+test "a tool server's page has its own stops, and its cells don't overlap" {
+    let s = hemo.Settings { tool_server: [hemo.ToolServer { name: "a", command: "run it", tool: [hemo.ServerTool { name: "a_tool_with_quite_a_long_name", about: "What it does, at some length, on one line.\nMore." }] }] }
+    let p = app.Prefs { tool: .Some(0) }
+    let at = app.Stop.Back
+    let seen: Vec<app.Stop> = []
+    for _ in 0..6 { seen.push(at); at = app.next_stop(p.rows(s, 100), at, .Next) }
+    assert seen == [app.Stop.Back, .Command, .Name, .Folder, .On, .Remove] && at == .Back
+    for cols in 46..140u64 {
+        for q in [app.Prefs {}, app.Prefs { tool: .Some(0) }] {
+            for r in q.rows(s, cols) { for i in 1..r.len() { assert r[i - 1].col + app.text_cols(r[i - 1].text) <= r[i].col } }
+        }
+    }
+}
+
 test "cells never overlap, however narrow the window" {
     for cols in 46..140u64 {
         for at in [Option<u64>.None, .Some(0)] {

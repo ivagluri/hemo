@@ -45,6 +45,7 @@ layer Terminal(stop: std.sync.Shared<std.sync.Atomic<bool>>, color: bool): hemo.
                 if failed { out.push("  (failed)\n") }
                 note(out, color)
             }
+            .Given(x) => note("${x.line}\n", color)
             .Notice(t) => note("\n$t\n", color)
             .Compacting => note("\nCompacting the chat…\n", color)
             .Compacted(x) => note("${x.line}\n", color)
@@ -207,6 +208,8 @@ fn go(args: Vec<str>) -> u8
     if o.full && !chat.is_full_access() { chat.append(hemo.Event { kind: "mode", text: "full" })? }
     put("Chat ${chat.id}  ·  $name  ·  $folder  ·  ${if chat.is_full_access() { "full access" } else { "sandboxed" }}\n")
 
+    let pool = std.sync.Mutex.new(Vec.new_linear<hemo.Running>())
+    defer hemo.end_all(std.sync.Mutex.into_inner(move pool))
     let once = !o.message.is_empty()
     let text = o.message.clone()
     let code: u8 = 0
@@ -226,18 +229,19 @@ fn go(args: Vec<str>) -> u8
             if text.starts_with("/") { put("Commands: /permission, /quit\n"); continue }
         }
         chat.use_prompt(hemo.load_prompt(data)?)?
+        chat.use_tools(settings.tool_server, row.sees())?
         if chat.new_context() is .Some(x) { put("${x.line}\n") }
         let setup = hemo.Setup {
             base_url: provider.base_url.clone(), key: key.clone()
             model: hemo.Model { id: row.id.clone(), context: row.size(), images: row.sees() }
-            compact_at: settings.compact_at
+            compact_at: settings.compact_at, servers: settings.tool_server.clone()
             effort: if o.effort.is_empty() { settings.effort.clone() } else { o.effort.clone() }
             place: hemo.Place {
                 folder: folder.clone(), roots: hemo.writable_roots(folder), chat_dir: chat.dir.clone(), hemo: std.sys.Fs.resolve(data)?, home: home.clone()
                 env: hemo.tool_env(settings)
             }
         }
-        let done = watched_turn(move chat, move setup, text)?
+        let done = watched_turn(move chat, move setup, text, pool)?
         chat = move done.chat
         code = match done.end {
             .Done => { put("\n"); 0 }
@@ -252,7 +256,7 @@ fn go(args: Vec<str>) -> u8
 struct Job { chat: hemo.Chat, setup: hemo.Setup, text: str }
 
 /// Runs a turn on another thread while this one waits for Ctrl-C.
-fn watched_turn(move chat: hemo.Chat, move setup: hemo.Setup, text: str) -> hemo.Turn
+fn watched_turn(move chat: hemo.Chat, move setup: hemo.Setup, text: str, pool: std.sync.Mutex<Vec<hemo.Running>>) -> hemo.Turn
     needs { http.Client, hemo.Sandbox, std.tasks.Tasks, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Signals }
     fails { std.sys.IoError } {
     let watcher = std.sys.Signals.open([.Int, .Term])?
@@ -270,7 +274,7 @@ fn watched_turn(move chat: hemo.Chat, move setup: hemo.Setup, text: str) -> hemo
         let turn = fork {
             defer finished.store(true, .Release)
             let .Ok(job) = jobs.try_recv() else { fail std.sys.io(.Invalid, "chat") }
-            provide { Terminal(stop, color) } { hemo.run_turn(move job.chat, move job.setup, job.text)? }
+            provide { Terminal(stop, color), hemo.Servers.Pool(pool) } { hemo.run_turn(move job.chat, move job.setup, job.text)? }
         }
         while !finished.load(.Acquire) {
             let got = std.sys.Signals.wait(watcher, .Some(50000000)) catch { _ => .None }

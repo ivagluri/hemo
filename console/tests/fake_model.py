@@ -106,6 +106,10 @@ class H(BaseHTTPRequestHandler):
                 for i, (name, args) in enumerate(calls):
                     self.event({"tool_calls": [{"index": i, "id": f"c{i}", "function": {"name": name, "arguments": json.dumps(args)}}]})
                 self.event({}, "tool_calls")
+            elif ask.startswith("mcp ") and msgs[-1]["role"] != "assistant" and (steps := json.loads(ask[4:])) and (n := sum(m["role"] == "assistant" for m in msgs[max(i for i, m in enumerate(msgs) if m["role"] == "user" and m["content"] == ask):])) < len(steps):
+                # `mcp [[NAME, ARGS], ...]` makes these calls, one after the other.
+                call = {"index": 0, "id": f"m{len(msgs)}", "function": {"name": steps[n][0], "arguments": json.dumps(steps[n][1])}}
+                self.event({"tool_calls": [call]}, "tool_calls")
             elif ask.startswith("run ") and not answered:
                 call = {"index": 0, "id": "c1", "function": {"name": "bash", "arguments": json.dumps({"command": ask[4:]})}}
                 self.event({"reasoning_content": "Let me run that."})

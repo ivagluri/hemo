@@ -8,6 +8,10 @@ pub enum Work {
     Models { provider: hemo.ProviderRow, key: str }
     /// Ask the login shell for its `PATH`.
     Path
+    /// Start a tool server to see that it works and what it offers.
+    Check { server: hemo.ToolServer, env: Vec<str> }
+    /// End tool servers that wait: those of a chat, by its directory, and with a name. `""` is any.
+    EndServers { dir: str, name: str }
 }
 
 /// One message to answer. The chat is opened from its log each time, so nothing is shared between threads.
@@ -30,6 +34,7 @@ pub struct Job {
     pub provider: hemo.ProviderRow
     pub model: hemo.ModelRow
     pub effort: str
+    pub servers: Vec<hemo.ToolServer>
     /// The environment for tools.
     pub env: Vec<str>
     /// The API key from the environment, if that is where it comes from.
@@ -54,6 +59,8 @@ pub enum Said {
     Took { ids: Vec<u64>, text: str, pictures: Vec<str> }
     Models { provider: hemo.ProviderRow, got: Result<Vec<hemo.Listed>, str> }
     Path(Option<str>)
+    /// What a tool server offers, or why it could not be started.
+    Server { asked: hemo.ToolServer, got: Result<hemo.ToolServer, str> }
 }
 
 /// A message for a reply that is being written. Whoever takes it out of the mailbox has it alone: the engine to
@@ -91,6 +98,8 @@ pub const WAKE: u64 = 0x4002
 
 /// How many messages can have a flag at once. Far more than there are threads for.
 pub const FLAGS: u64 = 4096
+/// One more flag, for work that only quitting stops.
+pub const QUIT: u64 = FLAGS
 /// What a flag can hold, set by the window and read by the engine.
 pub const STOP: u64 = 1
 pub const YES: u64 = 2
@@ -141,6 +150,15 @@ layer Desk(news: std.sync.Channel<News>, flag: std.sync.Atomic<u64>, mail: std.s
     }
 }
 
+/// Runs tool servers from the pool, and reports what a newly started one offers.
+layer Hands(news: std.sync.Channel<News>, pool: std.sync.Mutex<Vec<hemo.Running>>, host: u64): hemo.Servers needs { Wake, std.sys.Fs, std.sys.Process, hemo.Sandbox, hemo.Front } {
+    fn call(server: hemo.ToolServer, tool: str, args: str, place: hemo.Place) -> Result<str, str> {
+        let done = hemo.call_server(pool, server, tool, args, place)
+        if done.learned is .Some(x) { tell(news, host, 0, .Server { asked: server.clone(), got: .Ok(x.clone()) }) }
+        done.got
+    }
+}
+
 /// Messages as one, with a blank line between.
 pub fn join_texts(texts: Vec<str>) -> str {
     let some: Vec<str> = []
@@ -148,7 +166,7 @@ pub fn join_texts(texts: Vec<str>) -> str {
     std.text.join(some, "\n\n")
 }
 
-/// Lets the engine ask for a title without showing any of it.
+/// Lets the engine work without showing any of it.
 layer Silent(flag: std.sync.Atomic<u64>): hemo.Front {
     fn show(_what: hemo.Show) {}
     fn approve(_ask: hemo.Ask) -> bool { false }
@@ -163,13 +181,13 @@ fn tell(news: std.sync.Channel<News>, host: u64, page: u64, move what: Said) nee
 }
 
 /// Starts a thread for every job until the channels close, then waits for them all.
-pub fn work(boot: Boot, jobs: std.sync.Channel<Work>, ticks: std.sync.Channel<u64>, news: std.sync.Channel<News>, flags: Vec<std.sync.Atomic<u64>>, mail: std.sync.Mutex<Vec<Steer>>, host: u64)
+pub fn work(boot: Boot, jobs: std.sync.Channel<Work>, ticks: std.sync.Channel<u64>, news: std.sync.Channel<News>, flags: Vec<std.sync.Atomic<u64>>, mail: std.sync.Mutex<Vec<Steer>>, pool: std.sync.Mutex<Vec<hemo.Running>>, host: u64)
     needs { http.Client, hemo.Sandbox, std.tasks.Tasks, std.sys.Fs, std.sys.Process, std.sys.Clock, Wake } {
     scope {
         let tasks = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
         loop {
             let _ = ticks.recv() catch { _ => break }
-            tasks.push_linear(fork { one_job(boot, jobs, news, flags, mail, host) })
+            tasks.push_linear(fork { one_job(boot, jobs, news, flags, mail, pool, host) })
         }
         tasks.drain_with { move t => std.tasks.Task.join_ok(move t) }
     }
@@ -177,7 +195,7 @@ pub fn work(boot: Boot, jobs: std.sync.Channel<Work>, ticks: std.sync.Channel<u6
 
 struct TurnError { why: str }
 
-fn one_job(boot: Boot, jobs: std.sync.Channel<Work>, news: std.sync.Channel<News>, flags: Vec<std.sync.Atomic<u64>>, mail: std.sync.Mutex<Vec<Steer>>, host: u64)
+fn one_job(boot: Boot, jobs: std.sync.Channel<Work>, news: std.sync.Channel<News>, flags: Vec<std.sync.Atomic<u64>>, mail: std.sync.Mutex<Vec<Steer>>, pool: std.sync.Mutex<Vec<hemo.Running>>, host: u64)
     needs { http.Client, hemo.Sandbox, std.tasks.Tasks, std.sys.Fs, std.sys.Process, std.sys.Clock, Wake } {
     let .Ok(work) = jobs.try_recv() else { return }
     let job = match move work {
@@ -186,13 +204,33 @@ fn one_job(boot: Boot, jobs: std.sync.Channel<Work>, news: std.sync.Channel<News
             tell(news, host, 0, .Path(hemo.login_path(boot.shell, boot.home, boot.temp, SHELL_MS)))
             return
         }
+        .Check { server, env } => {
+            tell(news, host, 0, .Server { asked: server.clone(), got: check(boot, server, env, flags[QUIT]) })
+            return
+        }
+        .EndServers { dir, name } => {
+            hemo.end_servers(pool, dir, name)
+            return
+        }
         .Models { provider, key } => {
             tell(news, host, 0, .Models { provider: provider.clone(), got: ask_models(provider, key) })
             return
         }
     }
-    let ran = try one_turn(boot, job, news, flags[job.flag], mail, host)
+    let ran = try one_turn(boot, job, news, flags[job.flag], mail, pool, host)
     if ran is .Err(e) { tell(news, host, job.page, .Ended(.Failed(e.why))) }
+}
+
+/// Starts a server in the temporary folder, inside the sandbox, whatever chats may do.
+fn check(boot: Boot, server: hemo.ToolServer, env: Vec<str>, flag: std.sync.Atomic<u64>) -> Result<hemo.ToolServer, str> needs { hemo.Sandbox, std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    let temp = std.sys.Fs.resolve(boot.temp) catch { std.sys.IoError { kind, .. } => return .Err("Can't use the temporary folder: $kind") }
+    let folder = "$temp/hemo-check-${std.sys.Clock.wall().ns}"
+    if (try std.sys.Fs.make_dir_all(folder)) is .Err(e) { return .Err("Can't use the temporary folder: ${e.kind}") }
+    let place = hemo.Place { folder: folder.clone(), roots: [folder.clone(), temp], chat_dir: folder.clone(), hemo: std.sys.Fs.resolve(boot.root) catch { std.sys.IoError { .. } => boot.root.clone() }, home: boot.home.clone(), env: env.clone() }
+    let got = provide { Silent(flag) } { hemo.check_server(server, place) }
+    // Stays if the server left something in it.
+    std.sys.Fs.remove(folder) catch { _ => () }
+    got
 }
 
 fn ask_models(p: hemo.ProviderRow, env_key: str) -> Result<Vec<hemo.Listed>, str> needs { http.Client, std.sys.Process } {
@@ -202,7 +240,7 @@ fn ask_models(p: hemo.ProviderRow, env_key: str) -> Result<Vec<hemo.Listed>, str
     match got { .Ok(listed) => .Ok(listed), .Err(e) => .Err(e.text) }
 }
 
-fn one_turn(boot: Boot, job: Job, news: std.sync.Channel<News>, flag: std.sync.Atomic<u64>, mail: std.sync.Mutex<Vec<Steer>>, host: u64)
+fn one_turn(boot: Boot, job: Job, news: std.sync.Channel<News>, flag: std.sync.Atomic<u64>, mail: std.sync.Mutex<Vec<Steer>>, pool: std.sync.Mutex<Vec<hemo.Running>>, host: u64)
     needs { http.Client, hemo.Sandbox, std.tasks.Tasks, std.sys.Fs, std.sys.Process, std.sys.Clock, Wake } fails { TurnError } {
     let c = if job.id.is_empty() {
         begin(boot, job) catch { std.sys.IoError { kind, path } => fail TurnError { why: "Could not start a chat: $path: $kind" } }
@@ -220,6 +258,7 @@ fn one_turn(boot: Boot, job: Job, news: std.sync.Channel<News>, flag: std.sync.A
         std.Malformed { .. } => fail TurnError { why: "${hemo.prompt_path(boot.root)} is not valid text." }
     }
     c.use_prompt(prompt) catch { std.sys.IoError { kind, .. } => fail TurnError { why: "Could not save the chat: $kind" } }
+    c.use_tools(job.servers, job.model.sees()) catch { std.sys.IoError { kind, .. } => fail TurnError { why: "Could not save the chat: $kind" } }
     if c.new_context() is .Some(x) { tell(news, host, job.page, .About(x.clone())) }
     let folder = c.folder()
     let made = try std.sys.Fs.make_dir_all(folder)
@@ -232,7 +271,7 @@ fn one_turn(boot: Boot, job: Job, news: std.sync.Channel<News>, flag: std.sync.A
     }
     let words = job.text.clone()
     let setup = hemo.Setup {
-        attached: job.pictures.clone(), compact_at: job.compact_at, base_url: job.provider.base_url.clone(), key
+        attached: job.pictures.clone(), compact_at: job.compact_at, servers: job.servers.clone(), base_url: job.provider.base_url.clone(), key
         model: hemo.Model { id: job.model.id.clone(), context: job.model.size(), images: job.model.sees() }
         effort: job.effort.clone()
         place: hemo.Place { folder: real, roots, chat_dir: c.dir.clone(), hemo: std.sys.Fs.resolve(boot.root) catch { std.sys.IoError { .. } => boot.root.clone() }, home: boot.home.clone(), env: job.env.clone() }
@@ -259,7 +298,7 @@ fn one_turn(boot: Boot, job: Job, news: std.sync.Channel<News>, flag: std.sync.A
             tell(news, host, job.page, .Ended(if flag.load(.Acquire) & STOP != 0 { .Stopped } else { .Done }))
             return
         }
-        let turn = provide { Desk(news, flag, mail, job.page, host) } {
+        let turn = provide { Desk(news, flag, mail, job.page, host), Hands(news, pool, host) } {
             hemo.run_turn(move c, move setup, words) catch { std.sys.IoError { kind, .. } => fail TurnError { why: "Could not save the chat: $kind" } }
         }
         let hemo.Turn { chat: done, end } = move turn

@@ -30,6 +30,8 @@ pub enum Act {
     Pref(Change)
     /// Opens the settings on a new server.
     AddServer
+    /// Opens the settings on the tool servers, or on a new one.
+    ToolServers
     /// Has the model summarize the older part of the chat.
     Compact
     /// The slider for when that happens by itself, and what it sets, in percent.
@@ -137,7 +139,7 @@ pub fn commands() -> Picker {
         ("/new", "Start a chat  ⌘N", Act.NewChat("")), ("/title", "Rename this chat", Act.AskChatName(""))
         ("/move", "Move this chat to a project, or out of one", Act.PickProject("")), ("/project", "Add a project", Act.AddProject)
         ("/delete", "Move this chat to the Trash  ⇧⌘⌫", Act.Delete("")), ("/compact", "Summarize the older part of this chat, to free context", Act.Compact), ("/autocompact", "Choose how full the context gets before that happens by itself", Act.PickAutoCompact)
-        ("/server", "Add a server", Act.AddServer), ("/permission", "Switch between sandbox and full access", Act.Permission)
+        ("/server", "Add a server", Act.AddServer), ("/mcp", "Tool servers, which give the model more tools", Act.ToolServers), ("/permission", "Switch between sandbox and full access", Act.Permission)
         ("/settings", "Servers, models and the system prompt  ⌘,", Act.Settings), ("/prompt", "Edit the system prompt", Act.Prompt), ("/sidebar", "Show or hide the chat list  ⌘B", Act.ToggleSide)
     ] { p.items.push(Item { label: label.clone(), detail: detail.clone(), act: act.clone() }) }
     p

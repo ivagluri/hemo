@@ -21,6 +21,7 @@ pub struct Picture { pub file: str, pub mime: str }
 /// - `system`: `text`, which replaces the system prompt from the next request on.
 /// - `compact`: `text`, what the model gets in place of every message before event number `from`, counted from 0,
 ///   and `count`, how many of those there were.
+/// - `tools`: `text`, the tools the model gets from the next request on, as a JSON array. `name` is `load_tools` when the model loaded some.
 @derive(std.Json, std.Eq)
 pub struct Event {
     pub kind: str

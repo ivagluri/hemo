@@ -79,6 +79,13 @@ pub fn run_tool(p: Place, call: Call) -> Outcome needs { std.sys.Fs, std.sys.Pro
 /// One line describing a call, for the person watching.
 pub fn describe(call: Call) -> str {
     let v = std.json.Value.parse(call.args) catch { _ => return "" }
+    if call.name == LOADER || call.name.starts_with("mcp__") {
+        // Whatever comes first says the most: a prompt, a name, a query.
+        let line = if v is .Object { values, .. } && values.len() > 0 { std.json.Value.as_str(values[0]) ?? std.json.encode(values[0]) } else { "" }
+        if call.name == LOADER { line = line.replace("[", "").replace("]", "").replace("\"", "").replace("mcp__", "").replace("__", " ").replace(",", ", ") }
+        let lines = line.lines()
+        return if lines.is_empty() { "" } else if lines.len() > 1 { "${lines[0]} …" } else { lines[0].clone() }
+    }
     for key in ["command", "path"] {
         if v.get_view(key) is .Some(x) && x is .Str { value } {
             let lines = value.lines()

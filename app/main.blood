@@ -70,10 +70,10 @@ enum Drag { None, Log, Box }
 
 /// Things only the window loop can do, asked for while handling a message.
 /// Laying out rows is one of them, because it reads pictures from disk.
-struct Wants { copy: Option<str> = .None, paste: bool = false, acts: Vec<Act> = [], stop: bool = false, answer: Option<bool> = .None, media: Option<u64> = .None, save_prompt: Option<str> = .None, read: Vec<u64> = [], unwait: Vec<(u64, bool)> = [] }
+struct Wants { copy: Option<str> = .None, paste: bool = false, acts: Vec<Act> = [], stop: bool = false, answer: Option<bool> = .None, media: Option<u64> = .None, save_prompt: Option<str> = .None, read: Vec<u64> = [], check: Vec<u64> = [], end_servers: Vec<(str, str)> = [], unwait: Vec<(u64, bool)> = [] }
 
 /// Whether something is still to be done.
-fn Wants.waiting(w: Wants) -> bool { w.copy is .Some(_) || w.paste || !w.acts.is_empty() || w.stop || w.answer is .Some(_) || w.media is .Some(_) || w.save_prompt is .Some(_) || !w.read.is_empty() || !w.unwait.is_empty() }
+fn Wants.waiting(w: Wants) -> bool { w.copy is .Some(_) || w.paste || !w.acts.is_empty() || w.stop || w.answer is .Some(_) || w.media is .Some(_) || w.save_prompt is .Some(_) || !w.read.is_empty() || !w.check.is_empty() || !w.end_servers.is_empty() || !w.unwait.is_empty() }
 
 @derive(Copy)
 struct Film { media: u64, w: u64, h: u64, playing: bool = false, shown: bool = false }

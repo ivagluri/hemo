@@ -28,8 +28,8 @@ pub fn find_instructions(folder: str) -> str needs { std.sys.Fs } {
 /// Something given to the model that the person did not write: what it was, in a line, and the exact text.
 pub struct Context { pub line: str, pub text: str }
 
-/// What a system message gives the model that the one before it did not.
-pub fn context_changes(before: str, now: str) -> Option<Context> {
+/// What a system message and a list of tools give the model that the ones before them did not.
+pub fn context_changes(before: str, now: str, tools_before: str = "", tools_now: str = "") -> Option<Context> {
     let old = sections(before)
     let new = sections(now)
     let names: Vec<str> = []
@@ -43,6 +43,17 @@ pub fn context_changes(before: str, now: str) -> Option<Context> {
         if i == 1 { for f in files_in(new[i]) { names.push(f.clone()) } } else { names.push(if i == 0 { "system prompt" } else { "folder and date" }) }
         texts.push(new[i].clone())
     }
+    let had = tools_in(tools_before)
+    let has = tools_in(tools_now)
+    let more: Vec<str> = []
+    for (name, about) in has {
+        if had.any({ x => x.1 == about }) { continue }
+        more.push(shown_name(name))
+        texts.push(about.clone())
+    }
+    if more.len() > 3 { names.push("${more.len()} tools") } else if !more.is_empty() { names.push("${if more.len() == 1 { "tool" } else { "tools" }} ${std.text.join(more, ", ")}") }
+    let gone = had.count({ x => !has.any({ y => y.0 == x.0 }) })
+    if gone > 0 { names.push("$gone ${if gone == 1 { "tool" } else { "tools" }} gone") }
     if names.is_empty() { return .None }
     let text = std.text.join(texts, "\n\n")
     let size = if text.is_empty() { "" } else { " (about ${tokens(text.len())} tokens)" }
@@ -53,11 +64,16 @@ pub fn context_changes(before: str, now: str) -> Option<Context> {
 pub fn Chat.new_context(c: Chat) -> Option<Context> {
     let before = ""
     let now = ""
+    let had = ""
+    let has = ""
     for e in c.events {
         if e.kind == "chat" || e.kind == "system" { now = e.text.clone() }
+        if e.kind == "tools" { has = e.text.clone() }
+        // Tools loaded in the middle of a turn were shown there.
+        if e.kind == "user" || (e.kind == "tools" && e.name == LOADER) { had = has.clone() }
         if e.kind == "user" { before = now.clone() }
     }
-    context_changes(before, now)
+    context_changes(before, now, had, has)
 }
 
 /// A system message as `system_prompt` puts it together: the prompt, the project's instructions, and the facts.

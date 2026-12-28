@@ -44,6 +44,7 @@ pub struct Settings {
     /// How full a model's context gets before the chat is compacted, in percent. 0 is only by hand.
     pub compact_at: u64 = 85
     pub provider: Vec<ProviderRow> = []
+    pub tool_server: Vec<ToolServer> = []
 }
 
 @derive(std.Show)

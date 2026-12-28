@@ -57,6 +57,15 @@ try:
     assert code == 0 and "reply to again" in out and "full access" in out, out
     assert [e["kind"] for e in last_log()][-1] == "mode"
 
+    # A tool server, whose process lasts from one message to the next and ends with the program.
+    base = json.load(open(T + "/home/Settings.json"))
+    server_row = {"name": "art", "command": f"{sys.executable} {HERE}/fake_mcp.py {T}/work/mcp.log", "tool": [{"name": "count", "about": "Counts.", "schema": '{"type":"object","properties":{}}'}]}
+    json.dump({**base, "tool_server": [server_row]}, open(T + "/home/Settings.json", "w"))
+    ask = 'mcp [["load_tools", {"names": ["count"]}], ["mcp__art__count", {}]]'
+    code, out = run(text=f'{ask}\nmcp [["mcp__art__count", {{}}]]\n/quit\n')
+    assert code == 0 and "count is 1" in out and "count is 2" in out and open(T + "/work/mcp.log").read().strip().endswith("end"), out
+    json.dump(base, open(T + "/home/Settings.json", "w"))
+
     # /permission really opens and closes the sandbox, and the choice survives a restart.
     try:
         code, out = run(text=f"run echo 1 >> {probe}\n/permission\nrun echo 2 >> {probe}\n/permission\nrun echo 3 >> {probe}\n/quit\n")
@@ -70,7 +79,7 @@ try:
             os.remove(probe)
 
     # Ctrl-C: before any reply, in the middle of one, and during a command.
-    for ask, kinds in [("wait", ["chat", "user"]), ("slow", ["chat", "user", "assistant"]), ("run sleep 77.7", ["chat", "user", "assistant", "result"])]:
+    for ask, kinds in [("wait", ["chat", "tools", "user"]), ("slow", ["chat", "tools", "user", "assistant"]), ("run sleep 77.7", ["chat", "tools", "user", "assistant", "result"])]:
         p = start(ask)
         time.sleep(1.2)
         p.send_signal(signal.SIGINT)
@@ -88,7 +97,7 @@ try:
     p.wait()
     code, out = run("--resume", "last", "hello again")
     assert code == 0, out
-    assert [e["kind"] for e in last_log()] == ["chat", "user", "assistant", "result", "user", "assistant"]
+    assert [e["kind"] for e in last_log()] == ["chat", "tools", "user", "assistant", "result", "user", "assistant"]
 
     assert run("--resume", "../x", "hi")[0] == 1
     assert "sesame" not in subprocess.run(["grep", "-r", "sesame", T + "/home"], capture_output=True, text=True).stdout

@@ -49,7 +49,7 @@ try:
     d = play([
         "type /autocompact", "key enter", "sleep 50", dump("slide"), f"shot {SHOTS}/k4-slider.png", "key left", "key left", "key escape", "sleep 50", dump("left"),
         "type /autocompact", "key enter", "sleep 50", "key right", "type x", dump("moved"), "key enter", "sleep 50", dump("set"),
-        "key , cmd", "sleep 100", "key down", "key down", "key down", dump("field"), "key a cmd", "type 7", "key tab", "sleep 50", dump("bad"), "key tab shift", "key a cmd", "type 72%", "key escape", "sleep 100", f"shot {SHOTS}/k5-settings.png",
+        "key , cmd", "sleep 100", "key down", "key down", "key down", "key down", dump("field"), "key a cmd", "type 7", "key tab", "sleep 50", dump("bad"), "key tab shift", "key a cmd", "type 72%", "key escape", "sleep 100", f"shot {SHOTS}/k5-settings.png",
     ], *WORK)
     assert d["slide"][0]["picker"].startswith("Auto-compact: ") and "off / 50% / " in d["slide"][0]["picker"], d["slide"][0]
     assert d["left"][0]["picker"] == "" and "85" not in d["left"][0]["notice"] and "at 90%" in d["set"][0]["notice"], d["set"][0]

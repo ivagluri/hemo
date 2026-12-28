@@ -43,6 +43,8 @@ pub struct Block {
     pub open: Option<bool> = .None
     /// Full paths of pictures to show.
     pub pictures: Vec<str> = []
+    /// The pictures show only when the block is open, because the answer has them at full quality.
+    pub tucked: bool = false
 }
 
 @derive(Copy, Eq)
@@ -188,7 +190,10 @@ fn Transcript.lay_block(mut t: Transcript, i: u64) needs { std.sys.Fs } {
                 t.lay_changes(b.detail, band, if open { OPEN_LINES } else { 14 }, i)
             }
             // Pictures first: what a tool says about one, such as how it was made, reads as its caption.
-            t.lay_pictures(b.pictures, band)
+            if open || !b.tucked { t.lay_pictures(b.pictures, band) } else if !b.pictures.is_empty() {
+                t.space(band, 6.0)
+                t.lay_plain("${if b.pictures.len() == 1 { "1 picture" } else { "${b.pictures.len()} pictures" }}, click or ctrl-o to see", .Dim, band, .Toggle(i), 1)
+            }
             if !b.text.is_empty() { t.lay_output(b.text, band, open, i) }
             t.space(band, 6.0)
             t.lay_plain(if b.running { "Running…" } else { "Took ${seconds(b.took_ms)}" }, .Dim, band, .None, 1)
@@ -429,7 +434,7 @@ pub fn tool_block(call: hemo.Call, line: str) -> Block {
     let v = std.json.Value.parse(call.args) catch { _ => .Null }
     let title = match call.name {
         "bash" => "$$ ${field(v, "command")}"
-        _ => "${call.name} $line"
+        _ => "${hemo.shown_name(call.name)} $line".trim().clone()
     }
     let detail = ""
     if call.name == "edit" {
@@ -442,7 +447,7 @@ pub fn tool_block(call: hemo.Call, line: str) -> Block {
         for l in content.split("\n") { detail.push("+ $l\n") }
     }
     if !detail.is_empty() { detail = detail[0..detail.len() - 1].clone() }
-    Block { kind: .Tool, title, detail, running: true }
+    Block { kind: .Tool, title, detail, running: true, tucked: call.name.starts_with("mcp__") }
 }
 
 fn field(v: std.json.Value, key: str) -> str {
@@ -470,12 +475,24 @@ pub fn blocks_of(c: hemo.Chat) -> Vec<Block> {
     // The system message when the last message was sent, and now.
     let had = ""
     let has = ""
+    // The same for its tools.
+    let had_tools = ""
+    let has_tools = ""
     for e in c.events {
         match e.kind {
             "chat" | "system" => has = e.text.clone()
+            "tools" => {
+                has_tools = e.text.clone()
+                // Tools the model loaded show where it did.
+                if e.name == hemo.LOADER {
+                    if hemo.context_changes("", "", had_tools, has_tools) is .Some(x) { out.push(context_block(x)) }
+                    had_tools = has_tools.clone()
+                }
+            }
             "compact" => out.push(context_block(hemo.compact_context(e)))
             "user" => {
-                if hemo.context_changes(had, has) is .Some(x) { out.push(context_block(x)) }
+                if hemo.context_changes(had, has, had_tools, has_tools) is .Some(x) { out.push(context_block(x)) }
+                had_tools = has_tools.clone()
                 had = has.clone()
                 let b = Block { kind: .User, text: e.text.clone() }
                 for p in e.pictures { b.pictures.push("${c.dir}/${p.file}") }

@@ -36,15 +36,21 @@ pub fn Chat.size(c: Chat) -> u64 {
     let first = match at { .Some(i) => i + 1, .None => 0 }
     let counted: Option<u64> = .None
     let since: u64 = 0
-    for i in first..c.events.len() {
+    let tools: u64 = 0
+    for i in 0..c.events.len() {
         let e: view Event = c.events[i]
+        if e.kind == "tools" {
+            if i >= first && e.text.len() > tools { since += (e.text.len() - tools) / 4 }
+            tools = e.text.len()
+        }
+        if i < first { continue }
         if e.kind == "assistant" && e.prompt_tokens > 0 {
             counted = .Some(e.prompt_tokens + e.completion_tokens)
             since = 0
         } else { since += weight(e) }
     }
     if counted is .Some(n) { return n + since }
-    let all = c.system().len() / 4 + tool_list(true).len() / 4
+    let all = c.system().len() / 4 + c.tools(true).len() / 4
     if at is .Some(i) { all += c.events[i].text.len() / 4 }
     for i in start..c.events.len() { all += weight(c.events[i]) }
     all
@@ -96,7 +102,7 @@ pub fn compact(mut c: Chat, s: Setup, by_hand: bool) -> bool needs { http.Client
         let whole = c.clone()
         whole.events.push(Event { kind: "user", text: ASK })
         let r = Reply {}
-        let sent = try stream(s, request_body(whole, s.model.id, s.effort, tool_list(s.model.images), s.model.images), mut r, false)
+        let sent = try stream(s, request_body(whole, s.model.id, s.effort, c.tools(s.model.images), s.model.images), mut r, false)
         if sent is .Err(e) { why = e.text.clone() } else { summary = r.text.trim().clone() }
     }
     if summary.is_empty() && !Front.stopped() {

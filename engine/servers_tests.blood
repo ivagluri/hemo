@@ -1,0 +1,98 @@
+/// Choosing, describing and calling the tools of servers. Real processes are tried in `app/tests/servers.py`.
+namespace hemo.servers_tests
+
+layer Quiet: hemo.Front {
+    fn show(_what: hemo.Show) {}
+    fn approve(_ask: hemo.Ask) -> bool { false }
+    fn stopped() -> bool { false }
+    fn waiting() -> bool { false }
+    fn steered() -> Option<hemo.Message> { .None }
+}
+
+/// Says what it was asked.
+layer Echo: hemo.Servers {
+    fn call(server: hemo.ToolServer, tool: str, args: str, _place: hemo.Place) -> Result<str, str> {
+        .Ok("{\"content\":[{\"type\":\"text\",\"text\":${std.json.encode("${server.name} $tool $args")}}]}")
+    }
+}
+
+fn draw() -> Vec<hemo.ToolServer> {
+    let schema = "{\"type\":\"object\",\"properties\":{\"prompt\":{\"type\":\"string\"}}}"
+    [hemo.ToolServer { name: "art", command: "art", about: "Show every picture.", tool: [
+        hemo.ServerTool { name: "draw", about: "Draws a picture.\nAt length.", schema: schema.clone() }, hemo.ServerTool { name: "erase", about: "Erases one.", schema }
+    ] }]
+}
+
+fn place() -> hemo.Place { hemo.Place { folder: "/work", roots: ["/work"], chat_dir: "/data/one", home: "/home", env: [], serial: 7 } }
+
+test "tool names fit what providers take, and never clash" {
+    assert hemo.tool_name("art", "draw") == "mcp__art__draw"
+    let long = hemo.tool_name("art", "x".repeat(80))
+    assert long.len() == 64 && long != hemo.tool_name("art", "x".repeat(81))
+    assert hemo.tool_name("art", "a.b") != hemo.tool_name("art", "a_b") && hemo.clean_name(hemo.tool_name("art", "é b")) == hemo.tool_name("art", "é b")
+}
+
+test "a chat gets one line for each tool until it loads one" {
+    let own = hemo.tool_list(true)
+    assert hemo.tools_for([], [], true) == own
+    let off = draw()
+    off[0].on = false
+    assert hemo.tools_for(off, ["mcp__art__draw"], true) == own
+    let first = hemo.tools_for(draw(), [], true)
+    assert first.contains("mcp__art__draw: Draws a picture.") && !first.contains("At length") && !first.contains("Show every picture")
+    let then = hemo.tools_for(draw(), ["mcp__art__draw", "mcp__gone__x"], true)
+    assert hemo.loaded_in(then) == ["mcp__art__draw"] && then.contains("At length") && then.contains("Show every picture") && !then.contains("draw: Draws")
+    assert hemo.context_changes("", "", first, then) is .Some(x) && x.line.contains("tools load_tools, art draw (about")
+}
+
+test "names to load may be short, in a list or not, or wrong" {
+    let fresh: Vec<str> = []
+    assert !hemo.choose_tools(draw(), [], "{\"names\":[\"draw\",\"mcp__art__erase\"]}", mut fresh).failed && fresh == ["mcp__art__draw", "mcp__art__erase"]
+    assert !hemo.choose_tools(draw(), ["mcp__art__draw"], "{\"names\":\"draw\"}", mut fresh).failed && fresh.len() == 2
+    let bad = hemo.choose_tools(draw(), [], "{\"names\":[\"paint\"]}", mut fresh)
+    assert bad.failed && bad.text.contains("paint") && hemo.choose_tools(draw(), [], "nonsense", mut fresh).failed
+}
+
+test "results become text and say what is left out" {
+    provide { std.sys.MemFs } {
+        let r = hemo.server_outcome(place(), "{\"content\":[{\"type\":\"text\",\"text\":\"a\"},{\"type\":\"audio\",\"data\":\"\"},{\"type\":\"resource\",\"resource\":{\"uri\":\"u\",\"text\":\"b\"}},{\"type\":\"image\",\"data\":\"!\"}],\"isError\":true}")
+        assert r.failed && r.text.starts_with("a\n[audio, ") && r.text.contains("\nb\n") && r.text.contains("damaged")
+        assert hemo.server_outcome(place(), "{\"structuredContent\":{\"n\":1}}").text == "{\"n\":1}" && hemo.server_outcome(place(), "{}").text == "(no output)"
+        let long = hemo.server_outcome(place(), "{\"content\":[{\"type\":\"text\",\"text\":\"${"é".repeat(30000)}\"}]}")
+        assert long.text.len() < 41000 && long.text.contains("/data/one/command-output/7.txt") && std.sys.Fs.read("/data/one/command-output/7.txt")?.len() == 60000
+    }
+}
+
+test "servers are not given what looks like a key" {
+    assert hemo.without_secrets(["PATH=/bin", "OPENAI_API_KEY=x", "gh_token=y", "SSH_AUTH_SOCK=/s", "HOME=/key"]) == ["PATH=/bin", "SSH_AUTH_SOCK=/s", "HOME=/key"]
+}
+
+const URL: str = "/v1/chat/completions"
+
+fn calls(name: str, args: str) -> str {
+    "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"c1\",\"function\":{\"name\":\"$name\",\"arguments\":${std.json.encode(args)}}}]},\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n\n"
+}
+
+test "a tool called too soon is loaded, then runs, and stays loaded" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Process.Test, hemo.Sandbox.Seatbelt, Quiet, Echo, http.Client.Stub(http.ClientStubConfig.empty()) } {
+        std.sys.Fs.make_dir_all("/work")?
+        let c = hemo.Chat.create("/data", "one", "/work", "m", "System.")?
+        c.use_tools(draw(), false)?
+        let s = hemo.Setup { base_url: "http://model.test/v1", model: hemo.Model { id: "m" }, place: place(), servers: draw(), max_steps: 2 }
+        http.ClientStubCtrl.on_post(URL, 200, calls("mcp__art__draw", "{\"prompt\":\"a corgi\"}"))
+        let t = hemo.run_turn(move c, move s, "go")?
+        let kinds = std.text.join([e.kind.clone() for e in t.chat.events], " ")
+        assert kinds == "chat tools user assistant result tools assistant result"
+        assert t.chat.events[4].failed && t.chat.events[4].text.contains("call it again")
+        assert t.chat.events[7].text == "art draw {\"prompt\":\"a corgi\"}"
+        let sent = http.ClientStubCtrl.requests()
+        let last = match sent[1].body { .Json { data } => data.clone(), _ => "" }
+        assert last.contains("At length") && last.contains("Show every picture")
+        // The next message finds it loaded, and has nothing new to tell.
+        let d = move t.chat
+        d.use_tools(draw(), false)?
+        assert d.events.len() == 8 && d.new_context() is .None
+        d.use_tools([], false)?
+        assert d.tools(false) == hemo.tool_list(false)
+    }
+}
