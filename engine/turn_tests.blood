@@ -125,3 +125,24 @@ test "an edited prompt takes effect in a chat already going, and only once" {
         assert body.contains("pirate") && !body.contains("System.")
     }
 }
+
+test "titles come out clean, or not at all" {
+    assert hemo.clean_title("\n**\"Fixing the parser.\"**\nmore") == "Fixing the parser"
+    assert hemo.clean_title("Title: 日本 trip") == "日本 trip" && hemo.clean_title(" \n") == ""
+    let essay = ""
+    for _ in 0..40 { essay.push("words ") }
+    assert hemo.clean_title(essay) == ""
+    provide { http.Client.Stub(http.ClientStubConfig.empty()), Quiet } {
+        http.ClientStubCtrl.on_post(URL, 200, says("Greeting"))
+        assert hemo.make_title(setup(), "hi", "hello")? == "Greeting"
+    }
+}
+
+test "a chat moved to another folder tells the model" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let c = chat()?
+        c.append(hemo.Event { kind: "folder", folder: "/project" })?
+        c.use_prompt("P")?
+        assert c.folder() == "/project" && c.system().contains("Working folder: /project")
+    }
+}

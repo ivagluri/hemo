@@ -16,6 +16,7 @@ pub struct Picture { pub file: str, pub mime: str }
 /// - `assistant`: `text`, `reasoning`, `calls`, `finish`, `model` and the token counts.
 /// - `result`: `call`, `name`, `text`, `failed`, `took_ms` and `pictures`.
 /// - `mode`: `text`, `sandboxed` or `full`.
+/// - `folder`: `folder`, where the chat works from then on.
 /// - `system`: `text`, which replaces the system prompt from the next request on.
 @derive(std.Json, std.Eq)
 pub struct Event {
@@ -149,6 +150,13 @@ pub fn Chat.unanswered(c: Chat) -> Vec<Call> {
     out
 }
 
+/// The folder the chat works in. The last one set wins.
+pub fn Chat.folder(c: Chat) -> str {
+    let folder = ""
+    for e in c.events { if e.kind == "chat" || e.kind == "folder" { folder = e.folder.clone() } }
+    folder
+}
+
 /// The system prompt in force.
 pub fn Chat.system(c: Chat) -> str {
     let text = ""
@@ -158,7 +166,7 @@ pub fn Chat.system(c: Chat) -> str {
 
 /// Switches the chat to `prompt` if it was started, or last used, with another.
 pub fn Chat.use_prompt(mut c: Chat, prompt: str) needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
-    let text = system_prompt(prompt, c.events[0].folder, c.events[0].at[0..10])
+    let text = system_prompt(prompt, c.folder(), c.events[0].at[0..10])
     if text != c.system() { c.append(Event { kind: "system", text })? }
 }
 

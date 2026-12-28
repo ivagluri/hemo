@@ -106,6 +106,29 @@ fn is_circling(recent: Vec<str>) -> bool {
     kinds.len() <= 2
 }
 
+/// Asks the model for a short title. `asked` and `answered` are the chat's first message and reply.
+pub fn make_title(s: Setup, asked: str, answered: str) -> str needs { http.Client, Front } fails { ModelError } {
+    let task = "Write a title of 2 to 6 words for this chat, in the language of the message. Answer with the title only.\n\nMessage:\n${start_of(asked)}\n\nReply:\n${start_of(answered)}"
+    let body = "{\"model\":${q(s.model.id)},\"stream\":true${if s.effort.is_empty() { "" } else { ",\"reasoning_effort\":${q(s.effort)}" }},\"messages\":[{\"role\":\"user\",\"content\":${q(task)}}]}"
+    let r = Reply {}
+    stream(s, body, mut r)?
+    clean_title(r.text)
+}
+
+fn start_of(text: str) -> str { text[0..text.floor_char_boundary(std.num.min(text.len(), 1500))].clone() }
+
+/// The first line of a model's title without quotes, Markdown or a full stop. `""` if nothing usable came.
+pub fn clean_title(text: str) -> str {
+    for l in text.lines() {
+        let t = l.replace("*", "").replace("\"", "").replace("`", "").replace("#", "").trim().clone()
+        if t.starts_with("Title:") { t = t[6..t.len()].trim().clone() }
+        while t.ends_with(".") { t = t[0..t.len() - 1].clone() }
+        // A model that ignored the task and wrote an essay gives no title.
+        if !t.is_empty() { return if t.len() > 120 { "" } else { t } }
+    }
+    ""
+}
+
 /// Waits, giving up early when the person presses stop.
 fn pause(ms: u64) needs { std.sys.Clock, Front } {
     let left = ms

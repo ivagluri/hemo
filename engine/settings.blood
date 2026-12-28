@@ -86,24 +86,27 @@ pub fn is_safe_url(url: str) -> bool {
 
 /// The provider's API key, or `""` when it needs none.
 pub fn read_key(p: ProviderRow) -> str needs { std.sys.Process, std.sys.Env } fails { BadSettings } {
-    if !p.key_command.is_empty() {
-        let cmd = std.sys.command("/bin/sh")
-        std.sys.arg(mut cmd, "-c")
-        std.sys.arg(mut cmd, p.key_command)
-        std.sys.timeout(mut cmd, 30000000000)
-        let out = std.sys.Process.run_status(cmd) catch { _ => fail BadSettings { why: "Could not run key_command for ${p.name}." } }
-        let key = out.stdout.trim().clone()
-        // The command's own message is left out in case it holds part of the key.
-        if !(out.status is .Code { code: 0 }) || key.is_empty() {
-            fail BadSettings { why: "key_command for ${p.name} gave no key." }
-        }
-        return key
-    }
+    if !p.key_command.is_empty() { return run_key_command(p)? }
     if p.key_env.is_empty() { return "" }
     match std.sys.Env.var_non_empty(p.key_env) {
         .Some(key) => key
         .None => fail BadSettings { why: "The environment variable ${p.key_env} for ${p.name} is not set." }
     }
+}
+
+/// Runs `key_command` and returns what it prints.
+pub fn run_key_command(p: ProviderRow) -> str needs { std.sys.Process } fails { BadSettings } {
+    let cmd = std.sys.command("/bin/sh")
+    std.sys.arg(mut cmd, "-c")
+    std.sys.arg(mut cmd, p.key_command)
+    std.sys.timeout(mut cmd, 30000000000)
+    let out = std.sys.Process.run_status(cmd) catch { _ => fail BadSettings { why: "Could not run key_command for ${p.name}." } }
+    let key = out.stdout.trim().clone()
+    // The command's own message is left out in case it holds part of the key.
+    if !(out.status is .Code { code: 0 }) || key.is_empty() {
+        fail BadSettings { why: "key_command for ${p.name} gave no key." }
+    }
+    key
 }
 
 /// The environment to give commands: this process's, without any provider's API key.

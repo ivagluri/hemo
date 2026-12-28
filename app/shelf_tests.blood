@@ -1,0 +1,73 @@
+namespace app.shelf_tests
+
+fn card(id: str, at: str) -> app.Card { app.Card { id: id.clone(), title: id.clone(), at: at.clone(), folder: "/h/Hemo/$id", own_folder: "/h/Hemo/$id" } }
+
+fn show(s: app.Shelf) -> str {
+    let out = ""
+    for r in s.rows() {
+        out.push(match r.kind {
+            .NewChat => "new", .Gap => "|", .ChatsHead => "chats:", .AddProject => "add"
+            .ProjectHead => "${s.choices.projects[r.at].name}:", .Chat => s.chats[r.at].id.clone()
+        })
+        out.push(" ")
+    }
+    out.trim().clone()
+}
+
+test "the list groups by project, newest first, and survives a restart" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/d/chats")?
+        let s = app.Shelf { data: "/d", home: "/h" }
+        for (id, at) in [("a", "2026-01-01"), ("b", "2026-01-03"), ("c", "2026-01-02")] {
+            std.sys.Fs.create_dir("/d/chats/$id")?
+            s.save(card(id, at))?
+        }
+        assert show(s) == "new | chats: b c a | add"
+        s.choices.projects.push(app.Project { id: "p", name: "Work", folder: "/w" })
+        let c = card("c", "2026-01-02")
+        c.project = "p"
+        s.save(c)?
+        s.save_choices()?
+        let (again, problem) = app.load_shelf("/d", "/h")
+        assert problem.is_empty() && show(again) == "new | Work: c | chats: b a | add"
+        // Removing a project keeps its chats.
+        again.choices.projects.clear()
+        assert show(again) == "new | chats: b c a | add"
+        std.sys.write_text("/d/choices.json", "{broken")?
+        assert app.load_shelf("/d", "/h").1.contains("choices.json")
+    }
+}
+
+test "deleting takes a chat's own folder, and never anyone else's" {
+    let s = app.Shelf { data: "/d", home: "/h" }
+    s.chats.push(card("a", "1"))
+    assert s.belongings("a") == ["/d/chats/a", "/h/Hemo/a"]
+    // Another chat or a project works in it.
+    let b = card("b", "1")
+    b.folder = "/h/Hemo/a/sub"
+    s.chats.push(b)
+    assert s.belongings("a") == ["/d/chats/a"]
+    s.chats[1].folder = "/w"
+    s.choices.projects.push(app.Project { id: "p", name: "P", folder: "/h/Hemo/a" })
+    assert s.belongings("a") == ["/d/chats/a"]
+    // A folder the person picked, wherever it is, is not Hemo's.
+    s.chats[1].own_folder = ""
+    assert s.belongings("b") == ["/d/chats/b"]
+    s.chats[1].own_folder = "/h/Documents"
+    assert s.belongings("b") == ["/d/chats/b"] && s.belongings("zz").is_empty()
+}
+
+test "older chats get a card from their log" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let c = hemo.Chat.create("/d/chats", "2026-12-28-1", "/h/Hemo/2026-12-28 hello?", "omlx/m", "S")?
+        c.append(hemo.Event { kind: "user", text: "hello?" })?
+        let k = hemo.Chat.create("/d/chats", "2026-12-28-2", "/h/code", "omlx/m", "S")?
+        k.append(hemo.Event { kind: "user", text: "fix it" })?
+        std.sys.Fs.create_dir("/d/chats/junk")?
+        let (s, _) = app.load_shelf("/d", "/h")
+        let at = s.find("2026-12-28-1") ?? 9
+        assert s.chats[at].title == "hello?" && s.chats[at].own_folder == "/h/Hemo/2026-12-28 hello?" && s.chats[at].model == "omlx/m"
+        assert s.chats[s.find("2026-12-28-2") ?? 9].own_folder == ""
+        assert s.chats[s.find("junk") ?? 9].title == "Unreadable chat"
+    }
+}

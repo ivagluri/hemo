@@ -1,0 +1,157 @@
+/// The chat list: what the sidebar shows, and the small files that remember it.
+namespace app
+
+/// What the list knows about a chat, kept in `card.json` next to its log.
+@derive(std.Json)
+pub struct Card {
+    pub id: str
+    pub title: str = ""
+    /// The title is settled: the model wrote it, or the person did.
+    pub named: bool = false
+    pub folder: str = ""
+    /// The folder Hemo made for this chat alone, or `""`. Deleted with it.
+    pub own_folder: str = ""
+    /// The project's id, or `""`.
+    pub project: str = ""
+    /// When it was last used.
+    pub at: str = ""
+    /// `provider/model`, and the thinking level.
+    pub model: str = ""
+    pub effort: str = ""
+}
+
+/// A named folder with its own group in the list.
+@derive(std.Json)
+pub struct Project { pub id: str, pub name: str, pub folder: str, pub closed: bool = false }
+
+/// The last choices, used for new chats.
+@derive(std.Json)
+pub struct Choices { pub model: str = "", pub effort: str = "", pub side: bool = true, pub projects: Vec<Project> = [] }
+
+pub struct Shelf { pub data: str, pub home: str, pub chats: Vec<Card> = [], pub choices: Choices = Choices {} }
+
+@derive(Copy, Eq, Show)
+pub enum SideKind { NewChat, Gap, ProjectHead, ChatsHead, Chat, AddProject }
+
+/// One line of the sidebar. `at` is an index into `chats` or `projects`.
+@derive(Copy, Eq)
+pub struct SideRow { pub kind: SideKind, pub at: u64 = 0 }
+
+/// Reads the list. The second value says what could not be read.
+pub fn load_shelf(data: str, home: str) -> (Shelf, str) needs { std.sys.Fs } {
+    let s = Shelf { data: data.clone(), home: home.clone() }
+    let problem = ""
+    let path = "$data/choices.json"
+    match try std.sys.Fs.exists(path) {
+        .Ok(true) => {
+            let text: Option<str> = try std.sys.Fs.read_text(path)
+            let read: Option<Choices> = try std.json.decode<Choices>(text ?? "")
+            match read { .Some(c) => s.choices = c, .None => problem = "Could not read $path, so your projects are not shown." }
+        }
+        _ => {}
+    }
+    let dirs = std.sys.Fs.list("$data/chats") catch { std.sys.IoError { .. } => return (s, problem) }
+    for d in dirs { if !d.hidden && d.kind is .Dir { s.chats.push(load_card(s, d.name)) } }
+    s.sort()
+    (s, problem)
+}
+
+fn load_card(s: Shelf, id: str) -> Card needs { std.sys.Fs } {
+    let text: Option<str> = try std.sys.Fs.read_text("${s.data}/chats/$id/card.json")
+    if text is .Some(t) {
+        let card: Option<Card> = try std.json.decode<Card>(t)
+        if card is .Some(c) && c.id == id { return c }
+    }
+    // Chats made before cards existed, or by the console.
+    let chat: Option<hemo.Chat> = try hemo.Chat.open_quiet("${s.data}/chats", id)
+    match chat {
+        .Some(c) => card_of(c, s.home)
+        .None => Card { id: id.clone(), title: "Unreadable chat" }
+    }
+}
+
+/// Works a card out from the log.
+pub fn card_of(c: hemo.Chat, home: str) -> Card {
+    let card = Card { id: c.id.clone(), folder: c.folder(), title: "New chat" }
+    if c.events.is_empty() { return card }
+    card.model = c.events[0].model.clone()
+    let titled = false
+    for e in c.events {
+        card.at = e.at.clone()
+        if e.kind == "user" && !titled {
+            card.title = first_title(e.text, "Picture")
+            titled = true
+        }
+    }
+    let first = c.events[0].folder.clone()
+    let base = "$home/Hemo/"
+    if c.id.len() >= 10 && first.starts_with("$base${c.id[0..10]}") && !first[base.len()..first.len()].contains("/") { card.own_folder = first }
+    card
+}
+
+/// A title from the first message, until there is a better one.
+pub fn first_title(text: str, other: str) -> str {
+    let t = folder_words(text)
+    if t.is_empty() { other.clone() } else { t }
+}
+
+fn Shelf.sort(mut s: Shelf) { s.chats.sort_by { a, b => b.at.cmp(a.at) } }
+
+pub fn Shelf.find(s: Shelf, id: str) -> Option<u64> {
+    for i in 0..s.chats.len() { if s.chats[i].id == id { return .Some(i) } }
+    .None
+}
+
+pub fn Shelf.project(s: Shelf, id: str) -> Option<u64> {
+    for i in 0..s.choices.projects.len() { if s.choices.projects[i].id == id { return .Some(i) } }
+    .None
+}
+
+/// Keeps a card, in the list and on disk.
+pub fn Shelf.save(mut s: Shelf, card: Card) needs { std.sys.Fs } fails { std.sys.IoError } {
+    match s.find(card.id) { .Some(i) => s.chats[i] = card.clone(), .None => s.chats.push(card.clone()) }
+    s.sort()
+    write_whole("${s.data}/chats/${card.id}/card.json", std.json.encode(card))?
+}
+
+pub fn Shelf.save_choices(s: Shelf) needs { std.sys.Fs } fails { std.sys.IoError } {
+    write_whole("${s.data}/choices.json", std.json.encode(s.choices))?
+}
+
+/// Replaces a file in one step, so a crash leaves the old one or the new one.
+fn write_whole(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.write_text("$path.new", text)?
+    std.sys.Fs.rename("$path.new", path)?
+}
+
+/// What deleting a chat moves to the Trash: its own directory, and the folder Hemo made for it.
+/// Never a project's folder, one the person picked, or one another chat uses.
+pub fn Shelf.belongings(s: Shelf, id: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let .Some(i) = s.find(id) else { return out }
+    out.push("${s.data}/chats/$id")
+    let own = s.chats[i].own_folder.clone()
+    if !own.starts_with("${s.home}/Hemo/") || own.contains("/../") { return out }
+    for c in s.chats { if c.id != id && (c.folder == own || c.own_folder == own || c.folder.starts_with("$own/")) { return out } }
+    for p in s.choices.projects { if p.folder == own || p.folder.starts_with("$own/") { return out } }
+    out.push(own)
+    out
+}
+
+/// The sidebar, top to bottom.
+pub fn Shelf.rows(s: Shelf) -> Vec<SideRow> {
+    let out = [SideRow { kind: .NewChat }]
+    for p in 0..s.choices.projects.len() {
+        out.push(SideRow { kind: .Gap })
+        out.push(SideRow { kind: .ProjectHead, at: p })
+        if s.choices.projects[p].closed { continue }
+        for i in 0..s.chats.len() { if s.chats[i].project == s.choices.projects[p].id { out.push(SideRow { kind: .Chat, at: i }) } }
+    }
+    out.push(SideRow { kind: .Gap })
+    out.push(SideRow { kind: .ChatsHead })
+    // A chat whose project is gone is an ordinary chat again.
+    for i in 0..s.chats.len() { if s.project(s.chats[i].project) is .None { out.push(SideRow { kind: .Chat, at: i }) } }
+    out.push(SideRow { kind: .Gap })
+    out.push(SideRow { kind: .AddProject })
+    out
+}
