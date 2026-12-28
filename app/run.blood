@@ -16,6 +16,12 @@ fn Page.hear(mut s: Page, move n: Said, root: str) -> Option<u64> {
             s.log.folder = folder.clone()
             s.folder = move folder
         }
+        .Took { ids, text, pictures } => {
+            let from = s.finish_last() ?? count
+            let _ = s.drop_waiting(ids)
+            s.log.blocks.push(Block { kind: .User, text: move text, pictures })
+            return .Some(from)
+        }
         .Ask(a) => {
             s.log.blocks.push(Block { kind: .Ask, title: a.what.clone(), text: a.detail.clone(), detail: a.reason.clone(), running: true })
             s.asking = .Some(count)
@@ -212,24 +218,26 @@ fn start(o: Options) -> u8
     let news = std.sync.Channel.new<News>(0)
     defer std.sync.Channel.release(move news)
     let flags = Vec.zeroed_atomic_u64(FLAGS)
+    let mail = std.sync.Mutex.new<Vec<Steer>>([])
+    defer { let _ = std.sync.Mutex.into_inner(move mail) }
     let host = sh.host_handle()
     let _ = jobs.try_send(.Path)
     let _ = ticks.try_send(1)
     Shim.drops_install(host)
     scope {
-        let worker = fork { work(b, jobs, ticks, news, flags, host) }
+        let worker = fork { work(b, jobs, ticks, news, flags, mail, host) }
         defer std.tasks.Task.join_ok(move worker)
         defer ticks.close()
         // Closing the window stops every model and command before the app leaves.
         defer stop_all(flags)
-        window_loop(mut sh, mut s, b, mut script, jobs, ticks, news, flags, slot)
+        window_loop(mut sh, mut s, b, mut script, jobs, ticks, news, flags, mail, slot)
     }
 }
 
 fn stop_all(flags: Vec<std.sync.Atomic<u64>>) { for i in 0..FLAGS { let _ = flags[i].fetch_or(STOP, .AcqRel) } }
 
 /// Files a report with the page it is for, and keeps the chat list up to date.
-fn State.news(mut s: State, move n: News, reach: Reach) -> Option<u64> needs { std.sys.Fs, std.sys.Clock, Shim } {
+fn State.news(mut s: State, move n: News, reach: Reach, mail: std.sync.Mutex<Vec<Steer>>, flags: Vec<std.sync.Atomic<u64>>) -> Option<u64> needs { std.sys.Fs, std.sys.Clock, Shim } {
     let key = n.page
     let what = move n.what
     if what is .Title { id, title } {
@@ -255,16 +263,27 @@ fn State.news(mut s: State, move n: News, reach: Reach) -> Option<u64> needs { s
     }
     let made: Option<(str, str)> = if what is .Chat { id, folder } { .Some((id.clone(), folder.clone())) } else { .None }
     let ended = what is .Ended(_)
+    let done = what is .Ended(.Done)
+    // What the engine did not take is still in `waiting`, and goes on from there.
+    if ended { let _ = take_steers(mail, key) }
     let at: Option<u64> = .None
     let who: Option<Page> = .None
     if s.page.key == key {
         at = s.page.hear(move what, reach.root)
+        if ended {
+            // A stop pressed just as the reply ended is still a stop.
+            s.page.carry_on(done && flags[s.page.flag].load(.Acquire) & STOP == 0)
+            s.follow_caret()
+        }
         who = .Some(s.page.outline())
     } else {
         for p in mut s.away {
             if p.key == key {
                 let _ = p.hear(move what, reach.root)
-                if ended { p.unseen = true }
+                if ended {
+                    p.carry_on(done && flags[p.flag].load(.Acquire) & STOP == 0)
+                    p.unseen = p.sending is .None
+                }
                 who = .Some(p.outline())
                 break
             }
@@ -305,35 +324,54 @@ fn State.env_key(s: State, provider: str) -> str {
     ""
 }
 
-/// Sends the page's waiting message to the engine.
-fn State.launch(mut s: State, t: Outgoing, jobs: std.sync.Channel<Work>, ticks: std.sync.Channel<u64>, flags: Vec<std.sync.Atomic<u64>>) needs { std.sys.Fs } {
-    s.page.log.push(Block { kind: .User, text: t.text.clone(), pictures: t.pictures.clone() })
-    s.scroll_to(1.0e9)
-    let row: Option<(hemo.ProviderRow, hemo.ModelRow)> = try s.settings.find(s.page.model)
-    let .Some((provider, model)) = row else {
-        s.page.log.push(Block { kind: .Note, text: if s.page.model.is_empty() { NO_MODEL } else { "There is no model \"${s.page.model}\" in the settings. /model chooses another." }, failed: true })
+/// Sends a page's next message to the engine, whether or not the page is on screen.
+fn State.launch(mut s: State, key: u64, jobs: std.sync.Channel<Work>, ticks: std.sync.Channel<u64>, flags: Vec<std.sync.Atomic<u64>>) needs { std.sys.Fs } {
+    if s.page.key == key {
+        let p = std.mem.replace(mut s.page, Page { key: 0 })
+        s.launch_page(mut p, jobs, ticks, flags)
+        s.page = move p
         s.scroll_to(1.0e9)
         return
     }
-    if s.page.id.is_empty() { s.page.title = first_title(t.text, if t.pictures.is_empty() { "New chat" } else { file_name(t.pictures[0]) }) }
+    for i in 0..s.away.len() {
+        if s.away[i].key != key { continue }
+        if s.take_away(i) is .Some(q) {
+            let p = q.clone()
+            s.launch_page(mut p, jobs, ticks, flags)
+            s.away.push(move p)
+        }
+        return
+    }
+}
+
+/// The same for a page that has been taken out of the state.
+fn State.launch_page(mut s: State, mut p: Page, jobs: std.sync.Channel<Work>, ticks: std.sync.Channel<u64>, flags: Vec<std.sync.Atomic<u64>>) needs { std.sys.Fs } {
+    let .Some(t) = std.mem.take(mut p.sending) else { return }
+    p.log.push(Block { kind: .User, text: t.text.clone(), pictures: t.pictures.clone() })
+    let row: Option<(hemo.ProviderRow, hemo.ModelRow)> = try s.settings.find(p.model)
+    let .Some((provider, model)) = row else {
+        p.log.push(Block { kind: .Note, text: if p.model.is_empty() { NO_MODEL } else { "There is no model \"${p.model}\" in the settings. /model chooses another." }, failed: true })
+        p.carry_on(false)
+        return
+    }
+    if p.id.is_empty() { p.title = first_title(t.text, if t.pictures.is_empty() { "New chat" } else { file_name(t.pictures[0]) }) }
     let key = s.env_key(provider.name)
     // A flag no other running chat has.
     let flag = s.next_key % FLAGS
     s.next_key += 1
     for _ in 0..FLAGS {
-        let taken = false
-        for p in s.away { if p.running && p.flag == flag { taken = true } }
+        let taken = s.page.running && s.page.flag == flag
+        for q in s.away { if q.running && q.flag == flag { taken = true } }
         if !taken { break }
         flag = (flag + 1) % FLAGS
     }
     // Cleared here, not by the engine, so a stop pressed right away still counts.
     flags[flag].store(0, .Release)
-    s.page.flag = flag
-    s.page.running = true
-    s.settle()
+    p.flag = flag
+    p.running = true
     let _ = jobs.try_send(.Message(Job {
-        page: s.page.key, flag, id: s.page.id.clone(), text: t.text.clone(), pictures: t.pictures.clone(), folder: s.page.folder.clone(), full: s.page.full
-        provider: provider.clone(), model: model.clone(), effort: s.page.effort.clone(), env: s.env.clone(), key
+        page: p.key, flag, id: p.id.clone(), text: t.text.clone(), pictures: t.pictures.clone(), folder: p.folder.clone(), full: p.full
+        provider: provider.clone(), model: model.clone(), effort: p.effort.clone(), env: s.env.clone(), key
     }))
     let _ = ticks.try_send(1)
 }
@@ -349,7 +387,7 @@ fn State.resize(mut s: State, w: f32, h: f32) needs { std.sys.Fs } {
     s.settle()
 }
 
-fn window_loop(mut sh: ui.Window, mut s: State, b: Boot, mut script: Script, jobs: std.sync.Channel<Work>, ticks: std.sync.Channel<u64>, news: std.sync.Channel<News>, flags: Vec<std.sync.Atomic<u64>>, slot: Option<ui.ExternalSlot>) -> u8
+fn window_loop(mut sh: ui.Window, mut s: State, b: Boot, mut script: Script, jobs: std.sync.Channel<Work>, ticks: std.sync.Channel<u64>, news: std.sync.Channel<News>, flags: Vec<std.sync.Atomic<u64>>, mail: std.sync.Mutex<Vec<Steer>>, slot: Option<ui.ExternalSlot>) -> u8
     needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, ui.WindowHost, Shim, hemo.Keyring } {
     let w = ui.Scene.open<Msg>(512, W, H)
     let no_event = ui.engine.HostEvent { kind: 0, mods: 0, a: 0, b: 0, t_ns: 0 }
@@ -391,7 +429,7 @@ fn window_loop(mut sh: ui.Window, mut s: State, b: Boot, mut script: Script, job
         let shown = s.page.key
         loop {
             let .Ok(n) = news.try_recv() else { break }
-            let at = s.news(move n, reach)
+            let at = s.news(move n, reach, mail, flags)
             if at is .Some(i) { dirty = .Some(std.num.min(dirty ?? i, i)) }
             w.invalidate()
         }
@@ -409,14 +447,21 @@ fn window_loop(mut sh: ui.Window, mut s: State, b: Boot, mut script: Script, job
             w.invalidate()
         }
 
-        if s.page.sending is .Some(t) {
-            let out = Outgoing { text: t.text.clone(), pictures: t.pictures.clone() }
-            s.page.sending = .None
-            s.launch(out, jobs, ticks, flags)
+        let ready: Vec<u64> = []
+        if s.page.sending is .Some(_) { ready.push(s.page.key) }
+        for p in s.away { if p.sending is .Some(_) { ready.push(p.key) } }
+        for key in ready {
+            s.launch(key, jobs, ticks, flags)
             w.invalidate()
         }
+        s.page.post(mail)
+        for p in mut s.away { p.post(mail) }
         let wants = std.mem.replace(mut s.wants, Wants {})
         if wants.stop { let _ = flags[s.page.flag].fetch_or(STOP, .AcqRel) }
+        for (id, edit) in wants.unwait {
+            s.unwait(id, edit, mail)
+            w.invalidate()
+        }
         if wants.answer is .Some(yes) && s.page.asking is .Some(i) {
             let _ = flags[s.page.flag].fetch_or(if yes { YES } else { NO }, .AcqRel)
             s.page.log.blocks[i].running = false

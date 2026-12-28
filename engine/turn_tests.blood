@@ -5,12 +5,16 @@ layer Quiet: hemo.Front {
     fn show(_what: hemo.Show) {}
     fn approve(_ask: hemo.Ask) -> bool { false }
     fn stopped() -> bool { false }
+    fn waiting() -> bool { false }
+    fn steered() -> Option<hemo.Message> { .None }
 }
 
 layer Pressed: hemo.Front {
     fn show(_what: hemo.Show) {}
     fn approve(_ask: hemo.Ask) -> bool { false }
     fn stopped() -> bool { true }
+    fn waiting() -> bool { false }
+    fn steered() -> Option<hemo.Message> { .None }
 }
 
 fn setup() -> hemo.Setup {
@@ -180,5 +184,53 @@ test "a model that can't see is told about pictures instead of being sent them" 
         assert hemo.request_body(c, "m", "", "[]", true).contains("image_url")
         let blind = hemo.request_body(c, "m", "", "[]", false)
         assert !blind.contains("image_url") && blind.contains("can't see") && blind.contains("look")
+    }
+}
+
+/// Says something once: after a tool has run, or after the answer has begun.
+layer Nudge(state: std.sync.Atomic<u64>, tool: bool): hemo.Front {
+    fn show(what: hemo.Show) { if (tool && what is .ToolEnd { .. }) || (!tool && what is .Text(_)) { let _ = state.compare_exchange(0, 1, .AcqRel, .Acquire) } }
+    fn approve(_ask: hemo.Ask) -> bool { false }
+    fn stopped() -> bool { false }
+    fn waiting() -> bool { state.load(.Acquire) == 1 }
+    fn steered() -> Option<hemo.Message> {
+        let (_, mine) = state.compare_exchange(1, 2, .AcqRel, .Acquire)
+        if mine { .Some(hemo.Message { text: "wait, do this" }) } else { .None }
+    }
+}
+
+fn kinds(c: hemo.Chat) -> str {
+    let out: Vec<str> = []
+    for e in c.events { out.push(if e.failed { "${e.kind}!" } else { e.kind.clone() }) }
+    std.text.join(out, " ")
+}
+
+test "steering waits for the tool that runs, and the rest of its batch is not run" { steer_in_batch(std.sync.Atomic.new<u64>(0))? }
+
+fn steer_in_batch(state: std.sync.Atomic<u64>) fails { std.sys.IoError } {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Process.Test, hemo.Sandbox.Seatbelt, Nudge(state, true), http.Client.Stub(http.ClientStubConfig.empty()) } {
+        http.ClientStubCtrl.on_post(URL, 200, "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"a\",\"function\":{\"name\":\"write\",\"arguments\":\"{\\\"path\\\":\\\"a\\\",\\\"content\\\":\\\"\\\"}\"}},{\"index\":1,\"id\":\"b\",\"function\":{\"name\":\"write\",\"arguments\":\"{\\\"path\\\":\\\"b\\\",\\\"content\\\":\\\"\\\"}\"}}]},\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n\n")
+        let s = setup()
+        s.max_steps = 1
+        let t = hemo.run_turn(chat()?, move s, "go")?
+        // The steps start again after the message, so there is one more request.
+        assert kinds(t.chat) == "chat user assistant result result! user assistant result result"
+        assert t.chat.events[4].text.contains("sent a message first") && t.chat.events[5].text == "wait, do this"
+        let sent = http.ClientStubCtrl.requests()
+        assert sent.len() == 2
+        let last = match sent[1].body { .Json { data } => data.clone(), _ => "" }
+        assert last.contains("\"tool_call_id\":\"b\"") && last.ends_with("{\"role\":\"user\",\"content\":\"wait, do this\"}]}")
+    }
+}
+
+test "steering that comes with the answer gets a reply of its own" { steer_at_end(std.sync.Atomic.new<u64>(0))? }
+
+fn steer_at_end(state: std.sync.Atomic<u64>) fails { std.sys.IoError } {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Process.Test, hemo.Sandbox.Seatbelt, Nudge(state, false), http.Client.Stub(http.ClientStubConfig.empty()) } {
+        http.ClientStubCtrl.on_post(URL, 200, says("ok"))
+        let s = setup()
+        s.max_steps = 1
+        let t = hemo.run_turn(chat()?, move s, "go")?
+        assert t.end is .Done && kinds(t.chat) == "chat user assistant user assistant"
     }
 }

@@ -1,0 +1,51 @@
+namespace app.waiting_tests
+
+fn w(id: u64, text: str, steer: bool) -> app.Waiting { app.Waiting { id, text: text.clone(), steer } }
+
+fn page() -> app.Page {
+    let p = app.Page { key: 1 }
+    p.add_waiting(w(1, "queued", false))
+    p.add_waiting(w(2, "steer", true))
+    p.add_waiting(w(3, "later", false))
+    p.add_waiting(w(4, "steer more", true))
+    p
+}
+
+fn left(p: app.Page) -> str {
+    let out = ""
+    for x in p.waiting { out.push("${x.id} ") }
+    out
+}
+
+fn next(mut p: app.Page) -> str { match std.mem.take(mut p.sending) { .Some(t) => t.text.clone(), .None => "" } }
+
+test "steering goes before what is queued, and late steering is one message" {
+    let p = page()
+    assert left(p) == "2 4 1 3 "
+    p.carry_on(true)
+    assert next(mut p) == "steer\n\nsteer more" && left(p) == "1 3 "
+    p.carry_on(true)
+    assert next(mut p) == "queued" && left(p) == "3 "
+    p.carry_on(true)
+    p.carry_on(true)
+    assert next(mut p) == "later" && left(p) == ""
+}
+
+test "after a stop everything comes back to the message box, before what is typed" {
+    let p = page()
+    p.waiting[0].pictures.push("/a.png")
+    p.composer.insert("half")
+    p.carry_on(false)
+    assert next(mut p) == "" && left(p) == "" && p.composer.text == "steer\n\nsteer more\n\nqueued\n\nlater\n\nhalf"
+    assert p.attached.len() == 1 && p.attached[0].path == "/a.png"
+}
+
+test "a message is taken once, by its own page or by the person" {
+    let mail = std.sync.Mutex.new<Vec<app.Steer>>([])
+    for (id, page) in [(1u64, 7u64), (2, 8), (3, 7), (4, 7)] { mail.with { mut all => all.push(app.Steer { id, page, text: "$id", pictures: [] }) } }
+    assert app.take_back(mail, 3) && !app.take_back(mail, 3)
+    let got = app.take_steers(mail, 7)
+    assert got.len() == 2 && got[0].id == 1 && got[1].id == 4 && app.take_steers(mail, 7).is_empty()
+    assert !app.take_back(mail, 1) && app.take_steers(mail, 8).len() == 1
+    let _ = std.sync.Mutex.into_inner(move mail)
+}

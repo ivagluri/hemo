@@ -6,6 +6,8 @@ layer Answer(yes: bool): hemo.Front {
     fn show(_what: hemo.Show) {}
     fn approve(_ask: hemo.Ask) -> bool { yes }
     fn stopped() -> bool { false }
+    fn waiting() -> bool { false }
+    fn steered() -> Option<hemo.Message> { .None }
 }
 
 /// `base/work` is the chat's folder. Nothing else under `base` may be written.

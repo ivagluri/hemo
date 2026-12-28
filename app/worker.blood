@@ -44,8 +44,36 @@ pub enum Said {
     /// The model's title for a new chat.
     Title { id: str, title: str }
     Problem(str)
+    /// The model gets these waiting messages now, as one.
+    Took { ids: Vec<u64>, text: str, pictures: Vec<str> }
     Models { provider: hemo.ProviderRow, got: Result<Vec<str>, str> }
     Path(Option<str>)
+}
+
+/// A message for a reply that is being written. Whoever takes it out of the mailbox has it alone: the engine to
+/// give it to the model, or the window to take it back.
+pub struct Steer { pub id: u64, pub page: u64, pub text: str, pub pictures: Vec<str> }
+
+/// Takes a page's messages out of the mailbox.
+pub fn take_steers(mail: std.sync.Mutex<Vec<Steer>>, page: u64) -> Vec<Steer> {
+    mail.with { mut all =>
+        let mine: Vec<Steer> = []
+        let rest: Vec<Steer> = []
+        for x in std.mem.take(mut all) { if x.page == page { mine.push(x.clone()) } else { rest.push(x.clone()) } }
+        all = move rest
+        mine
+    }
+}
+
+/// Takes one message back. False if the model already has it.
+pub fn take_back(mail: std.sync.Mutex<Vec<Steer>>, id: u64) -> bool {
+    mail.with { mut all =>
+        let n = all.len()
+        let rest: Vec<Steer> = []
+        for x in std.mem.take(mut all) { if x.id != id { rest.push(x.clone()) } }
+        all = move rest
+        all.len() < n
+    }
 }
 
 /// The thread-safe part of the window: waking its event loop.
@@ -75,7 +103,7 @@ pub struct Boot {
     pub shell: str
 }
 
-layer Desk(news: std.sync.Channel<News>, flag: std.sync.Atomic<u64>, page: u64, host: u64): hemo.Front needs { Wake, std.sys.Clock } {
+layer Desk(news: std.sync.Channel<News>, flag: std.sync.Atomic<u64>, mail: std.sync.Mutex<Vec<Steer>>, page: u64, host: u64): hemo.Front needs { Wake, std.sys.Clock } {
     fn show(what: hemo.Show) { tell(news, host, page, .Show(what.clone())) }
     fn approve(ask: hemo.Ask) -> bool {
         // An answer to an earlier question must not count for this one.
@@ -89,6 +117,29 @@ layer Desk(news: std.sync.Channel<News>, flag: std.sync.Atomic<u64>, page: u64, 
         }
     }
     fn stopped() -> bool { flag.load(.Acquire) & STOP != 0 }
+    fn waiting() -> bool { mail.with { mut all => all.any { x => x.page == page } } }
+    fn steered() -> Option<hemo.Message> {
+        let got = take_steers(mail, page)
+        if got.is_empty() { return .None }
+        let ids: Vec<u64> = []
+        let texts: Vec<str> = []
+        let pictures: Vec<str> = []
+        for x in got {
+            ids.push(x.id)
+            texts.push(x.text.clone())
+            for p in x.pictures { pictures.push(p.clone()) }
+        }
+        let text = join_texts(texts)
+        tell(news, host, page, .Took { ids, text: text.clone(), pictures: pictures.clone() })
+        .Some(hemo.Message { text, pictures })
+    }
+}
+
+/// Messages as one, with a blank line between.
+pub fn join_texts(texts: Vec<str>) -> str {
+    let some: Vec<str> = []
+    for t in texts { if !t.is_empty() { some.push(t.clone()) } }
+    std.text.join(some, "\n\n")
 }
 
 /// Lets the engine ask for a title without showing any of it.
@@ -96,6 +147,8 @@ layer Silent(flag: std.sync.Atomic<u64>): hemo.Front {
     fn show(_what: hemo.Show) {}
     fn approve(_ask: hemo.Ask) -> bool { false }
     fn stopped() -> bool { flag.load(.Acquire) & STOP != 0 }
+    fn waiting() -> bool { false }
+    fn steered() -> Option<hemo.Message> { .None }
 }
 
 fn tell(news: std.sync.Channel<News>, host: u64, page: u64, move what: Said) needs { Wake } {
@@ -104,13 +157,13 @@ fn tell(news: std.sync.Channel<News>, host: u64, page: u64, move what: Said) nee
 }
 
 /// Starts a thread for every job until the channels close, then waits for them all.
-pub fn work(boot: Boot, jobs: std.sync.Channel<Work>, ticks: std.sync.Channel<u64>, news: std.sync.Channel<News>, flags: Vec<std.sync.Atomic<u64>>, host: u64)
+pub fn work(boot: Boot, jobs: std.sync.Channel<Work>, ticks: std.sync.Channel<u64>, news: std.sync.Channel<News>, flags: Vec<std.sync.Atomic<u64>>, mail: std.sync.Mutex<Vec<Steer>>, host: u64)
     needs { http.Client, hemo.Sandbox, std.tasks.Tasks, std.sys.Fs, std.sys.Process, std.sys.Clock, Wake } {
     scope {
         let tasks = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
         loop {
             let _ = ticks.recv() catch { _ => break }
-            tasks.push_linear(fork { one_job(boot, jobs, news, flags, host) })
+            tasks.push_linear(fork { one_job(boot, jobs, news, flags, mail, host) })
         }
         tasks.drain_with { move t => std.tasks.Task.join_ok(move t) }
     }
@@ -118,7 +171,7 @@ pub fn work(boot: Boot, jobs: std.sync.Channel<Work>, ticks: std.sync.Channel<u6
 
 struct TurnError { why: str }
 
-fn one_job(boot: Boot, jobs: std.sync.Channel<Work>, news: std.sync.Channel<News>, flags: Vec<std.sync.Atomic<u64>>, host: u64)
+fn one_job(boot: Boot, jobs: std.sync.Channel<Work>, news: std.sync.Channel<News>, flags: Vec<std.sync.Atomic<u64>>, mail: std.sync.Mutex<Vec<Steer>>, host: u64)
     needs { http.Client, hemo.Sandbox, std.tasks.Tasks, std.sys.Fs, std.sys.Process, std.sys.Clock, Wake } {
     let .Ok(work) = jobs.try_recv() else { return }
     let job = match move work {
@@ -132,7 +185,7 @@ fn one_job(boot: Boot, jobs: std.sync.Channel<Work>, news: std.sync.Channel<News
             return
         }
     }
-    let ran = try one_turn(boot, job, news, flags[job.flag], host)
+    let ran = try one_turn(boot, job, news, flags[job.flag], mail, host)
     if ran is .Err(e) { tell(news, host, job.page, .Ended(.Failed(e.why))) }
 }
 
@@ -143,7 +196,7 @@ fn ask_models(p: hemo.ProviderRow, env_key: str) -> Result<Vec<str>, str> needs 
     match got { .Ok(ids) => .Ok(ids), .Err(e) => .Err(e.text) }
 }
 
-fn one_turn(boot: Boot, job: Job, news: std.sync.Channel<News>, flag: std.sync.Atomic<u64>, host: u64)
+fn one_turn(boot: Boot, job: Job, news: std.sync.Channel<News>, flag: std.sync.Atomic<u64>, mail: std.sync.Mutex<Vec<Steer>>, host: u64)
     needs { http.Client, hemo.Sandbox, std.tasks.Tasks, std.sys.Fs, std.sys.Process, std.sys.Clock, Wake } fails { TurnError } {
     let c = if job.id.is_empty() {
         begin(boot, job) catch { std.sys.IoError { kind, path } => fail TurnError { why: "Could not start a chat: $path: $kind" } }
@@ -171,15 +224,8 @@ fn one_turn(boot: Boot, job: Job, news: std.sync.Channel<News>, flag: std.sync.A
         if r != "/" && !roots.contains(r) { roots.push(r) }
     }
     let words = job.text.clone()
-    let attached: Vec<hemo.Picture> = []
-    for i in 0..job.pictures.len() {
-        match hemo.attach_picture(c.dir, "sent-${c.events.len()}-$i", job.pictures[i]) {
-            .Ok(p) => attached.push(move p)
-            .Err(why) => words.push("\n\n[Not attached: $why]")
-        }
-    }
     let setup = hemo.Setup {
-        attached, base_url: job.provider.base_url.clone(), key
+        attached: job.pictures.clone(), base_url: job.provider.base_url.clone(), key
         model: hemo.Model { id: job.model.id.clone(), context: job.model.context, images: job.model.images }
         effort: job.effort.clone()
         place: hemo.Place { folder: real, roots, chat_dir: c.dir.clone(), hemo: std.sys.Fs.resolve(boot.root) catch { std.sys.IoError { .. } => boot.root.clone() }, home: boot.home.clone(), env: job.env.clone() }
@@ -201,7 +247,7 @@ fn one_turn(boot: Boot, job: Job, news: std.sync.Channel<News>, flag: std.sync.A
         }
         defer std.tasks.Task.join_ok(move watch)
         defer finished.store(true, .Release)
-        let turn = provide { Desk(news, flag, job.page, host) } {
+        let turn = provide { Desk(news, flag, mail, job.page, host) } {
             hemo.run_turn(move c, move setup, words) catch { std.sys.IoError { kind, .. } => fail TurnError { why: "Could not save the chat: $kind" } }
         }
         let hemo.Turn { chat: done, end } = move turn

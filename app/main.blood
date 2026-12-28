@@ -58,6 +58,8 @@ pub enum Msg {
     Pick(u64)
     /// Take an attached file off the message.
     Detach(u64)
+    /// Take a waiting message back.
+    Unwait(u64)
     Quit
 }
 
@@ -66,17 +68,17 @@ enum Drag { None, Log, Box }
 
 /// Things only the window loop can do, asked for while handling a message.
 /// Laying out rows is one of them, because it reads pictures from disk.
-struct Wants { copy: Option<str> = .None, paste: bool = false, acts: Vec<Act> = [], stop: bool = false, answer: Option<bool> = .None, media: Option<u64> = .None, save_prompt: Option<str> = .None, read: Option<u64> = .None }
+struct Wants { copy: Option<str> = .None, paste: bool = false, acts: Vec<Act> = [], stop: bool = false, answer: Option<bool> = .None, media: Option<u64> = .None, save_prompt: Option<str> = .None, read: Option<u64> = .None, unwait: Vec<(u64, bool)> = [] }
 
 /// Whether something is still to be done.
-fn Wants.waiting(w: Wants) -> bool { w.copy is .Some(_) || w.paste || !w.acts.is_empty() || w.stop || w.answer is .Some(_) || w.media is .Some(_) || w.save_prompt is .Some(_) || w.read is .Some(_) }
+fn Wants.waiting(w: Wants) -> bool { w.copy is .Some(_) || w.paste || !w.acts.is_empty() || w.stop || w.answer is .Some(_) || w.media is .Some(_) || w.save_prompt is .Some(_) || w.read is .Some(_) || !w.unwait.is_empty() }
 
 @derive(Copy)
 struct Film { media: u64, w: u64, h: u64, playing: bool = false, shown: bool = false }
 
 pub struct Attached { pub path: str, pub picture: bool }
 
-struct Outgoing { text: str, pictures: Vec<str> }
+pub struct Outgoing { text: str, pictures: Vec<str> }
 
 /// One chat's view: what it shows and how it was left.
 pub struct Page {
@@ -109,6 +111,8 @@ pub struct Page {
     chat_dir: str = ""
     /// A message on its way to the engine.
     sending: Option<Outgoing> = .None
+    /// Written while the model works, and not with it yet.
+    waiting: Vec<Waiting> = []
     /// Files that go with the next message.
     attached: Vec<Attached> = []
     /// Finished while another chat was on screen.
@@ -203,9 +207,9 @@ fn State.box_lines(s: State) -> u64 { if s.editing() { s.box_max() } else { std.
 fn State.box_h(s: State) -> f32 { s.box_lines().to_f32() * LINE_H + BOX_PAD * 2.0 }
 /// The row of attached files over the message box.
 fn State.files_h(s: State) -> f32 { if s.page.attached.is_empty() || s.editing() { 0.0 } else { FILES_H } }
-fn State.log_h(s: State) -> f32 { std.num.max(s.view_h - TOP - s.box_h() - s.files_h() - STATUS_H, 40.0) }
+fn State.log_h(s: State) -> f32 { std.num.max(s.view_h - TOP - s.box_h() - s.files_h() - s.waiting_h() - STATUS_H, 40.0) }
 /// Where the message box starts.
-fn State.box_y(s: State) -> f32 { s.log_h() + s.files_h() }
+fn State.box_y(s: State) -> f32 { s.log_h() + s.waiting_h() + s.files_h() }
 fn State.max_scroll(s: State) -> f32 { std.num.max(s.page.log.height() + 12.0 + (if s.waiting() { LINE_H } else { 0.0 }) - s.log_h(), 0.0) }
 
 fn State.scroll_to(mut s: State, y: f32) {
@@ -390,6 +394,7 @@ fn draw_main(s: State, mut v: ui.View<Msg>) {
                 }
             }
         } }
+        if s.waiting_h() > 0.0 { draw_waiting(s, mut v) }
         if s.files_h() > 0.0 { draw_files(s, mut v) }
         draw_box(s, mut v)
         draw_status(s, mut v)
@@ -451,7 +456,7 @@ fn draw_box(s: State, mut v: ui.View<Msg>) {
             let _ = v.paint_text(text[lines[k].start..lines[k].end], ui.PaintText { at, color: ink(.Text), font: font(false) })
         }
         if text.is_empty() {
-            let hint = if s.page.running { "The model is working. Esc stops it." } else { "Message" }
+            let hint = if s.page.running { "Enter adds a message now, ⌘Enter after the reply. Esc stops." } else { "Message" }
             let _ = v.paint_text(hint, ui.PaintText { at: ui.Rect { x: PAD + 4.0, y: BOX_PAD, w: s.view_w, h: LINE_H }, color: ink(.Dim), font: font(false) })
         }
         v.spacer("room", .Fill, .Fixed(1.0))
@@ -571,6 +576,7 @@ fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
         .Answer(yes) => s.answer(yes)
         .Latest => s.scroll_to(1.0e9)
         .Detach(i) => if i < s.page.attached.len() { let _ = s.page.attached.remove(i) catch { NotFound { .. } => Attached { path: "", picture: false } } }
+        .Unwait(id) => s.wants.unwait.push((id, false))
         .SavePrompt => s.wants.save_prompt = .Some(s.page.composer.text.clone())
         .LeavePrompt => s.leave_prompt()
         .DefaultPrompt => {
@@ -749,8 +755,12 @@ fn State.key(mut s: State, key: ui.KeyIn, m: ui.Mods) -> bool {
         }
     }
     match key {
-        .Enter => if m.shift || m.opt || s.editing() { s.page.composer.insert("\n") } else { s.send() }
+        .Enter => if m.shift || m.opt || s.editing() { s.page.composer.insert("\n") } else { s.send(m.cmd) }
         .Escape => if s.editing() { s.leave_prompt() } else if s.page.asking is .Some(_) { s.answer(false) } else if s.page.running { s.wants.stop = true } else { s.page.composer.anchor = s.page.composer.caret }
+        .Up if !m.cmd && !m.shift && !s.page.waiting.is_empty() && (m.opt || s.page.composer.text.is_empty()) => {
+            // The last one, back in the box to change.
+            s.wants.unwait.push((s.page.waiting[s.page.waiting.len() - 1].id, true))
+        }
         .Up => {
             if m.cmd && s.page.composer.text.is_empty() { s.scroll_to(0.0) } else if m.cmd { s.page.composer.move_to(.Start, m.shift) } else if m.shift || !s.page.composer.recall_step(true) { s.page.composer.move_to(.Up, m.shift) }
         }
@@ -829,8 +839,9 @@ fn is_picture(path: str) -> bool needs { std.sys.Fs } {
     pic is .Some(_)
 }
 
-fn State.send(mut s: State) {
-    if s.page.running { return }
+/// Sends what is in the message box. While the model works it waits: for the current tool call, or with `queue`
+/// for the reply.
+fn State.send(mut s: State, queue: bool) {
     let typed = s.page.composer.take()
     if typed is .None && s.page.attached.is_empty() { return }
     let text = typed ?? ""
@@ -841,10 +852,15 @@ fn State.send(mut s: State) {
             return
         }
     }
-    s.page.stick = true
     let pictures: Vec<str> = []
     let files = ""
     for f in std.mem.take(mut s.page.attached) { if f.picture { pictures.push(f.path.clone()) } else { files.push("\n- ${f.path}") } }
     if !files.is_empty() { text.push("${if text.is_empty() { "" } else { "\n\n" }}Attached files:$files") }
+    if s.page.running || s.page.sending is .Some(_) {
+        s.next_key += 1
+        s.page.add_waiting(Waiting { id: s.next_key, text, pictures, steer: !queue })
+        return
+    }
+    s.page.stick = true
     s.page.sending = .Some(Outgoing { text, pictures })
 }

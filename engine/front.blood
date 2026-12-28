@@ -17,10 +17,17 @@ pub enum Show {
 /// A request to go beyond the sandbox.
 pub struct Ask { pub what: str, pub detail: str, pub reason: str = "" }
 
+/// Something the person says. `pictures` are paths.
+pub struct Message { pub text: str, pub pictures: Vec<str> = [] }
+
 pub shareable service Front {
     fn show(what: Show)
     /// Waits for the person's answer. `false` when they reject it or nobody can answer.
     fn approve(ask: Ask) -> bool
     /// True once the person has pressed stop.
     fn stopped() -> bool
+    /// Whether the person has said something for the model to see before it goes on.
+    fn waiting() -> bool
+    /// Hands that over, once. More than one message comes as one.
+    fn steered() -> Option<Message>
 }

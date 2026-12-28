@@ -56,6 +56,8 @@ layer Terminal(stop: std.sync.Shared<std.sync.Atomic<bool>>, color: bool): hemo.
         !is_set(stop) && (answer.trim() == "y" || answer.trim() == "yes")
     }
     fn stopped() -> bool { is_set(stop) }
+    fn waiting() -> bool { false }
+    fn steered() -> Option<hemo.Message> { .None }
 }
 
 fn is_set(flag: std.sync.Shared<std.sync.Atomic<bool>>) -> bool { flag.with { a => a.load(.Acquire) } }

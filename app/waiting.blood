@@ -1,0 +1,117 @@
+/// Messages written while the model works: shown above the message box until they go to it.
+namespace app
+
+pub struct Waiting {
+    pub id: u64
+    pub text: str
+    pub pictures: Vec<str> = []
+    /// Goes to the model after its current tool call. Otherwise after the reply.
+    pub steer: bool
+    /// It is in the mailbox, where the engine may take it.
+    pub posted: bool = false
+}
+
+/// How many show. The rest are counted.
+priv const WAIT_ROWS: u64 = 5
+priv const WAIT_H: f32 = 30.0
+
+/// Adds a message. Those that steer go before those that wait for the reply.
+pub fn Page.add_waiting(mut p: Page, move w: Waiting) {
+    let rest: Vec<Waiting> = []
+    if w.steer {
+        let first: Vec<Waiting> = []
+        for x in std.mem.take(mut p.waiting) { if x.steer { first.push(x.clone()) } else { rest.push(x.clone()) } }
+        p.waiting = move first
+    }
+    p.waiting.push(move w)
+    for x in rest { p.waiting.push(x.clone()) }
+}
+
+pub fn Page.drop_waiting(mut p: Page, ids: Vec<u64>) -> Vec<Waiting> {
+    let gone: Vec<Waiting> = []
+    let kept: Vec<Waiting> = []
+    for x in std.mem.take(mut p.waiting) { if ids.contains(x.id) { gone.push(x.clone()) } else { kept.push(x.clone()) } }
+    p.waiting = move kept
+    gone
+}
+
+/// What happens to waiting messages when a reply ends: the next goes, or after a stop or a failure all come back
+/// to the message box, because the person may want something else now.
+pub fn Page.carry_on(mut p: Page, went_well: bool) {
+    if p.waiting.is_empty() || p.doomed { return }
+    if !went_well {
+        let all = std.mem.take(mut p.waiting)
+        p.give_back(all)
+        return
+    }
+    let ids: Vec<u64> = []
+    // Steering that came too late for the reply is the next message, as one.
+    for x in p.waiting { if x.steer { ids.push(x.id) } }
+    if ids.is_empty() { ids.push(p.waiting[0].id) }
+    let texts: Vec<str> = []
+    let pictures: Vec<str> = []
+    for x in p.drop_waiting(ids) {
+        texts.push(x.text.clone())
+        for f in x.pictures { pictures.push(f.clone()) }
+    }
+    p.sending = .Some(Outgoing { text: join_texts(texts), pictures })
+}
+
+/// Puts messages back in the message box, before what is typed there.
+pub fn Page.give_back(mut p: Page, all: Vec<Waiting>) {
+    let texts: Vec<str> = []
+    for x in all {
+        texts.push(x.text.clone())
+        for f in x.pictures { p.attached.push(Attached { path: f.clone(), picture: true }) }
+    }
+    texts.push(p.composer.text.clone())
+    p.composer.select_all()
+    p.composer.insert(join_texts(texts))
+}
+
+/// Puts new steering in the mailbox.
+fn Page.post(mut p: Page, mail: std.sync.Mutex<Vec<Steer>>) {
+    if !p.running { return }
+    let page = p.key
+    for w in mut p.waiting {
+        if !w.steer || w.posted { continue }
+        w.posted = true
+        let x = Steer { id: w.id, page, text: w.text.clone(), pictures: w.pictures.clone() }
+        mail.with { mut all => all.push(x.clone()) }
+    }
+}
+
+/// Takes a waiting message back, to drop it or to edit it.
+fn State.unwait(mut s: State, id: u64, edit: bool, mail: std.sync.Mutex<Vec<Steer>>) {
+    for w in s.page.waiting.clone() {
+        if w.id != id { continue }
+        if w.posted && !take_back(mail, id) {
+            s.say = .Some("The model already has that message")
+            return
+        }
+        let gone = s.page.drop_waiting([id])
+        if edit { s.page.give_back(gone) }
+    }
+    s.follow_caret()
+    s.settle()
+}
+
+fn State.waiting_h(s: State) -> f32 { if s.editing() { 0.0 } else { std.num.min(s.page.waiting.len(), WAIT_ROWS).to_f32() * WAIT_H } }
+
+fn draw_waiting(s: State, mut v: ui.View<Msg>) {
+    let n = s.page.waiting.len()
+    let cols = std.num.max(s.page.composer.cols, 40) - 28
+    v.col("waiting", ui.Box { h: .Fixed(s.waiting_h()), pad: ui.Insets.xy(PAD, 0.0) }) { mut v =>
+        for i in 0..std.num.min(n, WAIT_ROWS) {
+            let w: view Waiting = s.page.waiting[i]
+            let left = n - i
+            v.row("wait$i", ui.Box { h: .Fixed(WAIT_H), align: .Center }) { mut v =>
+                if i + 1 == WAIT_ROWS && left > 1 { v.text("more", "and $left more", v.style(small(.Dim))) } else {
+                    let what = if w.text.is_empty() { "${w.pictures.len()} ${if w.pictures.len() == 1 { "picture" } else { "pictures" }}" } else { w.text.replace("\n", " ") }
+                    button(mut v, "drop$i", "${if w.steer { "Next" } else { "After the reply" }}: ${cut(what, cols)}  ×", ink(if w.steer { .Title } else { .Text }), .Unwait(w.id))
+                    if left == 1 && s.page.composer.text.is_empty() { v.text("hint", "  ↑ edits it", v.style(small(.Dim))) }
+                }
+            }
+        }
+    }
+}

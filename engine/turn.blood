@@ -8,8 +8,8 @@ pub struct Setup {
     pub model: Model
     pub effort: str = ""
     pub place: Place
-    /// Pictures to send with the message.
-    pub attached: Vec<Picture> = []
+    /// Paths of pictures to send with the message.
+    pub attached: Vec<str> = []
     /// Waits before each retry, in milliseconds. Its length is how many retries there are.
     pub retry_ms: Vec<u64> = [1000, 4000, 12000]
     /// Ends a turn whose model never stops calling tools.
@@ -29,15 +29,27 @@ const HOUR_MS: u64 = 3600000
 /// Runs one turn. Fails only when the chat log can't be written, because going on would lose work.
 pub fn run_turn(move c: Chat, move s: Setup, text: str) -> Turn
     needs { http.Client, std.sys.Fs, std.sys.Process, std.sys.Clock, Sandbox, Front } fails { std.sys.IoError } {
-    c.append(Event { kind: "user", text: text.clone(), pictures: s.attached.clone() })?
+    c.say(Message { text: text.clone(), pictures: s.attached.clone() })?
     let tools = tool_list(s.model.images)
     let tries: u64 = 0
     let steps: u64 = 0
     // How often each call has given each result in this turn.
     let seen: Map<str, u64> = Map.new()
     let score: u64 = 0
-    while steps < s.max_steps {
-        if Front.stopped() { return Turn { chat: move c, end: .Stopped } }
+    let answered = false
+    loop {
+        let stop = Front.stopped()
+        let more = if stop { Option<Message>.None } else { Front.steered() }
+        if more is .Some(m) {
+            c.say(m)?
+            // The person has stepped in, so what went before is no sign of being stuck.
+            steps = 0
+            score = 0
+            seen.clear()
+        } else if answered { return Turn { chat: move c, end: .Done } }
+        if stop { return Turn { chat: move c, end: .Stopped } }
+        answered = false
+        if steps >= s.max_steps { break }
         let r = Reply {}
         let sent = try stream(s, request_body(c, s.model.id, s.effort, tools, s.model.images), mut r)
         if sent is .Err(e) {
@@ -68,10 +80,17 @@ pub fn run_turn(move c: Chat, move s: Setup, text: str) -> Turn
         })?
         Front.show(.Usage { prompt: r.prompt_tokens, completion: r.completion_tokens })
         if r.finish == "length" { Front.show(.Notice("The reply was cut off at the model's length limit.")) }
-        if calls.is_empty() { return Turn { chat: move c, end: .Done } }
+        if calls.is_empty() {
+            answered = true
+            continue
+        }
+        let skip = false
         for call in calls {
             let from = std.perf.now_ns()
-            let out = if Front.stopped() { Outcome { text: "Stopped by the user before this ran.", failed: true } } else {
+            let out = if Front.stopped() { Outcome { text: "Stopped by the user before this ran.", failed: true } } else if skip {
+                Front.show(.ToolStart { call: call.clone(), line: describe(call) })
+                Outcome { text: "Not run, because the user sent a message first. Call it again if it is still needed.", failed: true }
+            } else {
                 Front.show(.ToolStart { call: call.clone(), line: describe(call) })
                 s.place.serial = c.events.len()
                 s.place.full_access = c.is_full_access()
@@ -92,12 +111,27 @@ pub fn run_turn(move c: Chat, move s: Setup, text: str) -> Turn
                 kind: "result", call: call.id.clone(), name: call.name.clone()
                 text: out.text.clone(), failed: out.failed, took_ms, pictures: out.pictures.clone()
             })?
+            // Every call needs a result before the person's message can follow, so the rest get one without running.
+            skip = skip || Front.waiting()
         }
-        if score >= CIRCLING {
+        if score >= CIRCLING && !skip {
             return Turn { chat: move c, end: .Failed("Stopped: the model kept repeating the same calls and getting the same results. Send a message to go on.") }
         }
     }
     Turn { chat: move c, end: .Failed("Stopped after ${s.max_steps} steps in one turn. Send a message to go on.") }
+}
+
+/// Adds what the person said to the chat. A picture that can't be used is said to be missing.
+fn Chat.say(mut c: Chat, m: Message) needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    let text = m.text.clone()
+    let pictures: Vec<Picture> = []
+    for i in 0..m.pictures.len() {
+        match attach_picture(c.dir, "sent-${c.events.len()}-$i", m.pictures[i]) {
+            .Ok(p) => pictures.push(move p)
+            .Err(why) => text.push("\n\n[Not attached: $why]")
+        }
+    }
+    c.append(Event { kind: "user", text, pictures })?
 }
 
 /// Goes up when a call gives a result it gave before in this turn, and down by more when something new

@@ -146,6 +146,8 @@ fn Script.step(mut r: Script, mut s: State, mut w: ui.Scene<Msg>, sh: ui.Window,
             let built: Vec<u8> = Vec.filled(4096, 0)
             let size = match s.menu { .Some(m) => Shim.menu_test(m.lines(), mut built.items.slice_mut(0, 4096)).to_u64(), .None => 0 }
             let mac = std.text.from_utf8(built.slice(0, size)) catch { std.Malformed { .. } => "?" }
+            let next = ""
+            for x in s.page.waiting { next.push("${if x.steer { "steer" } else { "queue" }} ${x.text} / ") }
             let screen = ""
             if s.prefs is .Some(p) {
                 for row in p.rows(s.settings, s.pref_cols()) {
@@ -154,7 +156,7 @@ fn Script.step(mut r: Script, mut s: State, mut w: ui.Scene<Msg>, sh: ui.Window,
                 }
                 if is_field(p.focus) { screen.push("typing: ${if p.focus is .Key { "•".repeat(p.box.text.len()) } else { p.box.text }}") }
             }
-            let out = "prefs=$screen\nwaiting=${s.waiting()}\npopup=$popup\nmac=$mac\nrenaming=$typing\nlist=$list\npicker=$picks\ntitle=${s.page.title}\nmodel=${s.page.model}\neffort=${s.page.effort}\nmenu=$menu\nnotice=${s.notice}\nediting=${s.editing()}\nattached=${s.page.attached.len()}\nfolder=${s.page.folder}\nbox=${s.page.composer.text}\nselected=${s.page.composer.selected()}\nclip=${r.clip}\nrunning=${s.page.running}\nfull=${s.page.full}\nstick=${s.page.stick}\n---\n"
+            let out = "next=$next\nprefs=$screen\nwaiting=${s.waiting()}\npopup=$popup\nmac=$mac\nrenaming=$typing\nlist=$list\npicker=$picks\ntitle=${s.page.title}\nmodel=${s.page.model}\neffort=${s.page.effort}\nmenu=$menu\nnotice=${s.notice}\nediting=${s.editing()}\nattached=${s.page.attached.len()}\nfolder=${s.page.folder}\nbox=${s.page.composer.text}\nselected=${s.page.composer.selected()}\nclip=${r.clip}\nrunning=${s.page.running}\nfull=${s.page.full}\nstick=${s.page.stick}\n---\n"
             for row in s.page.log.rows { if !row.text.is_empty() { out.push("${row.band}|${row.text}\n") } }
             std.sys.write_text(rest, out) catch { std.sys.IoError { .. } => r.code = 6 }
         }

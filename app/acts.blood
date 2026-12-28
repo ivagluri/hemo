@@ -12,7 +12,7 @@ fn State.fresh(mut s: State, project: str) -> Page {
 }
 
 /// Whether anything would be lost by forgetting the page. The rest is in the chat's log.
-fn Page.holds(p: Page) -> bool { p.running || !p.composer.text.is_empty() || !p.attached.is_empty() }
+fn Page.holds(p: Page) -> bool { p.running || p.sending is .Some(_) || !p.composer.text.is_empty() || !p.attached.is_empty() }
 
 /// Puts a page on screen and sets the current one aside.
 fn State.show(mut s: State, move p: Page) needs { std.sys.Fs } {
