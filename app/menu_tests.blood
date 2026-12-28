@@ -1,0 +1,13 @@
+namespace app.menu_tests
+
+test "a menu's lines carry depth, ticks, grays and separators" {
+    let m = app.Menu {}
+    m.add("Open", .Open("x"))
+    m.items.push(app.MenuItem { label: "Move to" })
+    m.choice(1, "Work\nshop", true, .MoveChat { id: "x", project: "w" })
+    m.gap(1)
+    m.choice(1, "No Project", false, .MoveChat { id: "x", project: "" })
+    m.gap(0)
+    m.add_if(false, "Copy", .BoxCopy)
+    assert m.lines() == "0.Open\n0.Move to\n1tWork shop\n1-\n1.No Project\n0-\n0gCopy\n"
+}

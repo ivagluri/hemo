@@ -1,4 +1,4 @@
-/// A list to choose from, over the bottom of the chat: models, commands, a chat's actions. Also asks for names.
+/// A list to choose from by typing, over the bottom of the chat. Opened by commands. The mouse has menus instead.
 namespace app
 
 /// Something to do that needs the window, the disk or the list of chats. Done by the loop, never while drawing.
@@ -12,15 +12,12 @@ pub enum Act {
     SetModel(str)
     PickEffort
     SetEffort(str)
-    ChatMenu(str)
     AskChatName(str)
     NameChat { id: str, name: str }
     PickProject(str)
     MoveChat { id: str, project: str }
     Delete(str)
     AddProject
-    ProjectMenu(str)
-    AskProjectName(str)
     NameProject { id: str, name: str }
     ShiftProject { id: str, up: bool }
     FoldProject(str)
@@ -28,6 +25,20 @@ pub enum Act {
     ToggleSide
     Permission
     Prompt
+    /// Edits a name in the chat list.
+    RenameHere { chat: bool, id: str }
+    /// The model and thinking menus of the status line.
+    PopModel
+    PopEffort
+    Reveal(str)
+    OpenFile(str)
+    CopyPicture(str)
+    CopyText(str)
+    ToggleBlock(u64)
+    BoxCut
+    BoxCopy
+    BoxPaste
+    BoxAll
 }
 
 pub struct Item { pub label: str, pub detail: str = "", pub act: Act }
@@ -99,7 +110,6 @@ pub fn Picker.chosen(p: Picker) -> Option<Act> {
         if name.is_empty() || p.items.is_empty() { return .None }
         return .Some(match p.items[0].act {
             .NameChat { id, .. } => .NameChat { id: id.clone(), name }
-            .NameProject { id, .. } => .NameProject { id: id.clone(), name }
             other => other.clone()
         })
     }

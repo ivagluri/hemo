@@ -341,7 +341,7 @@ fn window_loop(mut sh: ui.Window, mut s: State, b: Boot, mut script: Script, job
     let scripted = !script.steps.is_empty()
     loop {
         let playing = match s.film { .Some(f) => f.playing || !f.shown, .None => false }
-        let wait: u64 = if playing { 6 } else if scripted { 15 } else if s.notice.is_empty() { 2000 } else { 200 }
+        let wait: u64 = if s.wants.waiting() || s.menu is .Some(_) || !s.toggles.is_empty() { 0 } else if playing { 6 } else if scripted { 15 } else if s.notice.is_empty() { 2000 } else { 200 }
         let open = {
             let into: [ui.engine.HostEvent] = std.buf.slice_mut<ui.engine.HostEvent>(mut ev, 0, 64)
             sh.poll_inputs_with(wait, mut into, mut w, mut s, text, draw, on)
@@ -406,7 +406,7 @@ fn window_loop(mut sh: ui.Window, mut s: State, b: Boot, mut script: Script, job
         }
         if wants.paste {
             let got = if scripted { Option.Some(script.clip.clone()) } else { sh.clipboard_read() }
-            if got is .Some(t) { if s.picker is .Some(_) { s.pick_text(t) } else { s.page.composer.insert(t) } }
+            if got is .Some(t) { if s.renaming is .Some(_) { s.rename_text(t) } else if s.picker is .Some(_) { s.pick_text(t) } else { s.page.composer.insert(t) } }
             s.follow_caret()
             s.settle()
             w.invalidate()
@@ -421,6 +421,12 @@ fn window_loop(mut sh: ui.Window, mut s: State, b: Boot, mut script: Script, job
         }
         for a in move wants.acts {
             s.act(move a, reach, flags)
+            w.invalidate()
+        }
+        // Shown here, between frames, because it waits for the choice. Other chats go on working.
+        if !scripted && std.mem.take(mut s.menu) is .Some(m) && !m.items.is_empty() {
+            let n = Shim.menu(m.lines()).to_u64()
+            if n > 0 && m.items[n - 1].act is .Some(a) { s.wants.acts.push(a.clone()) }
             w.invalidate()
         }
         if std.mem.take(mut s.say) is .Some(t) {

@@ -247,3 +247,97 @@ uint32_t hemo_pick_folder(uint8_t *out, size_t cap) {
     memcpy(out, d.bytes, d.length);
     return (uint32_t)d.length;
 }
+
+// Menus. Each line is a depth (0 or 1), a flag (t ticked, g gray, - separator, . plain) and a label.
+@interface HemoMenuTarget : NSObject
+@property NSInteger chosen;
+- (void)choose:(NSMenuItem *)item;
+@end
+@implementation HemoMenuTarget
+- (void)choose:(NSMenuItem *)item { self.chosen = item.tag; }
+@end
+
+static NSMenu *build_menu(const uint8_t *lines, size_t len, HemoMenuTarget *target) {
+    NSString *all = [[NSString alloc] initWithBytes:lines length:len encoding:NSUTF8StringEncoding];
+    NSMenu *menu = [NSMenu new], *sub = nil;
+    menu.autoenablesItems = NO;
+    NSInteger n = 0;
+    for (NSString *line in [all componentsSeparatedByString:@"\n"]) {
+        n++;
+        if (line.length < 2) continue;
+        bool deep = [line characterAtIndex:0] == '1';
+        unichar flag = [line characterAtIndex:1];
+        if (deep && !sub) {
+            sub = [NSMenu new];
+            sub.autoenablesItems = NO;
+            menu.itemArray.lastObject.submenu = sub;
+        }
+        if (!deep) sub = nil;
+        NSMenu *into = deep ? sub : menu;
+        if (flag == '-') {
+            [into addItem:NSMenuItem.separatorItem];
+            continue;
+        }
+        NSMenuItem *item = [[NSMenuItem alloc] initWithTitle:[line substringFromIndex:2] action:@selector(choose:) keyEquivalent:@""];
+        item.target = target;
+        item.tag = n;
+        item.enabled = flag != 'g';
+        item.state = flag == 't' ? NSControlStateValueOn : NSControlStateValueOff;
+        [into addItem:item];
+    }
+    return menu;
+}
+
+// Shows a menu at the pointer and waits. Returns the number of the line chosen, from 1, or 0.
+uint32_t hemo_menu(const uint8_t *lines, size_t len) {
+    HemoMenuTarget *target = [HemoMenuTarget new];
+    NSUInteger held = NSEvent.pressedMouseButtons;
+    NSWindow *w = NSApp.keyWindow;
+    [build_menu(lines, len, target) popUpMenuPositioningItem:nil atLocation:NSEvent.mouseLocation inView:nil];
+    // The menu swallowed the button's release, and the window is still waiting for it.
+    for (int b = 0; b < 2; b++) {
+        if (!(held & (1u << b)) || !w) continue;
+        [NSApp postEvent:[NSEvent mouseEventWithType:b ? NSEventTypeRightMouseUp : NSEventTypeLeftMouseUp location:w.mouseLocationOutsideOfEventStream
+                                       modifierFlags:0 timestamp:NSProcessInfo.processInfo.systemUptime windowNumber:w.windowNumber
+                                             context:nil eventNumber:0 clickCount:1 pressure:0] atStart:NO];
+    }
+    return (uint32_t)target.chosen;
+}
+
+// For tests: what the menu would hold, without showing it. Submenus are in brackets.
+uint32_t hemo_menu_test(const uint8_t *lines, size_t len, uint8_t *out, size_t cap) {
+    NSMutableString *s = [NSMutableString string];
+    for (NSMenuItem *i in build_menu(lines, len, [HemoMenuTarget new]).itemArray) {
+        [s appendFormat:@"%@%@", i.separatorItem ? @"-" : i.title, i.separatorItem ? @"" : !i.enabled ? @"~" : i.state ? @"*" : @""];
+        for (NSMenuItem *k in i.submenu.itemArray) [s appendFormat:@"[%@%@]", k.separatorItem ? @"-" : k.title, k.state ? @"*" : @""];
+        [s appendString:@"|"];
+    }
+    NSData *d = [s dataUsingEncoding:NSUTF8StringEncoding];
+    size_t n = MIN(d.length, cap);
+    memcpy(out, d.bytes, n);
+    return (uint32_t)n;
+}
+
+static NSURL *file_url(const uint8_t *path, size_t len) {
+    NSString *p = [[NSString alloc] initWithBytes:path length:len encoding:NSUTF8StringEncoding];
+    return p.length && [NSFileManager.defaultManager fileExistsAtPath:p] ? [NSURL fileURLWithPath:p] : nil;
+}
+
+uint32_t hemo_reveal(const uint8_t *path, size_t len) {
+    NSURL *u = file_url(path, len);
+    if (u) [NSWorkspace.sharedWorkspace activateFileViewerSelectingURLs:@[ u ]];
+    return u != nil;
+}
+
+void hemo_open_file(const uint8_t *path, size_t len) {
+    NSURL *u = file_url(path, len);
+    if (u) [NSWorkspace.sharedWorkspace openURL:u];
+}
+
+uint32_t hemo_copy_picture(const uint8_t *path, size_t len) {
+    NSURL *u = file_url(path, len);
+    NSImage *image = u ? [[NSImage alloc] initWithContentsOfURL:u] : nil;
+    if (!image) return 0;
+    [NSPasteboard.generalPasteboard clearContents];
+    return [NSPasteboard.generalPasteboard writeObjects:@[ image ]];
+}

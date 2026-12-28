@@ -33,7 +33,7 @@ test "a request replays the log, with pictures after all results" {
         c.append(hemo.Event { kind: "assistant", reasoning: "new thought", calls: [hemo.Call { id: "a", name: "read_image", args: "{}" }, hemo.Call { id: "b", name: "bash", args: "{}" }] })?
         c.append(hemo.Event { kind: "result", call: "a", text: "a picture", pictures: [hemo.Picture { file: "images/p.png", mime: "image/png" }] })?
         c.append(hemo.Event { kind: "result", call: "b", text: "out" })?
-        let body = std.json.Value.parse(hemo.request_body(c, "m", "low", "[]"))?
+        let body = std.json.Value.parse(hemo.request_body(c, "m", "low", "[]", true))?
         let roles = ""
         let i: u64 = 0
         let msgs = body.get("messages")?
@@ -47,6 +47,6 @@ test "a request replays the log, with pictures after all results" {
         assert text.contains("data:image/png;base64,AQID")
         assert text.contains("\"reasoning_effort\":\"low\"")
         std.sys.Fs.remove("${c.dir}/images/p.png")?
-        assert hemo.request_body(c, "m", "", "[]").contains("A saved picture is missing")
+        assert hemo.request_body(c, "m", "", "[]", true).contains("A saved picture is missing")
     }
 }

@@ -121,7 +121,7 @@ test "an edited prompt takes effect in a chat already going, and only once" {
         c.use_prompt(hemo.load_prompt("/home")?)?
         c.use_prompt(hemo.load_prompt("/home")?)?
         assert c.events.len() == 2 && c.system().starts_with("Talk like a pirate.") && c.system().contains("Working folder: /work")
-        let body = hemo.request_body(c, "m", "", "[]")
+        let body = hemo.request_body(c, "m", "", "[]", true)
         assert body.contains("pirate") && !body.contains("System.")
     }
 }
@@ -151,5 +151,16 @@ test "a chat moved to another folder tells the model" {
         c.append(hemo.Event { kind: "folder", folder: "/project" })?
         c.use_prompt("P")?
         assert c.folder() == "/project" && c.system().contains("Working folder: /project")
+    }
+}
+
+test "a model that can't see is told about pictures instead of being sent them" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let c = chat()?
+        std.sys.Fs.write("/data/one/images/a.png", [1, 2, 3])?
+        c.append(hemo.Event { kind: "user", text: "look", pictures: [hemo.Picture { file: "images/a.png", mime: "image/png" }] })?
+        assert hemo.request_body(c, "m", "", "[]", true).contains("image_url")
+        let blind = hemo.request_body(c, "m", "", "[]", false)
+        assert !blind.contains("image_url") && blind.contains("can't see") && blind.contains("look")
     }
 }

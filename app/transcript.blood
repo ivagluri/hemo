@@ -106,6 +106,13 @@ pub fn Transcript.set_cols(mut t: Transcript, cols: u64) needs { std.sys.Fs } {
     t.lay(0)
 }
 
+/// The block a row belongs to.
+pub fn Transcript.block_at(t: Transcript, row: u64) -> u64 {
+    let i: u64 = 0
+    while i + 1 < t.starts.len() && t.starts[i + 1] <= row { i += 1 }
+    i
+}
+
 pub fn Transcript.is_open(t: Transcript, i: u64) -> bool {
     t.blocks[i].open ?? (if t.blocks[i].kind == .Thinking { t.show_thinking } else { t.show_output })
 }

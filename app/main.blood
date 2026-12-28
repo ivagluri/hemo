@@ -8,6 +8,11 @@ extern service Shim {
     fn drops_install(host: u64) = "hemo_drops_install"
     fn drops_take(mut out: [u8]) -> u32 = "hemo_drops_take"
     fn drops_test(path: [u8]) -> u32 = "hemo_drops_test"
+    fn menu(lines: [u8]) -> u32 = "hemo_menu"
+    fn menu_test(lines: [u8], mut out: [u8]) -> u32 = "hemo_menu_test"
+    fn reveal(path: [u8]) -> u32 = "hemo_reveal"
+    fn open_file(path: [u8]) = "hemo_open_file"
+    fn copy_picture(path: [u8]) -> u32 = "hemo_copy_picture"
     fn trash(path: [u8]) -> u32 = "hemo_trash"
     fn pick_folder(mut out: [u8]) -> u32 = "hemo_pick_folder"
     fn keys_install() = "hemo_keys_install"
@@ -46,7 +51,9 @@ pub enum Msg {
     DefaultPrompt
     Do(Act)
     /// A click in the chat list, or in the picker by list position.
-    SidePress { x: f32, y: f32, menu: bool }
+    SidePress { x: f32, y: f32, clicks: u32, menu: bool }
+    /// A right click in the chat or the message box.
+    MenuAt { x: f32, y: f32 }
     Hover(Option<u64>)
     Pick(u64)
     /// Take an attached file off the message.
@@ -60,6 +67,9 @@ enum Drag { None, Log, Box }
 /// Things only the window loop can do, asked for while handling a message.
 /// Laying out rows is one of them, because it reads pictures from disk.
 struct Wants { copy: Option<str> = .None, paste: bool = false, acts: Vec<Act> = [], stop: bool = false, answer: Option<bool> = .None, media: Option<u64> = .None, save_prompt: Option<str> = .None }
+
+/// Whether something is still to be done.
+fn Wants.waiting(w: Wants) -> bool { w.copy is .Some(_) || w.paste || !w.acts.is_empty() || w.stop || w.answer is .Some(_) || w.media is .Some(_) || w.save_prompt is .Some(_) }
 
 @derive(Copy)
 struct Film { media: u64, w: u64, h: u64, playing: bool = false, shown: bool = false }
@@ -119,6 +129,9 @@ pub struct State {
     /// Where new chats without a project work. `""` gives each its own folder.
     start_folder: str = ""
     picker: Option<Picker> = .None
+    /// A menu to show at the pointer.
+    menu: Option<Menu> = .None
+    renaming: Option<Rename> = .None
     side_scroll: f32 = 0.0
     /// The sidebar row under the pointer.
     hover: Option<u64> = .None
@@ -246,7 +259,7 @@ fn draw_row(s: State, i: u64, mut v: ui.View<Msg>) {
     }
     let col: f32 = 0.0
     for sp in row.spans {
-        let part = row.text[sp.start..sp.end]
+        let part: view str = row.text[sp.start..sp.end]
         let cols = text_cols(part).to_f32()
         let at = ui.Rect { x: left + col * s.char_w, y: 0.0, w: cols * s.char_w + 6.0, h: LINE_H }
         let _ = v.paint_text(part, ui.PaintText { at, color: ink(sp.tone), font: font(sp.tone is .Bold | .Head | .Title) })
@@ -296,8 +309,9 @@ fn draw(s: State, mut v: ui.View<Msg>) {
         let in_side = ev.x < side && s.drag == .None
         let x = ev.x - side
         match ev.kind {
-            .Down { button, .. } if in_side && (button == ui.Button.Left || button == ui.Button.Right) => .Send(.SidePress { x: ev.x, y: ev.y - TOP, menu: button == ui.Button.Right })
+            .Down { button, clicks } if in_side && (button == ui.Button.Left || button == ui.Button.Right) => .Send(.SidePress { x: ev.x, y: ev.y - TOP, clicks, menu: button == ui.Button.Right })
             .Down { button, clicks } if button == ui.Button.Left => .Send(.Press { x, y: ev.y - TOP, clicks, shift: ev.mods.shift })
+            .Down { button, .. } if button == ui.Button.Right => .Send(.MenuAt { x, y: ev.y - TOP })
             .Move if s.drag != .None => .Send(.Drag { x, y: ev.y - TOP })
             .Move => {
                 let over = if in_side { s.side_at(ev.y - TOP) } else { Option<u64>.None }
@@ -453,8 +467,8 @@ fn draw_status(s: State, mut v: ui.View<Msg>) {
             }
             v.space()
             let link = v.style(ui.Style { font: ui.Font.sized(11.5, MONO), color: .Some(ink(.Dim)), hover_bg: .Some(ui.Color.from_rgb(0x24262au32, 1.0)), radius: 3.0, pad: ui.Insets.xy(2.0, 0.0) })
-            v.button_styled("model", row.id, link, .Do(.PickModel))
-            v.button_styled("effort", "thinking ${if s.page.effort.is_empty() { "default" } else { s.page.effort }}", link, .Do(.PickEffort))
+            v.button_styled("model", row.id, link, .Do(.PopModel))
+            v.button_styled("effort", "thinking ${if s.page.effort.is_empty() { "default" } else { s.page.effort }}", link, .Do(.PopEffort))
         }
     }
 }
@@ -493,7 +507,13 @@ fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
                 if dy > 0.0 && s.page.box_top + s.box_lines() < lines { s.page.box_top += 1 } else if dy < 0.0 && s.page.box_top > 0 { s.page.box_top -= 1 }
             }
         }
+        .Text(t) if s.renaming is .Some(_) => s.rename_text(t)
         .Text(t) if s.picker is .Some(_) => s.pick_text(t)
+        .Composing(t) if s.renaming is .Some(_) => if std.mem.take(mut s.renaming) is .Some(r) {
+            let q = r.clone()
+            q.box.preedit = t.clone()
+            s.renaming = .Some(q)
+        }
         .Composing(t) => if std.mem.take(mut s.picker) is .Some(p) {
             let q = p.clone()
             q.preedit = t.clone()
@@ -502,7 +522,12 @@ fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
         // A slash in an empty box lists the commands.
         .Text(t) if t == "/" && s.page.composer.text.is_empty() && !s.editing() => s.picker = .Some(commands())
         .Do(a) => s.wants.acts.push(a.clone())
-        .SidePress { x, y, menu } => s.side_press(x, y, menu)
+        .SidePress { x, y, clicks, menu } => s.side_press(x, y, clicks, menu)
+        .MenuAt { x, y } => {
+            s.end_rename(true)
+            s.picker = .None
+            s.menu = .Some(s.place_menu(x, y))
+        }
         .Hover(at) => s.hover = at
         .Pick(n) => s.pick_line(n)
         .Text(t) => {
@@ -528,6 +553,7 @@ fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
 }
 
 fn State.press(mut s: State, x: f32, y: f32, clicks: u32, shift: bool) {
+    s.end_rename(true)
     let log_h = s.log_h()
     if s.picker is .Some(p) {
         let top = log_h - s.picker_h()
@@ -604,10 +630,36 @@ fn State.copy_log(mut s: State) {
 
 fn State.answer(mut s: State, yes: bool) { if s.page.asking is .Some(_) { s.wants.answer = .Some(yes) } }
 
+/// The keys that edit any line of text. False if this is not one.
+fn edit_key(mut c: Composer, key: ui.KeyIn, m: ui.Mods) -> bool {
+    match key {
+        .Backspace => c.delete(if m.cmd { .LineStart } else if m.opt { .WordLeft } else { .Left })
+        .Delete => c.delete(if m.cmd { .LineEnd } else if m.opt { .WordRight } else { .Right })
+        .Left => c.move_to(if m.cmd { .LineStart } else if m.opt { .WordLeft } else { .Left }, m.shift)
+        .Right => c.move_to(if m.cmd { .LineEnd } else if m.opt { .WordRight } else { .Right }, m.shift)
+        .Home => c.move_to(.LineStart, m.shift)
+        .End => c.move_to(.LineEnd, m.shift)
+        .Space => c.insert(" ")
+        .Char { ch } if m.ctrl => match letter(ch) {
+            "a" => c.move_to(.LineStart, m.shift)
+            "e" => c.move_to(.LineEnd, m.shift)
+            "k" => c.delete(.LineEnd)
+            "u" => c.delete(.LineStart)
+            "w" => c.delete(.WordLeft)
+            _ => return false
+        }
+        _ => return false
+    }
+    true
+}
+
 /// Acts on a key. True means quit.
 fn State.key(mut s: State, key: ui.KeyIn, m: ui.Mods) -> bool {
+    if s.renaming is .Some(_) && !(m.cmd && key is .Char { ch } && letter(ch) == "q") {
+        s.rename_key(key, m)
+        return false
+    }
     if s.picker is .Some(_) && !(m.cmd && key is .Char { ch } && letter(ch) == "q") { return s.pick_key(key, m) }
-    let by_word = m.opt
     let ch = match key { .Char { ch } => letter(ch), _ => "" }
     if !ch.is_empty() && m.cmd {
         match ch {
@@ -632,15 +684,10 @@ fn State.key(mut s: State, key: ui.KeyIn, m: ui.Mods) -> bool {
     }
     if !ch.is_empty() && m.ctrl {
         match ch {
-            "a" => s.page.composer.move_to(.LineStart, m.shift)
-            "e" => s.page.composer.move_to(.LineEnd, m.shift)
-            "k" => s.page.composer.delete(.LineEnd)
-            "u" => s.page.composer.delete(.LineStart)
-            "w" => s.page.composer.delete(.WordLeft)
             "t" => s.toggles.push(.None)
             "o" => s.toggle_output = true
             "c" => s.wants.stop = s.page.running
-            _ => {}
+            _ => { let _ = edit_key(mut s.page.composer, key, m) }
         }
         return false
     }
@@ -666,10 +713,6 @@ fn State.key(mut s: State, key: ui.KeyIn, m: ui.Mods) -> bool {
     match key {
         .Enter => if m.shift || m.opt || s.editing() { s.page.composer.insert("\n") } else { s.send() }
         .Escape => if s.editing() { s.leave_prompt() } else if s.page.asking is .Some(_) { s.answer(false) } else if s.page.running { s.wants.stop = true } else { s.page.composer.anchor = s.page.composer.caret }
-        .Backspace => s.page.composer.delete(if m.cmd { .LineStart } else if by_word { .WordLeft } else { .Left })
-        .Delete => s.page.composer.delete(if m.cmd { .LineEnd } else if by_word { .WordRight } else { .Right })
-        .Left => s.page.composer.move_to(if m.cmd { .LineStart } else if by_word { .WordLeft } else { .Left }, m.shift)
-        .Right => s.page.composer.move_to(if m.cmd { .LineEnd } else if by_word { .WordRight } else { .Right }, m.shift)
         .Up => {
             if m.cmd && s.page.composer.text.is_empty() { s.scroll_to(0.0) } else if m.cmd { s.page.composer.move_to(.Start, m.shift) } else if m.shift || !s.page.composer.recall_step(true) { s.page.composer.move_to(.Up, m.shift) }
         }
@@ -680,8 +723,7 @@ fn State.key(mut s: State, key: ui.KeyIn, m: ui.Mods) -> bool {
         .PageDown => s.scroll_to(s.page.scroll + s.log_h() * 0.9)
         .Home => s.scroll_to(0.0)
         .End => s.scroll_to(1.0e9)
-        .Space => s.page.composer.insert(" ")
-        _ => {}
+        _ => { let _ = edit_key(mut s.page.composer, key, m) }
     }
     false
 }

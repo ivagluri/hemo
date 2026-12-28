@@ -166,9 +166,9 @@ fn State.act(mut s: State, move a: Act, reach: Reach, flags: Vec<std.sync.Atomic
         }
         .PickEffort => {
             let p = Picker { title: "Thinking" }
-            for (label, detail, value) in [("default", "Whatever the server does by itself", ""), ("low", "", "low"), ("medium", "", "medium"), ("high", "", "high")] {
+            for (label, value) in efforts() {
                 if value == s.page.effort { p.at = p.items.len() }
-                p.items.push(Item { label: label.clone(), detail: detail.clone(), act: .SetEffort(value.clone()) })
+                p.items.push(Item { label: label.clone(), act: .SetEffort(value.clone()) })
             }
             s.picker = .Some(move p)
         }
@@ -176,15 +176,6 @@ fn State.act(mut s: State, move a: Act, reach: Reach, flags: Vec<std.sync.Atomic
             s.page.effort = level.clone()
             s.shelf.choices.effort = move level
             s.model_changed()
-        }
-        .ChatMenu(id) => {
-            let .Some(c) = s.card(id) else { return }
-            let p = Picker { title: cut(c.title, 50) }
-            p.items.push(Item { label: "Open", act: .Open(id.clone()) })
-            p.items.push(Item { label: "Rename", act: .AskChatName(id.clone()) })
-            p.items.push(Item { label: "Move to a project", act: .PickProject(id.clone()) })
-            p.items.push(Item { label: "Move to the Trash", detail: if c.own_folder.is_empty() { "Its folder stays" } else { "With its folder in ~/Hemo" }, act: .Delete(id.clone()) })
-            s.picker = .Some(move p)
         }
         .AskChatName(id) => {
             let at = if id.is_empty() { here } else { id }
@@ -220,20 +211,6 @@ fn State.act(mut s: State, move a: Act, reach: Reach, flags: Vec<std.sync.Atomic
             let folder = if reach.scripted { reach.pick.clone() } else { pick_folder() }
             if !folder.is_empty() { s.add_project(folder) }
         }
-        .ProjectMenu(id) => {
-            let .Some(i) = s.shelf.project(id) else { return }
-            let p = Picker { title: cut(s.shelf.choices.projects[i].name, 50) }
-            p.items.push(Item { label: "New chat", act: .NewChat(id.clone()) })
-            p.items.push(Item { label: "Rename", act: .AskProjectName(id.clone()) })
-            if i > 0 { p.items.push(Item { label: "Move up", act: .ShiftProject { id: id.clone(), up: true } }) }
-            if i + 1 < s.shelf.choices.projects.len() { p.items.push(Item { label: "Move down", act: .ShiftProject { id: id.clone(), up: false } }) }
-            p.items.push(Item { label: "Remove from Hemo", detail: "Keeps the folder and its chats", act: .RemoveProject(id.clone()) })
-            s.picker = .Some(move p)
-        }
-        .AskProjectName(id) => {
-            let .Some(i) = s.shelf.project(id) else { return }
-            s.picker = .Some(Picker { title: "Rename project", naming: true, text: s.shelf.choices.projects[i].name.clone(), items: [Item { label: "", act: .NameProject { id: id.clone(), name: "" } }] })
-        }
         .NameProject { id, name } => if s.shelf.project(id) is .Some(i) {
             s.shelf.choices.projects[i].name = name.clone()
             s.keep_choices()
@@ -261,6 +238,24 @@ fn State.act(mut s: State, move a: Act, reach: Reach, flags: Vec<std.sync.Atomic
             s.resize(s.win_w, s.view_h)
         }
         .Permission => s.switch_access(reach.root)
+        .RenameHere { chat, id } => s.start_rename(chat, id)
+        .PopModel => s.menu = .Some(s.model_menu())
+        .PopEffort => s.menu = .Some(s.effort_menu())
+        .Reveal(path) => if !reach.scripted && Shim.reveal(path) == 0 { s.say = .Some("${s.short_path(path)} is not there yet") }
+        .OpenFile(path) => if !reach.scripted { Shim.open_file(path) }
+        .CopyPicture(path) => {
+            let ok = reach.scripted || Shim.copy_picture(path) == 1
+            s.say = .Some(if ok { "Copied the picture" } else { "Could not copy the picture" })
+        }
+        .CopyText(text) => s.wants.copy = .Some(move text)
+        .ToggleBlock(i) => s.toggles.push(.Some(i))
+        .BoxCut => {
+            s.wants.copy = .Some(s.page.composer.selected())
+            s.page.composer.delete(.Left)
+        }
+        .BoxCopy => s.wants.copy = .Some(s.page.composer.selected())
+        .BoxPaste => s.wants.paste = true
+        .BoxAll => s.page.composer.select_all()
         .Prompt => {
             if s.page.running { s.say = .Some("Wait for the reply, or stop it, to edit the prompt") } else {
                 match try read_prompt(s.home) { .Ok(t) => s.open_prompt(move t), .Err(e) => s.say = .Some(e.why) }
@@ -268,6 +263,9 @@ fn State.act(mut s: State, move a: Act, reach: Reach, flags: Vec<std.sync.Atomic
         }
     }
 }
+
+/// The thinking levels, as shown and as sent. `""` leaves it to the server.
+pub fn efforts() -> Vec<(str, str)> { [("Default", ""), ("Low", "low"), ("Medium", "medium"), ("High", "high")] }
 
 fn State.model_changed(mut s: State) needs { std.sys.Fs } {
     s.keep_choices()

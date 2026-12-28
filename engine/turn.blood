@@ -37,7 +37,7 @@ pub fn run_turn(move c: Chat, move s: Setup, text: str) -> Turn
     while steps < s.max_steps {
         if Front.stopped() { return Turn { chat: move c, end: .Stopped } }
         let r = Reply {}
-        let sent = try stream(s, request_body(c, s.model.id, s.effort, tools), mut r)
+        let sent = try stream(s, request_body(c, s.model.id, s.effort, tools, s.model.images), mut r)
         if sent is .Err(e) {
             let stopped = Front.stopped()
             if !stopped && e.retry && r.text.is_empty() && r.reasoning.is_empty() && tries < s.retry_ms.len() {

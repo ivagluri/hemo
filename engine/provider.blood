@@ -92,7 +92,8 @@ fn num_at(v: std.json.Value, key: str, fallback: u64) -> u64 {
 
 /// Builds the request. Reasoning goes back only for the current turn, where models that think
 /// between tool calls need it.
-pub fn request_body(c: Chat, model: str, effort: str, tools: str) -> str needs { std.sys.Fs } {
+/// Without `sees`, pictures are left out and said to be, because servers refuse them for a model that can't see.
+pub fn request_body(c: Chat, model: str, effort: str, tools: str, sees: bool) -> str needs { std.sys.Fs } {
     let turn: u64 = 0
     for i in 0..c.events.len() { if c.events[i].kind == "user" { turn = i } }
     let out = "{\"model\":${q(model)},\"stream\":true,\"stream_options\":{\"include_usage\":true}"
@@ -112,7 +113,7 @@ pub fn request_body(c: Chat, model: str, effort: str, tools: str) -> str needs {
                     if !e.text.is_empty() { m.push("{\"type\":\"text\",\"text\":${q(e.text)}},") }
                     for j in 0..e.pictures.len() {
                         if j > 0 { m.push(",") }
-                        m.push(picture_part(c.dir, e.pictures[j]))
+                        m.push(picture_part(c.dir, e.pictures[j], sees))
                     }
                     m.push("]}")
                 }
@@ -136,7 +137,7 @@ pub fn request_body(c: Chat, model: str, effort: str, tools: str) -> str needs {
                 m.push("{\"role\":\"tool\",\"tool_call_id\":${q(e.call)},\"content\":${q(e.text)}}")
                 for p in e.pictures {
                     if !pictures.is_empty() { pictures.push(",") }
-                    pictures.push(picture_part(c.dir, p))
+                    pictures.push(picture_part(c.dir, p, sees))
                 }
             }
             _ => {}
@@ -149,7 +150,8 @@ pub fn request_body(c: Chat, model: str, effort: str, tools: str) -> str needs {
 }
 
 /// A saved picture as part of a message. One that has gone missing is said to be, not skipped.
-fn picture_part(dir: str, p: Picture) -> str needs { std.sys.Fs } {
+fn picture_part(dir: str, p: Picture, sees: bool) -> str needs { std.sys.Fs } {
+    if !sees { return "{\"type\":\"text\",\"text\":\"[A picture, which this model can't see.]\"}" }
     let bytes = std.sys.Fs.read("$dir/${p.file}") catch { std.sys.IoError { .. } => return "{\"type\":\"text\",\"text\":\"[A saved picture is missing.]\"}" }
     "{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:${p.mime};base64,${std.enc.base64_str(bytes, .Standard)}\"}}"
 }

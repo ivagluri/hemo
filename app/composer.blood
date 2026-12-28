@@ -1,6 +1,7 @@
 /// The message box: a small multi-line editor on the monospaced grid. Pure: no window, no clipboard.
 namespace app
 
+@derive(Copy)
 pub enum Motion { Left, Right, WordLeft, WordRight, LineStart, LineEnd, Up, Down, Start, End }
 
 /// One visual line. A soft-wrapped line ends where the next begins; others end before a newline.

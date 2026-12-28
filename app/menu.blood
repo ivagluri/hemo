@@ -1,0 +1,185 @@
+/// Menus for the mouse: ordinary Mac menus, shown where the pointer is. Typing uses the picker instead.
+namespace app
+
+pub struct MenuItem {
+    /// `""` is a line between groups.
+    pub label: str = ""
+    /// What choosing it does. Without one it is gray, or the name of a submenu.
+    pub act: Option<Act> = .None
+    pub ticked: bool = false
+    /// 1 for the items of the submenu above them.
+    pub depth: u64 = 0
+}
+
+pub struct Menu { pub items: Vec<MenuItem> = [] }
+
+pub fn Menu.add(mut m: Menu, label: str, move act: Act) { m.items.push(MenuItem { label: label.clone(), act: .Some(move act) }) }
+/// Adds an item that can be chosen only when `on`.
+pub fn Menu.add_if(mut m: Menu, on: bool, label: str, move act: Act) { m.items.push(MenuItem { label: label.clone(), act: if on { .Some(move act) } else { .None } }) }
+pub fn Menu.choice(mut m: Menu, depth: u64, label: str, ticked: bool, move act: Act) { m.items.push(MenuItem { label: label.clone(), act: .Some(move act), ticked, depth }) }
+pub fn Menu.gap(mut m: Menu, depth: u64) { m.items.push(MenuItem { depth }) }
+
+/// One line for each item, for the shim: depth, flags (`t`icked, `g`ray, `-` a separator), then the label.
+pub fn Menu.lines(m: Menu) -> str {
+    let out = ""
+    for i in 0..m.items.len() {
+        let it: view MenuItem = m.items[i]
+        let parent = i + 1 < m.items.len() && m.items[i + 1].depth > it.depth
+        let flags = if it.label.is_empty() { "-" } else if it.act is .None && !parent { "g" } else if it.ticked { "t" } else { "." }
+        out.push("${it.depth}$flags${it.label.replace("\n", " ")}\n")
+    }
+    out
+}
+
+/// The menu for a chat in the list.
+fn State.chat_menu(s: State, id: str) -> Menu {
+    let m = Menu {}
+    let .Some(c) = s.card(id) else { return m }
+    m.add("Open", .Open(id.clone()))
+    m.add("Rename", .RenameHere { chat: true, id: id.clone() })
+    if !s.shelf.choices.projects.is_empty() {
+        let loose = s.shelf.project(c.project) is .None
+        m.items.push(MenuItem { label: "Move to" })
+        for p in s.shelf.choices.projects { m.choice(1, p.name, p.id == c.project, .MoveChat { id: id.clone(), project: p.id.clone() }) }
+        m.gap(1)
+        m.choice(1, "No Project", loose, .MoveChat { id: id.clone(), project: "" })
+    }
+    m.add("Show Folder in Finder", .Reveal(c.folder.clone()))
+    m.gap(0)
+    m.add("Move to Trash", .Delete(id.clone()))
+    m
+}
+
+fn State.project_menu(s: State, id: str) -> Menu {
+    let m = Menu {}
+    let .Some(i) = s.shelf.project(id) else { return m }
+    m.add("New Chat", .NewChat(id.clone()))
+    m.add("Rename", .RenameHere { chat: false, id: id.clone() })
+    m.add_if(i > 0, "Move Up", .ShiftProject { id: id.clone(), up: true })
+    m.add_if(i + 1 < s.shelf.choices.projects.len(), "Move Down", .ShiftProject { id: id.clone(), up: false })
+    m.add("Show in Finder", .Reveal(s.shelf.choices.projects[i].folder.clone()))
+    m.gap(0)
+    m.add("Remove from Hemo", .RemoveProject(id.clone()))
+    m
+}
+
+fn State.model_menu(s: State) -> Menu {
+    let m = Menu {}
+    let many = s.settings.provider.len() > 1
+    for p in s.settings.provider {
+        if many {
+            if !m.items.is_empty() { m.gap(0) }
+            m.items.push(MenuItem { label: p.name.clone() })
+        }
+        for x in p.model {
+            let name = "${p.name}/${x.id}"
+            m.choice(0, x.id, name == s.page.model, .SetModel(name))
+        }
+    }
+    m
+}
+
+fn State.effort_menu(s: State) -> Menu {
+    let m = Menu {}
+    for (label, value) in efforts() { m.choice(0, label, value == s.page.effort, .SetEffort(value.clone())) }
+    m
+}
+
+/// The menu for a place in the chat, or in the message box.
+fn State.place_menu(s: State, x: f32, y: f32) -> Menu {
+    let m = Menu {}
+    let top = s.box_y()
+    if y >= top && y < top + s.box_h() {
+        let some = !s.page.composer.selected().is_empty()
+        m.add_if(some, "Cut", .BoxCut)
+        m.add_if(some, "Copy", .BoxCopy)
+        m.add("Paste", .BoxPaste)
+        m.gap(0)
+        m.add_if(!s.page.composer.text.is_empty(), "Select All", .BoxAll)
+        return m
+    }
+    if y < 0.0 || y >= s.log_h() || s.editing() { return m }
+    let picked = s.page.log.text_between(s.page.anchor, s.page.focus)
+    m.add_if(!picked.is_empty(), "Copy", .CopyText(picked))
+    let at = y - 6.0 + s.page.scroll
+    if at < 0.0 || at >= s.page.log.height() || s.page.log.rows.is_empty() { return m }
+    let row = s.page.log.row_at(at)
+    let i = s.page.log.block_at(row)
+    let b: view Block = s.page.log.blocks[i]
+    if s.page.log.rows[row].action is .Media(id) && s.page.log.media[id].kind != .Missing {
+        let path = s.page.log.media[id].path.clone()
+        m.gap(0)
+        m.add("Open", .OpenFile(path.clone()))
+        m.add("Show in Finder", .Reveal(path.clone()))
+        if s.page.log.media[id].kind == .Picture { m.add("Copy Picture", .CopyPicture(path)) }
+        return m
+    }
+    let (what, text) = match b.kind {
+        .User => ("Copy Message", b.text.clone())
+        .Answer => ("Copy Answer", b.text.clone())
+        .Thinking => ("Copy Thinking", b.text.clone())
+        .Tool => ("Copy Output", b.text.clone())
+        _ => ("", "")
+    }
+    if !text.is_empty() { m.add(what, .CopyText(text)) }
+    if b.kind == .Tool { m.add("Copy Command", .CopyText(b.title.clone())) }
+    if b.kind is .Tool | .Thinking {
+        m.gap(0)
+        m.add(if s.page.log.is_open(i) { "Collapse" } else { "Expand" }, .ToggleBlock(i))
+    }
+    m
+}
+
+// Renaming in the chat list.
+
+/// The name being typed over a row of the chat list.
+struct Rename { chat: bool, id: str, box: Composer }
+
+fn State.start_rename(mut s: State, chat: bool, id: str) {
+    let name = if chat { match s.card(id) { .Some(c) => c.title.clone(), .None => return } } else { match s.shelf.project(id) { .Some(i) => s.shelf.choices.projects[i].name.clone(), .None => return } }
+    let box = Composer { text: name, cols: 100000 }
+    box.select_all()
+    s.renaming = .Some(Rename { chat, id: id.clone(), box })
+}
+
+/// Ends renaming. An empty name changes nothing.
+fn State.end_rename(mut s: State, keep: bool) {
+    let .Some(r) = std.mem.take(mut s.renaming) else { return }
+    let name = r.box.text.replace("\n", " ").trim().clone()
+    if keep && !name.is_empty() {
+        s.wants.acts.push(if r.chat { .NameChat { id: r.id.clone(), name } } else { .NameProject { id: r.id.clone(), name } })
+    }
+}
+
+fn State.rename_key(mut s: State, key: ui.KeyIn, m: ui.Mods) {
+    match key {
+        .Enter | .Tab => s.end_rename(true)
+        .Escape => s.end_rename(false)
+        .Char { ch } if m.cmd => {
+            let .Some(r) = std.mem.take(mut s.renaming) else { return }
+            match letter(ch) {
+                "a" => r.box.select_all()
+                "c" => if !r.box.selected().is_empty() { s.wants.copy = .Some(r.box.selected()) }
+                "x" => if !r.box.selected().is_empty() {
+                    s.wants.copy = .Some(r.box.selected())
+                    r.box.delete(.Left)
+                }
+                "v" => s.wants.paste = true
+                "z" => if m.shift { r.box.redo_step() } else { r.box.undo_step() }
+                _ => {}
+            }
+            s.renaming = .Some(move r)
+        }
+        _ => {
+            let .Some(r) = std.mem.take(mut s.renaming) else { return }
+            let _ = edit_key(mut r.box, key, m)
+            s.renaming = .Some(move r)
+        }
+    }
+}
+
+fn State.rename_text(mut s: State, text: str) {
+    let .Some(r) = std.mem.take(mut s.renaming) else { return }
+    r.box.insert(text.replace("\n", " "))
+    s.renaming = .Some(move r)
+}

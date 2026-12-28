@@ -58,19 +58,36 @@ try:
     assert d["models"][0]["picker"] == "Model:  / m / eyes / " and d["set"][0]["model"] == "fake/eyes" and d["set"][0]["picker"] == ""
     assert d["new"][0]["model"] == "fake/eyes" and d["new"][0]["effort"] == "high" and d["path"][0]["box"] == "/Users/x", d["path"][0]
 
+    # The mouse gets menus: the status line, the chat, and the message box.
+    d = play([
+        "side About say hi 2", "sleep 50", "click 815 741", "sleep 50", dump("model"), "choose m", "sleep 50", dump("chosen"),
+        "menuon said hi 2", dump("answer"), "choose Copy Answer", "sleep 50", dump("copied"),
+        "type some words", "menuat 60 690", dump("box"), "choose Select All", "sleep 50", "menuat 60 690", "choose Cut", "sleep 50", dump("cut"),
+        "menuat 60 690", "choose Paste", "sleep 50", dump("pasted"),
+    ])
+    assert d["model"][0]["mac"] in ("m|eyes*|", "m*|eyes|"), d["model"][0]
+    assert d["chosen"][0]["model"] == "fake/m" and d["copied"][0]["clip"] == "said hi 2", d["copied"][0]
+    assert d["answer"][0]["mac"] == "Copy~|Copy Answer|" and d["box"][0]["mac"] == "Cut~|Copy~|Paste|-|Select All|", d["box"][0]["mac"]
+    assert d["cut"][0]["box"] == "" and d["pasted"][0]["box"] == "some words"
+
     # Projects: chats work in the folder, can move in and out, and outlive the project.
     code = T + "/work"
     d = play([
         f"pick {code}", "side Add project", "sleep 100", dump("made"), "type run pwd", "key enter", "wait", "waitname", dump("in"), f"shot {SHOTS}/e-project.png",
         "side About say hi 4", "type /move", "key enter", "sleep 50", dump("where"), "key enter", "sleep 100", "type run pwd", "key enter", "wait", dump("moved"),
         "type /move", "key enter", "sleep 50", "type no pro", "key enter", "sleep 100", "type run pwd", "key enter", "wait", dump("out"),
-        "sidemore About say hi 4", "sleep 50", "type rena", "key enter", "sleep 50", "key backspace cmd", "type Renamed", "key enter", "sleep 50", dump("named"),
-        "side work", "sleep 50", dump("shut"), "side work", "sidemore work", "sleep 50", dump("plus"),
+        "sidemenu About say hi 4", "sleep 50", dump("menu"), "choose Rename", "sleep 50", dump("typing"), "type Renamed", f"shot {SHOTS}/g-rename.png", "key enter", "sleep 50", dump("named"),
+        "sidetwice Renamed", "sleep 50", "type zzz", "key escape", "sleep 50", dump("kept"),
+        "sidemenu work", "sleep 50", dump("pmenu"), "side work", "sleep 50", dump("shut"), "side work", "sidemore work", "sleep 50", dump("plus"),
     ])
-    assert d["made"][0]["folder"] == code and rows(d, "made")[1] == "work" and d["made"][0]["model"] == "fake/eyes"
+    assert d["made"][0]["folder"] == code and rows(d, "made")[1] == "work" and d["made"][0]["model"] == "fake/m"
     assert f"Tool|{code}" in d["in"][1] and rows(d, "in")[1:3] == ["work", ">About run pwd"], rows(d, "in")
     assert "work" in d["where"][0]["picker"] and f"Tool|{code}" in d["moved"][1] and rows(d, "moved")[2] == ">About say hi 4", rows(d, "moved")
     assert "Hemo/20" in d["out"][0]["folder"] and "say-hi-4" in d["out"][1].split("run pwd")[-2], d["out"][1]
+    # The menu macOS would show: submenus in brackets, the current choice starred.
+    assert d["menu"][0]["mac"] == "Open|Rename|Move to[work][-][No Project*]|Show Folder in Finder|-|Move to Trash|", d["menu"][0]["mac"]
+    assert d["pmenu"][0]["mac"] == "New Chat|Rename|Move Up~|Move Down~|Show in Finder|-|Remove from Hemo|", d["pmenu"][0]["mac"]
+    assert d["typing"][0]["renaming"] == "About say hi 4" and d["typing"][0]["box"] == "" and d["kept"][0]["title"] == "Renamed", d["typing"][0]
     assert ">Renamed" in rows(d, "named") and d["named"][0]["title"] == "Renamed"
     assert ">About run pwd" not in rows(d, "shut") and "About run pwd" not in rows(d, "shut") and d["plus"][0]["folder"] == code
 

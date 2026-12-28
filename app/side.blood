@@ -1,4 +1,4 @@
-/// The chat list on the left, and the picker over the chat: drawing them, and clicks and keys in them.
+/// The chat list on the left, and the picker over the chat: drawing them, clicks and keys in them, and names edited in place.
 namespace app
 
 pub const SIDE_W: f32 = 240.0
@@ -77,6 +77,10 @@ fn draw_side_row(s: State, r: SideRow, y: f32, hover: bool, mut v: ui.View<Msg>)
     if (here || hover) && r.kind != .ChatsHead {
         let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: 6.0, y, w: SIDE_W - 12.0, h: SIDE_LINE }, fill: if here { side_pick() } else { side_hover() } })
     }
+    if s.renaming is .Some(n) && s.renamed_row(r) {
+        draw_rename(n, put, y, mut v)
+        return
+    }
     match r.kind {
         .NewChat => {
             put.text(mut v, "+ New chat", 14.0, .Title)
@@ -109,25 +113,84 @@ fn SideText.text(p: SideText, mut v: ui.View<Msg>, text: str, x: f32, tone: Tone
     let _ = v.paint_text(text, ui.PaintText { at, color: ink(tone), font: ui.Font.sized(12.0, if tone is .Bold | .Head { MONO_BOLD } else { MONO }) })
 }
 
-fn State.side_press(mut s: State, x: f32, y: f32, menu: bool) {
+fn State.side_press(mut s: State, x: f32, y: f32, clicks: u32, menu: bool) {
     s.picker = .None
-    let .Some(i) = s.side_at(y) else { return }
-    let r = s.shelf.rows()[i]
+    let hit = s.side_at(y)
+    let rows = s.shelf.rows()
+    if !menu && hit is .Some(i) && s.renamed_row(rows[i]) {
+        // Inside the name being typed: place the caret.
+        if std.mem.take(mut s.renaming) is .Some(r) {
+            let q = r.clone()
+            q.box.press((x - 28.0) / (s.char_w * 12.0 / PT) + rename_skip(q.box, SIDE_COLS).to_f32(), 0.0, clicks, false)
+            s.renaming = .Some(q)
+        }
+        return
+    }
+    s.end_rename(true)
+    let .Some(i) = hit else {
+        if menu {
+            let m = Menu {}
+            m.add("New Chat", .NewChat(""))
+            m.add("Add Project…", .AddProject)
+            s.menu = .Some(m)
+        }
+        return
+    }
+    let r = rows[i]
     let edge = x >= SIDE_W - 34.0
-    let act: Act = match r.kind {
-        .NewChat => .NewChat("")
-        .AddProject => .AddProject
+    match r.kind {
+        .NewChat => s.wants.acts.push(.NewChat(""))
+        .AddProject => s.wants.acts.push(.AddProject)
         .Chat => {
             let id = s.shelf.chats[r.at].id.clone()
-            if menu || edge { .ChatMenu(id) } else { .Open(id) }
+            if menu || edge { s.menu = .Some(s.chat_menu(id)) } else if clicks == 2 { s.start_rename(true, id) } else { s.wants.acts.push(.Open(id)) }
         }
         .ProjectHead => {
             let id = s.shelf.choices.projects[r.at].id.clone()
-            if menu { .ProjectMenu(id) } else if edge { .NewChat(id) } else { .FoldProject(id) }
+            if menu { s.menu = .Some(s.project_menu(id)) } else { s.wants.acts.push(if edge { .NewChat(id) } else { .FoldProject(id) }) }
         }
-        _ => return
+        _ => {}
     }
-    s.wants.acts.push(move act)
+}
+
+/// Whether this row's name is being typed.
+fn State.renamed_row(s: State, r: SideRow) -> bool {
+    match s.renaming {
+        .Some(n) => (n.chat && r.kind == .Chat && s.shelf.chats[r.at].id == n.id) || (!n.chat && r.kind == .ProjectHead && s.shelf.choices.projects[r.at].id == n.id)
+        .None => false
+    }
+}
+
+/// How many characters fit in a row's name.
+priv const SIDE_COLS: u64 = 25
+
+/// Columns scrolled off the left, so the caret of a long name stays in sight.
+fn rename_skip(box: Composer, cols: u64) -> u64 {
+    let at = text_cols(box.text[0..box.caret]) + text_cols(box.preedit)
+    if at > cols { at - cols } else { 0 }
+}
+
+/// Where a byte of the name being typed is drawn.
+fn Composer.name_x(c: Composer, at: u64, skip: u64, char_w: f32) -> f32 { 28.0 + (std.num.max(text_cols(c.text[0..at]), skip) - skip).to_f32() * char_w }
+
+fn draw_rename(r: Rename, put: SideText, y: f32, mut v: ui.View<Msg>) {
+    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: 24.0, y: y + 1.0, w: SIDE_W - 34.0, h: SIDE_LINE - 2.0 }, fill: ui.Color.from_rgb(0x000000u32, 1.0) })
+    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: 24.0, y: y + SIDE_LINE - 2.0, w: SIDE_W - 34.0, h: 1.0 }, fill: rule_color() })
+    let skip = rename_skip(r.box, SIDE_COLS)
+    let (a, b) = r.box.selection()
+    if a < b {
+        let left = r.box.name_x(a, skip, put.char_w)
+        let right = std.num.min(r.box.name_x(b, skip, put.char_w), SIDE_W - 12.0)
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: left, y: y + 3.0, w: right - left, h: SIDE_LINE - 6.0 }, fill: selection_color() })
+    }
+    let whole = "${r.box.text[0..r.box.caret]}${r.box.preedit}${r.box.text[r.box.caret..r.box.text.len()]}"
+    let from: u64 = 0
+    while from < whole.len() && text_cols(whole[0..from]) < skip { from = glyph_at(whole, from).end }
+    let to = from
+    while to < whole.len() && text_cols(whole[from..to]) < SIDE_COLS { to = glyph_at(whole, to).end }
+    put.text(mut v, whole[from..to].clone(), 28.0, .Bold)
+    let caret = 28.0 + (text_cols(r.box.text[0..r.box.caret]) + text_cols(r.box.preedit) - skip).to_f32() * put.char_w
+    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: caret - 1.0, y: y + 3.0, w: 2.0, h: SIDE_LINE - 6.0 }, fill: caret_color() })
 }
 
 // The picker.
