@@ -51,7 +51,7 @@ try:
     leaked = os.path.exists(probe)
     if leaked:
         os.remove(probe)
-    assert not leaked and "Operation not permitted" in out, out
+    assert not leaked and ("Operation not permitted" in out or "Read-only file system" in out), out
 
     code, out = run("--resume", "last", text="again\n/permission\n/quit\n")
     assert code == 0 and "reply to again" in out and "full access" in out, out

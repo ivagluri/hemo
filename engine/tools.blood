@@ -202,7 +202,7 @@ fn capture(cmd: std.sys.Command, file: str, limit_s: u64) -> Outcome
     }
     if text.is_empty() { text = "(no output)" }
     if !text.ends_with("\n") { text.push("\n") }
-    if !ok && text.contains("Operation not permitted") {
+    if !ok && (text.contains("Operation not permitted") || text.contains("Read-only file system")) {
         text.push("[The sandbox may have blocked this. Commands can write only in the working folder and temporary folders.]\n")
     }
     text.push("[$ended]")

@@ -162,7 +162,7 @@ struct Options { folder: str = "", resume: str = "", model: str = "", script: st
 
 pub fn main() -> u8 {
     let net = http.ClientReactorConfig { allow_http: true, allow_private_ips: true }
-    provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup, http.Client.Reactor(net), hemo.Sandbox.Seatbelt, ui.WindowHost, Shim, Wake } {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup, http.Client.Reactor(net), hemo.Sandbox.Native, ui.WindowHost, Shim, Wake } {
         let o = Options {}
         let args = std.os.args()
         let i: u64 = 0

@@ -113,7 +113,10 @@ pub fn Shelf.project(s: Shelf, id: str) -> Option<u64> {
 pub fn Shelf.save(mut s: Shelf, card: Card) needs { std.sys.Fs } fails { std.sys.IoError } {
     match s.find(card.id) { .Some(i) => s.chats[i] = card.clone(), .None => s.chats.push(card.clone()) }
     s.sort()
-    write_whole("${s.data}/${card.id}/card.json", std.json.encode(card))?
+    let path = "${s.data}/${card.id}/card.json"
+    // On Linux a running sandbox guards the file itself, and a new one in its place would be open to it. A card
+    // that a crash cut short is worked out from the log again.
+    if std.os.target() is .Linux { std.sys.write_text(path, std.json.encode(card))? } else { write_whole(path, std.json.encode(card))? }
 }
 
 pub fn Shelf.save_choices(s: Shelf) needs { std.sys.Fs } fails { std.sys.IoError } {

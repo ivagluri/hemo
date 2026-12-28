@@ -7,6 +7,51 @@ pub shareable service Sandbox {
     fn wrap(script: str, roots: [str], hemo: str) -> std.sys.Command
 }
 
+/// The sandbox of the system this runs on.
+pub layer Sandbox.Native: Sandbox needs { std.sys.Fs } {
+    fn wrap(script: str, roots: [str], hemo: str) -> std.sys.Command {
+        if std.os.target() is .Linux {
+            let session = std.sys.Fs.exists("/run/user") catch { std.sys.IoError { .. } => false }
+            return bubblewrap(script, roots, hemo, session)
+        }
+        provide { Sandbox.Seatbelt } { Sandbox.wrap(script, roots, hemo) }
+    }
+}
+
+/// Linux: `bwrap`, which gives the command its own view of the disk. Everything can be read, only `roots` written.
+/// It sees only processes it started, and they all end with it, even when only `bwrap`'s process group is killed.
+/// `/run/user` is hidden when there is one (`session`): through its sockets systemd and D-Bus start programs outside,
+/// and the keyring gives out passwords. The network stays open, and with it X11's abstract socket.
+pub fn bubblewrap(script: str, roots: [str], hemo: str, session: bool) -> std.sys.Command {
+    let cmd = std.sys.command("/usr/bin/bwrap")
+    let args: Vec<str> = ["--ro-bind", "/", "/"]
+    // Later mounts lie over earlier ones, so a folder that holds Hemo's comes before it, and a chat's own after.
+    // Hemo's own folder stays closed even as a root, because every chat's record is in it.
+    let inner: Vec<str> = []
+    for r in roots {
+        if !hemo.is_empty() && r == hemo { continue }
+        if !hemo.is_empty() && is_inside(r, [hemo.clone()]) { inner.push(r.clone()) } else { mount(mut args, "--bind-try", r) }
+    }
+    if !hemo.is_empty() { mount(mut args, "--ro-bind-try", hemo) }
+    for r in inner {
+        mount(mut args, "--bind-try", r)
+        // A file that something is mounted on can't be changed, moved, deleted or linked to.
+        for n in ["chat.jsonl", "card.json"] { if is_record("$r/$n", hemo) { mount(mut args, "--ro-bind-try", "$r/$n") } }
+    }
+    if session { for a in ["--tmpfs", "/run/user"] { args.push(a.clone()) } }
+    // No terminal: a program could type into the one Hemo was started from.
+    for a in ["--dev", "/dev", "--dev-bind", "/dev/null", "/dev/tty", "--unshare-pid", "--proc", "/proc", "--unsetenv", "DISPLAY", "--unsetenv", "WAYLAND_DISPLAY", "--", "/bin/bash", "-c"] { args.push(a.clone()) }
+    args.push(script.clone())
+    for a in args { std.sys.arg(mut cmd, a) }
+    cmd
+}
+
+fn mount(mut args: Vec<str>, how: str, path: str) {
+    args.push(how.clone())
+    args.push(path.clone())
+    args.push(path.clone())
+}
+
 /// macOS: `sandbox-exec`. Reading and the network stay open. Starting programs through
 /// LaunchServices, Apple events or launchd is blocked, because those would run outside the
 /// sandbox, and so are signalling processes the command didn't start and reading the Keychain with `security`.

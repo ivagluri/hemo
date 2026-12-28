@@ -47,3 +47,5 @@ python3 app/tests/on_screen.py build/Hemo.app/Contents/MacOS/Hemo   # shows a pa
 ## What the sandbox does and doesn't do
 
 Commands can write only in the working folder and the system's temporary folders. They can't start programs through LaunchServices, Apple events or launchd, or signal processes they didn't start, change Hemo's own records, or read the Keychain with `security`. They **can** read any file you can read, and use the network. Tool servers run under the same rules, plus the one folder the settings may name for each, and don't get variables that look like keys, tokens or passwords. It limits accidents; it is not a wall against a determined attacker.
+
+On Linux, where so far only the engine and `console/` work, the sandbox is [bubblewrap](https://github.com/containers/bubblewrap) at `/usr/bin/bwrap`; without it, sandboxed commands don't run. The rules are the same, except that commands see only their own processes and no graphics card, and `/run/user` is hidden, which keeps them from the desktop session, systemd and the keyring. A program that looks for the X11 display by itself can still reach it.
