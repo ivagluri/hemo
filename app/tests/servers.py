@@ -1,7 +1,7 @@
 """Tool servers: adding one, loading its tools, calling them, and what happens when one fails. usage: servers.py PATH_TO_APP [KEEP_DIR]"""
 import json, os, subprocess, sys, time
 
-from harness import ROOT, SHOTS, T, URL, asked, done, dump, play, settings
+from harness import MAC, ROOT, SHOTS, T, URL, asked, done, dump, play, settings
 
 WORK = ("--folder", T + "/work")
 LOG = T + "/work/mcp.log"
@@ -28,6 +28,9 @@ def tools():
 
 
 def alive():
+    if not MAC:
+        # In the sandbox a server knows itself by another number.
+        return subprocess.run(["pgrep", "-f", LOG], capture_output=True, text=True).stdout.split()
     out = []
     for pid in {p for p, _ in log()}:
         try:
@@ -105,7 +108,7 @@ try:
     try:
         ask = calls(["load_tools", {"names": ["write"]}], ["mcp__art__write", {"path": home + "/f"}])
         d = play([ask, "key enter", "wait", dump("no")], *WORK)
-        assert "Operation not permitted" in d["no"][1] and not os.path.exists(home + "/f"), d["no"][1]
+        assert ("Operation not permitted" in d["no"][1] or "Read-only file system" in d["no"][1]) and not os.path.exists(home + "/f"), d["no"][1]
         play(["type /mcp", "key enter", "sleep 100", "key enter", "sleep 50", "key tab", "key tab", f"type {home}", "key tab", "sleep 1200", dump("set")])
         assert saved()[0]["folder"] == home, saved()
         d = play([ask, "key enter", "wait", dump("yes")], *WORK)

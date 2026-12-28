@@ -1,7 +1,7 @@
 """Files the model gives by linking them: as lines that open them, videos in place. usage: present.py PATH_TO_APP [KEEP_DIR]"""
 import os, shutil
 
-from harness import SHOTS, T, asked, done, dump, play
+from harness import FINDER, SHOTS, T, asked, done, dump, play
 
 WORK = T + "/work"
 
@@ -30,7 +30,7 @@ try:
     # Programs, whatever they are called, are never started by a click.
     assert N["tool"] == "Would show tool.txt" and N["command"] == "Would show run me.command" and N["safe"] == "Would show safe.pdf", N
     menu = d["menu"][0]["popup"]
-    assert "Open" in menu and "Show in Finder" in menu and d["path"][0]["clip"] == WORK + "/Report 2026.pdf", (menu, d["path"][0])
+    assert "Open" in menu and f"Show in {FINDER}" in menu and d["path"][0]["clip"] == WORK + "/Report 2026.pdf", (menu, d["path"][0])
     assert d["video"][1].split("User|answer")[-1].endswith("None|A clip\n") and "Can't show" not in d["video"][1], d["video"][1]
     assert "link it on a line of its own" in asked()[-1][0]["content"]
 

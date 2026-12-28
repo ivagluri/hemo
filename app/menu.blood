@@ -31,6 +31,18 @@ pub fn Menu.lines(m: Menu) -> str {
     out
 }
 
+/// The same choices as a list, where there are no menus of the system's to show.
+pub fn Menu.list(m: Menu) -> Picker {
+    let p = Picker { title: "Choose" }
+    let under = ""
+    for it in m.items {
+        if it.act is .Some(a) {
+            p.items.push(Item { label: if it.depth > 0 { "$under: ${it.label}" } else { it.label.clone() }, detail: if it.ticked { "now" } else { "" }, act: a.clone() })
+        } else if !it.label.is_empty() { under = it.label.clone() }
+    }
+    p
+}
+
 /// The menu for a chat in the list.
 fn State.chat_menu(s: State, id: str) -> Menu {
     let m = Menu {}
@@ -44,8 +56,8 @@ fn State.chat_menu(s: State, id: str) -> Menu {
         m.gap(1)
         m.choice(1, "No Project", loose, .MoveChat { id: id.clone(), project: "" })
     }
-    m.add("Show in Finder", .Reveal(s.shelf.home_of(id)))
-    if !c.folder.is_empty() { m.add(if s.shelf.project(c.project) is .Some(_) { "Show Project in Finder" } else { "Show Working Folder in Finder" }, .Reveal(c.folder.clone())) }
+    m.add(show_in("Show"), .Reveal(s.shelf.home_of(id)))
+    if !c.folder.is_empty() { m.add(if s.shelf.project(c.project) is .Some(_) { show_in("Show Project") } else { show_in("Show Working Folder") }, .Reveal(c.folder.clone())) }
     m.gap(0)
     m.add("Move to Trash", .Delete(id.clone()))
     m
@@ -58,7 +70,7 @@ fn State.project_menu(s: State, id: str) -> Menu {
     m.add("Rename", .RenameHere { chat: false, id: id.clone() })
     m.add_if(i > 0, "Move Up", .ShiftProject { id: id.clone(), up: true })
     m.add_if(i + 1 < s.shelf.choices.projects.len(), "Move Down", .ShiftProject { id: id.clone(), up: false })
-    m.add("Show in Finder", .Reveal(s.shelf.choices.projects[i].folder.clone()))
+    m.add(show_in("Show"), .Reveal(s.shelf.choices.projects[i].folder.clone()))
     m.gap(0)
     m.add("Remove from Hemo", .RemoveProject(id.clone()))
     m
@@ -121,7 +133,7 @@ fn State.place_menu(s: State, x: f32, y: f32) -> Menu {
         let path = s.page.log.media[id].path.clone()
         m.gap(0)
         m.add("Open", .OpenGiven(path.clone()))
-        m.add("Show in Finder", .Reveal(path.clone()))
+        m.add(show_in("Show"), .Reveal(path.clone()))
         if s.page.log.media[id].kind == .Picture { m.add("Copy Picture", .CopyPicture(path)) }
         return m
     }
@@ -129,7 +141,7 @@ fn State.place_menu(s: State, x: f32, y: f32) -> Menu {
         let path = s.page.log.media[id].path.clone()
         m.gap(0)
         m.add("Open", .OpenGiven(path.clone()))
-        m.add("Show in Finder", .Reveal(path.clone()))
+        m.add(show_in("Show"), .Reveal(path.clone()))
         m.add("Copy Path", .CopyText(path))
         return m
     }

@@ -62,6 +62,8 @@ fn Script.step(mut r: Script, mut s: State, mut w: ui.Scene<Msg>, sh: ui.Window,
             }
         }
         "menuat" => on_script(mut s, .MenuAt { x: n[0], y: n[1] - TOP })
+        // Shows the menu as a list, as on Linux.
+        "listmenu" => if std.mem.take(mut s.menu) is .Some(m) { s.picker = .Some(m.list()); w.invalidate() }
         // Chooses from the menu that would be showing.
         "choose" => {
             let found = false

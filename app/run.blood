@@ -178,7 +178,7 @@ pub fn main() -> u8 {
             i += 2
         }
         // A scripted run must not touch the person's own keys.
-        if o.script.is_empty() { provide { hemo.Keyring.Keychain } { start(o) } } else { provide { hemo.Keyring.Folder("${o.script}.keys") } { start(o) } }
+        if o.script.is_empty() { provide { hemo.Keyring.Native } { start(o) } } else { provide { hemo.Keyring.Folder("${o.script}.keys") } { start(o) } }
     }
 }
 
@@ -190,7 +190,7 @@ fn look(o: Options) -> Found needs { std.sys.Fs, std.sys.Env } {
     let home = std.sys.Env.var("HOME") ?? "/"
     let data = hemo.data_dir(home)
     let f = Found {
-        boot: Boot { root: data.clone(), home: home.clone(), shell: std.sys.Env.var_non_empty("SHELL") ?? "/bin/zsh", temp: std.sys.Env.var("TMPDIR") ?? "/tmp" }
+        boot: Boot { root: data.clone(), home: home.clone(), shell: std.sys.Env.var_non_empty("SHELL") ?? (if std.os.target() is .Linux { "/bin/bash" } else { "/bin/zsh" }), temp: std.sys.Env.var("TMPDIR") ?? "/tmp" }
         shelf: Shelf { data: data.clone() }
     }
     try {
@@ -227,7 +227,7 @@ fn start(o: Options) -> u8
     let sh = ui.Window.open(W, H, "Hemo", ui.tokens.Theme.Dark, mode)
     if !sh.is_open() { return 2 }
     defer sh.close()
-    if !sh.font(MONO, "Menlo", 0) || !sh.font(MONO_BOLD, "Menlo", 3) { return 3 }
+    if !sh.font(MONO, family(), 0) || !sh.font(MONO_BOLD, family(), 3) { return 3 }
     Shim.keys_install()
     let char_w = sh.measure_text("MMMMMMMMMMMMMMMMMMMM", PT, MONO, "") / 20.0
     let found = look(o)
@@ -242,7 +242,7 @@ fn start(o: Options) -> u8
     s.show(move first)
     s.resize(W, H)
     if !o.resume.is_empty() { s.open_chat(b.root, o.resume) }
-    if found.settings.provider.is_empty() && found.problem.is_empty() { s.page.log.push(Block { kind: .Note, text: NO_MODEL }) }
+    if found.settings.provider.is_empty() && found.problem.is_empty() { s.page.log.push(Block { kind: .Note, text: keys(NO_MODEL) }) }
     if !found.problem.is_empty() { s.page.log.push(Block { kind: .Note, text: found.problem.clone(), failed: true }) }
     s.read_all()
     s.read_recipes()
@@ -392,7 +392,7 @@ fn State.launch_page(mut s: State, mut p: Page, jobs: std.sync.Channel<Work>, ti
     if !t.compact { p.log.push(Block { kind: .User, text: t.text.clone(), pictures: t.pictures.clone() }) }
     let row: Option<(hemo.ProviderRow, hemo.ModelRow)> = try s.settings.find(p.model)
     let .Some((provider, model)) = row else {
-        p.log.push(Block { kind: .Note, text: if p.model.is_empty() { NO_MODEL } else { "There is no model \"${p.model}\" in the settings. /model chooses another." }, failed: true })
+        p.log.push(Block { kind: .Note, text: if p.model.is_empty() { keys(NO_MODEL) } else { "There is no model \"${p.model}\" in the settings. /model chooses another." }, failed: true })
         p.carry_on(false)
         return
     }
@@ -562,7 +562,9 @@ fn window_loop(mut sh: ui.Window, mut s: State, b: Boot, mut script: Script, job
         }
         // Shown here, between frames, because it waits for the choice. Other chats go on working.
         if !scripted && std.mem.take(mut s.menu) is .Some(m) && !m.items.is_empty() {
-            let n = Shim.menu(m.lines()).to_u64()
+            let listed = std.os.target() is .Linux
+            if listed { s.picker = .Some(m.list()) }
+            let n = if listed { 0 } else { Shim.menu(m.lines()).to_u64() }
             if n > 0 && m.items[n - 1].act is .Some(a) { s.wants.acts.push(a.clone()) }
             w.invalidate()
         }

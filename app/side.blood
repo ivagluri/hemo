@@ -84,7 +84,7 @@ fn draw_side_row(s: State, r: SideRow, y: f32, hover: bool, mut v: ui.View<Msg>)
     match r.kind {
         .NewChat => {
             put.text(mut v, "+ New chat", 14.0, .Title)
-            put.text(mut v, "⌘N", SIDE_W - 34.0, .Dim)
+            put.text(mut v, keys("⌘N"), SIDE_W - (if std.os.target() is .Linux { 62.0 } else { 34.0 }), .Dim)
         }
         .AddProject => put.text(mut v, "+ Add project", 14.0, .Dim)
         .ChatsHead => put.text(mut v, "Chats", 14.0, .Head)

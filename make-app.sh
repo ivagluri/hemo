@@ -1,7 +1,11 @@
 #!/bin/sh
-# Builds build/Hemo.app. macOS needs a real app, with an identifier, for dictation and the like.
+# Builds build/Hemo.app, or the program build/Hemo on Linux. macOS needs a real app, with an identifier, for dictation and the like.
 set -eu
 cd "$(dirname "$0")"
+if [ "$(uname)" = Linux ]; then
+    mkdir -p build
+    exec blood build app.main -o build/Hemo
+fi
 blood build app.main -o build/hemo-app
 app=build/Hemo.app
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"

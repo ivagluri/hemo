@@ -372,7 +372,7 @@ fn draw_main(s: State, mut v: ui.View<Msg>) {
                             match s.page.log.rows[i].action {
                                 .Media(id) => draw_media(s, id, mut v)
                                 .Answer => v.row("answer", ui.Box { h: .Fixed(40.0), gap: 12.0, align: .Center, pad: ui.Insets.xy(PAD, 0.0) }) { mut v =>
-                                    button(mut v, "allow", "Allow once  ⌘Y", ink(.Added), .Answer(true))
+                                    button(mut v, "allow", keys("Allow once  ⌘Y"), ink(.Added), .Answer(true))
                                     button(mut v, "reject", "Reject  esc", ink(.Removed), .Answer(false))
                                 }
                                 _ => {}
@@ -395,7 +395,7 @@ fn draw_main(s: State, mut v: ui.View<Msg>) {
                         font: ui.Font.sized(12.0, MONO), color: .Some(ink(.User)), bg: .Some(ui.Color.from_rgb(0x16254fu32, 1.0))
                         hover_bg: .Some(ui.Color.from_rgb(0x22387au32, 1.0)), radius: 5.0, pad: ui.Insets.xy(12.0, 4.0), overlay: true, blocks_input: false
                     })
-                    v.button_styled("latest", "↓ Jump to latest  ⌘↓", st, .Latest)
+                    v.button_styled("latest", keys("↓ Jump to latest  ⌘↓"), st, .Latest)
                 }
             }
         } }
@@ -411,7 +411,7 @@ fn draw_prompt_bar(s: State, h: f32, mut v: ui.View<Msg>) {
     v.col("prompt", ui.Box { h: .Fixed(h), gap: 8.0, justify: .End, pad: ui.Insets.xy(PAD, 8.0) }) { mut v =>
         v.text("about", "Used by every chat from its next message. Hemo adds the folder, the date and how to give you files. PROMPTS.md has the exact text.", v.style(small(.Dim)))
         v.row("buttons", ui.Box { gap: 12.0, align: .Center }) { mut v =>
-            button(mut v, "save", "Save  ⌘S", ink(.Added), .SavePrompt)
+            button(mut v, "save", keys("Save  ⌘S"), ink(.Added), .SavePrompt)
             button(mut v, "leave", "Cancel  esc", ink(.Dim), .LeavePrompt)
             button(mut v, "default", "Default text", ink(.Dim), .DefaultPrompt)
         }
@@ -461,7 +461,7 @@ fn draw_box(s: State, mut v: ui.View<Msg>) {
             let _ = v.paint_text(text[lines[k].start..lines[k].end], ui.PaintText { at, color: ink(.Text), font: font(false) })
         }
         if text.is_empty() {
-            let hint = if s.page.running { "Enter adds a message now, ⌘Enter after the reply. Esc stops." } else { "Message" }
+            let hint = if s.page.running { keys("Enter adds a message now, ⌘Enter after the reply. Esc stops.") } else { "Message" }
             let _ = v.paint_text(hint, ui.PaintText { at: ui.Rect { x: PAD + 4.0, y: BOX_PAD, w: s.view_w, h: LINE_H }, color: ink(.Dim), font: font(false) })
         }
         v.spacer("room", .Fill, .Fixed(1.0))
@@ -795,7 +795,7 @@ fn State.may_quit(mut s: State) -> bool {
     let n = s.busy()
     if n == 0 || s.quitting { return true }
     s.quitting = true
-    s.say = .Some("${if n == 1 { "A chat is" } else { "$n chats are" }} still working. ⌘Q again stops ${if n == 1 { "it" } else { "them" }} and quits.")
+    s.say = .Some(keys("${if n == 1 { "A chat is" } else { "$n chats are" }} still working. ⌘Q again stops ${if n == 1 { "it" } else { "them" }} and quits."))
     false
 }
 
@@ -804,7 +804,7 @@ fn State.may_drop_edits(mut s: State) -> bool {
     if !s.editing() || s.page.composer.text == s.saved_prompt { return true }
     if s.warned is .Some(t) && t == s.page.composer.text { return true }
     s.warned = .Some(s.page.composer.text.clone())
-    s.say = .Some("Not saved. ⌘S saves, the same key again discards.")
+    s.say = .Some(keys("Not saved. ⌘S saves, the same key again discards."))
     false
 }
 

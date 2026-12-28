@@ -15,6 +15,15 @@ pub const MEDIA_H: f32 = 320.0
 /// Columns that pictures, videos and their captions are set in from the text.
 pub const MEDIA_INDENT: u64 = 4
 
+/// The monospaced font everything is drawn in.
+pub fn family() -> str { if std.os.target() is .Linux { "DejaVu Sans Mono" } else { "Menlo" } }
+
+/// Text that names shortcuts, written with the Mac's signs, as this system calls them.
+pub fn keys(text: str) -> str { if std.os.target() is .Linux { text.replace("⇧⌘⌫", "Ctrl+Shift+Backspace").replace("⌘", "Ctrl+") } else { text.clone() } }
+
+/// What shows a file in its folder.
+pub fn show_in(what: str) -> str { "$what in ${if std.os.target() is .Linux { "File Manager" } else { "Finder" }}" }
+
 pub fn ink(t: Tone) -> ui.Color {
     let rgb: u32 = match t {
         .Text => 0xd8dcd8, .Bold => 0xffffff, .Italic => 0xc4ccd4, .Code | .Mark => 0xd98bd9, .Head => 0xd9c46a

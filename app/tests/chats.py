@@ -1,7 +1,7 @@
 """Many chats: the list, projects, titles, deleting, models, several working at once. usage: chats.py PATH_TO_APP [KEEP_DIR]"""
 import json, os, time
 
-from harness import SHOTS, T, asked, done, dump, play, settings
+from harness import FINDER, MAC, SHOTS, T, asked, done, dump, play, settings
 
 settings({"id": "m", "context": 131072}, {"id": "eyes", "images": True})
 
@@ -65,9 +65,9 @@ try:
         "type some words", "menuat 60 690", dump("box"), "choose Select All", "sleep 50", "menuat 60 690", "choose Cut", "sleep 50", dump("cut"),
         "menuat 60 690", "choose Paste", "sleep 50", dump("pasted"),
     ])
-    assert d["model"][0]["mac"] in ("m|eyes*|org/eyes|", "m*|eyes|org/eyes|"), d["model"][0]
+    assert not MAC or d["model"][0]["mac"] in ("m|eyes*|org/eyes|", "m*|eyes|org/eyes|"), d["model"][0]
     assert d["chosen"][0]["model"] == "fake/m" and d["copied"][0]["clip"] == "said hi 2", d["copied"][0]
-    assert d["answer"][0]["mac"] == "Copy~|Copy Answer|" and d["box"][0]["mac"] == "Cut~|Copy~|Paste|-|Select All|", d["box"][0]["mac"]
+    assert not MAC or d["answer"][0]["mac"] == "Copy~|Copy Answer|" and d["box"][0]["mac"] == "Cut~|Copy~|Paste|-|Select All|", d["box"][0]["mac"]
     assert d["cut"][0]["box"] == "" and d["pasted"][0]["box"] == "some words"
 
     # Projects: chats work in the folder, can move in and out, and outlive the project.
@@ -85,11 +85,17 @@ try:
     assert "work" in d["where"][0]["picker"] and f"Tool|{code}" in d["moved"][1] and rows(d, "moved")[2] == ">About say hi 4", rows(d, "moved")
     assert "/data/20" in d["out"][0]["folder"] and "say-hi-4" in d["out"][1].split("run pwd")[-2], d["out"][1]
     # The menu macOS would show: submenus in brackets, the current choice starred.
-    assert d["menu"][0]["mac"] == "Open|Rename|Move to[work][-][No Project*]|Show in Finder|-|Move to Trash|", d["menu"][0]["mac"]
-    assert d["pmenu"][0]["mac"] == "New Chat|Rename|Move Up~|Move Down~|Show in Finder|-|Remove from Hemo|", d["pmenu"][0]["mac"]
+    assert not MAC or d["menu"][0]["mac"] == "Open|Rename|Move to[work][-][No Project*]|Show in Finder|-|Move to Trash|", d["menu"][0]["mac"]
+    assert not MAC or d["pmenu"][0]["mac"] == "New Chat|Rename|Move Up~|Move Down~|Show in Finder|-|Remove from Hemo|", d["pmenu"][0]["mac"]
     assert d["typing"][0]["renaming"] == "About say hi 4" and d["typing"][0]["box"] == "" and d["kept"][0]["title"] == "Renamed", d["typing"][0]
     assert ">Renamed" in rows(d, "named") and d["named"][0]["title"] == "Renamed"
     assert ">About run pwd" not in rows(d, "shut") and "About run pwd" not in rows(d, "shut") and d["plus"][0]["folder"] == code
+
+    # The list Linux shows instead: no gray items, and submenus written out.
+    e = play(["sidemenu Renamed", "listmenu", "sleep 50", dump("list"), f"shot {SHOTS}/g-menu.png", "type to: work", "key enter", "sleep 100", dump("in"), "sidemenu Renamed", "listmenu", "type no pro", "key enter", "sleep 100", dump("out")])
+    assert e["list"][0]["picker"] == f"Choose:  / Open / Rename / Move to: work / Move to: No Project / Show in {FINDER} / Move to Trash / ", e["list"][0]["picker"]
+    a, b = rows(e, "in"), rows(e, "out")
+    assert a.index("Renamed") < a.index("Chats") and b.index("Renamed") > b.index("Chats"), (a, b)
 
     # What a chat makes is beside its record. One in a project has only the record.
     ids = cards()
@@ -97,7 +103,7 @@ try:
     assert sorted(os.listdir(f"{T}/data/{ids['About run pwd']}")) == ["card.json", "chat.jsonl"] and not os.path.exists(T + "/home/Hemo")
     d = play(["sidemenu About run pwd", "sleep 50", dump("m"), f"pick {T}/data/{ids['Renamed']}", "side Add project", "sleep 100", "side Renamed", "sleep 50", "key backspace cmd shift", "sleep 100", dump("held"),
               f"sidemenu {ids['Renamed']}", "sleep 50", "choose Remove from Hemo", "sleep 50"])
-    assert "Show in Finder|Show Project in Finder|" in d["m"][0]["mac"] and "Remove the project first" in d["held"][0]["notice"] and "Renamed" in "".join(rows(d, "held")), d["held"][0]
+    assert f".Show in {FINDER} / 0.Show Project in {FINDER} / " in d["m"][0]["popup"] and "Remove the project first" in d["held"][0]["notice"] and "Renamed" in "".join(rows(d, "held")), d["held"][0]
 
     # Deleting: the chat's own folder goes too, a project's stays. One still working is stopped first.
     open(code + "/keep.txt", "w").write("x")

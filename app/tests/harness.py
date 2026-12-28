@@ -1,6 +1,9 @@
 """Drives the real app against the fake model server, off screen. usage: SCRIPT PATH_TO_APP [KEEP_DIR]"""
 import difflib, json, os, shutil, subprocess, sys, tempfile
 
+MAC = sys.platform == "darwin"
+# What the app calls the program that shows files.
+FINDER = "Finder" if MAC else "File Manager"
 APP = os.path.abspath(sys.argv[1])
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 T = os.path.realpath(tempfile.mkdtemp(prefix="hemo-win-"))
@@ -40,7 +43,7 @@ def play(steps, *args, shell="shell"):
         try:
             code = p.wait(timeout=20)
         except subprocess.TimeoutExpired:
-            stacks = subprocess.run(["sample", str(p.pid), "1", "-mayDie"], capture_output=True, text=True).stdout
+            stacks = subprocess.run(["sample", str(p.pid), "1", "-mayDie"], capture_output=True, text=True).stdout if MAC else ""
             p.kill()
             p.wait()
             code = "stuck\n" + "\n".join(stacks.split("\n")[:90])

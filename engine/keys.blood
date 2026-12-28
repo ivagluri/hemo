@@ -21,6 +21,35 @@ pub fn keep_key(provider: str, key: str, serial: u64) -> Result<str, str> needs 
 
 const FIND: str = "/usr/bin/security find-generic-password -s Hemo -a "
 
+/// The key store of the system this runs on.
+pub layer Keyring.Native: Keyring needs { std.sys.Process, std.sys.Fs } {
+    fn keep(account: str, key: str) -> Result<str, str> {
+        if std.os.target() is .Linux { provide { Keyring.Secrets } { Keyring.keep(account, key) } } else { provide { Keyring.Keychain } { Keyring.keep(account, key) } }
+    }
+    fn forget(command: str) {
+        if std.os.target() is .Linux { provide { Keyring.Secrets } { Keyring.forget(command) } } else { provide { Keyring.Keychain } { Keyring.forget(command) } }
+    }
+}
+
+const LOOK_UP: str = "/usr/bin/secret-tool lookup service Hemo account "
+
+/// Linux: the desktop's keyring, through `secret-tool`. The key goes in on standard input, because other programs
+/// can see a command's arguments.
+pub layer Keyring.Secrets: Keyring needs { std.sys.Process, std.sys.Fs } {
+    fn keep(account: str, key: str) -> Result<str, str> {
+        let there = std.sys.Fs.exists("/usr/bin/secret-tool") catch { std.sys.IoError { .. } => false }
+        if !there { return .Err("Keys are kept with secret-tool, which is not installed: sudo apt install libsecret-tools") }
+        let command = "$LOOK_UP$account"
+        let _ = tell("/usr/bin/secret-tool", ["store", "--label", "Hemo: $account", "service", "Hemo", "account", account.clone()], key)
+        let read = try run_key_command(ProviderRow { name: account.clone(), base_url: "", key_command: command.clone() })
+        if read is .Ok(k) && k == key { .Ok(command) } else { .Err("The keyring did not take the key.") }
+    }
+    fn forget(command: str) {
+        if !command.starts_with(LOOK_UP) { return }
+        let _ = tell("/usr/bin/secret-tool", ["clear", "service", "Hemo", "account", command[LOOK_UP.len()..command.len()].clone()], "")
+    }
+}
+
 /// The macOS Keychain, through `security`, which can read an item it made without asking. The key goes in on
 /// standard input, because other programs can see a command's arguments.
 pub layer Keyring.Keychain: Keyring needs { std.sys.Process } {
@@ -37,9 +66,12 @@ pub layer Keyring.Keychain: Keyring needs { std.sys.Process } {
     }
 }
 
-fn security(line: str) -> bool needs { std.sys.Process } {
-    let cmd = std.sys.command("/usr/bin/security")
-    std.sys.arg(mut cmd, "-i")
+fn security(line: str) -> bool needs { std.sys.Process } { tell("/usr/bin/security", ["-i"], line) }
+
+/// Runs a program with `line` on its standard input. Whether it ended well.
+fn tell(program: str, args: Vec<str>, line: str) -> bool needs { std.sys.Process } {
+    let cmd = std.sys.command(program)
+    for a in args { std.sys.arg(mut cmd, a) }
     let ran: Option<std.sys.Output> = try {
         let child = std.sys.spawn_stdin(cmd)?
         let sent = try child.write_all(std.bytes.of_str(line))

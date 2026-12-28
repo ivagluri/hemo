@@ -17,7 +17,7 @@ It streams chats with any OpenAI-compatible server, runs sandboxed tools, shows 
 | `console/` | The engine on a command line, for testing it without the window. |
 | `spike/` | The stage 0 test window. Throwaway. |
 
-Needs an Apple silicon Mac and Blood 0.0.25.
+Needs an Apple silicon Mac and Blood 0.0.25, or Linux: see [below](#linux).
 
 ```sh
 ./make-app.sh                       # builds build/Hemo.app
@@ -48,4 +48,8 @@ python3 app/tests/on_screen.py build/Hemo.app/Contents/MacOS/Hemo   # shows a pa
 
 Commands can write only in the working folder and the system's temporary folders. They can't start programs through LaunchServices, Apple events or launchd, or signal processes they didn't start, change Hemo's own records, or read the Keychain with `security`. They **can** read any file you can read, and use the network. Tool servers run under the same rules, plus the one folder the settings may name for each, and don't get variables that look like keys, tokens or passwords. It limits accidents; it is not a wall against a determined attacker.
 
-On Linux, where so far only the engine and `console/` work, the sandbox is [bubblewrap](https://github.com/containers/bubblewrap) at `/usr/bin/bwrap`; without it, sandboxed commands don't run. The rules are the same, except that commands see only their own processes and no graphics card, and `/run/user` is hidden, which keeps them from the desktop session, systemd and the keyring. A program that looks for the X11 display by itself can still reach it.
+## Linux
+
+Being ported, and tried only on Debian 13 under X11. Besides Blood it needs Clang 19, a Vulkan driver, `wgpu-native` v29 in `/usr/local`, `bubblewrap`, the DejaVu fonts, and `libsecret-tools`, which keeps API keys in the desktop's keyring. `./make-app.sh` builds `build/Hemo`, and the tests take that path instead of the one in `Hemo.app`. Not there yet: videos in place (a click opens them in your player), dropping files on the window, and pasting or copying pictures. A right-click shows a list in the window instead of a menu.
+
+The sandbox is [bubblewrap](https://github.com/containers/bubblewrap) at `/usr/bin/bwrap`; without it, sandboxed commands don't run. The rules are the same, except that commands see only their own processes and no graphics card, and `/run/user` is hidden, which keeps them from the desktop session, systemd and the keyring. A program that looks for the X11 display by itself can still reach it.

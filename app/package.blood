@@ -17,5 +17,9 @@ Package {
             c_flags: ["-std=c23", "-fobjc-arc", "-Wall", "-Wextra"]
             frameworks: ["AppKit", "AVFoundation", "CoreMedia", "CoreVideo", "Foundation"]
         }
+        linux: Link {
+            c_sources: ["shim/hemo_shim_linux.c"]
+            c_flags: ["-std=c23", "-D_GNU_SOURCE", "-Wall", "-Wextra"]
+        }
     }
 }
