@@ -26,10 +26,6 @@ pub struct ToolServer {
 pub const LOADER: str = "load_tools"
 priv const MARK: str = "mcp__"
 priv const VERSION: str = "2025-11-25"
-/// How long a server gets to start and list its tools.
-priv const START_MS: u64 = 30000
-/// How much of a tool's description the list to choose from shows.
-priv const LINE: u64 = 160
 
 // What the model sees.
 
@@ -70,11 +66,11 @@ pub fn find_tool(servers: Vec<ToolServer>, name: str) -> Option<(u64, u64)> {
 }
 
 /// The tools a chat gets: Hemo's own, the way to load more, and those in `loaded` that there still are.
-pub fn tools_for(servers: Vec<ToolServer>, loaded: Vec<str>, images: bool) -> str {
-    let all = tool_list(images)
+pub fn tools_for(servers: Vec<ToolServer>, loaded: Vec<str>, images: bool, w: Prompts = Prompts {}) -> str {
+    let all = tool_list(images, w)
     if !servers.any({ x => x.on && !x.tool.is_empty() }) { return all }
     let out = all[0..all.len() - 1].clone()
-    out.push(",${loader(servers, loaded)}")
+    out.push(",${loader(servers, loaded, w)}")
     for name in loaded {
         let .Some((i, k)) = find_tool(servers, name) else { continue }
         let t: view ServerTool = servers[i].tool[k]
@@ -84,26 +80,27 @@ pub fn tools_for(servers: Vec<ToolServer>, loaded: Vec<str>, images: bool) -> st
     out
 }
 
-fn loader(servers: Vec<ToolServer>, loaded: Vec<str>) -> str {
-    let about = "Adds tools from the user's tool servers to this chat. A tool listed here can be called only after it is loaded. Load every tool the task needs in one call, then call the tools themselves."
+fn loader(servers: Vec<ToolServer>, loaded: Vec<str>, w: Prompts) -> str {
+    let about = w.text("tool_load_tools")
+    let most = w.number("server_line")
     for s in servers {
         if !s.on || s.tool.is_empty() { continue }
         let used = false
         let lines = ""
         for t in s.tool {
             let name = tool_name(s.name, t.name)
-            if loaded.contains(name) { used = true } else { lines.push("\n- $name: ${first_line(t.about)}") }
+            if loaded.contains(name) { used = true } else { lines.push("\n- $name: ${first_line(t.about, most)}") }
         }
-        if !lines.is_empty() { about.push("\n\nNot loaded yet, from ${s.name}:$lines") }
-        if used && !s.about.is_empty() { about.push("\n\n${s.name}, whose tools you have, says about them:\n${s.about}") }
+        if !lines.is_empty() { about.push("\n\n${w.text("tool_load_tools_list", [("server", s.name.clone())])}$lines") }
+        if used && !s.about.is_empty() { about.push("\n\n${w.text("tool_load_tools_about", [("server", s.name.clone()), ("text", s.about.clone())])}") }
     }
-    "{\"type\":\"function\",\"function\":{\"name\":\"$LOADER\",\"description\":${q(about)},\"parameters\":{\"type\":\"object\",\"properties\":{\"names\":{\"type\":\"array\",\"items\":{\"type\":\"string\"},\"description\":\"The names of the tools to load.\"}},\"required\":[\"names\"]}}}"
+    "{\"type\":\"function\",\"function\":{\"name\":\"$LOADER\",\"description\":${q(about)},\"parameters\":{\"type\":\"object\",\"properties\":{\"names\":{\"type\":\"array\",\"items\":{\"type\":\"string\"},\"description\":${q(w.text("tool_load_tools_names"))}}},\"required\":[\"names\"]}}}"
 }
 
-fn first_line(text: str) -> str {
+fn first_line(text: str, most: u64) -> str {
     for l in text.lines() {
         let t = l.trim().clone()
-        if !t.is_empty() { return if t.len() > LINE { "${t[0..t.floor_char_boundary(LINE)]}…" } else { t } }
+        if !t.is_empty() { return if t.len() > most { "${t[0..t.floor_char_boundary(most)]}…" } else { t } }
     }
     ""
 }
@@ -128,25 +125,25 @@ pub fn loaded_in(text: str) -> Vec<str> {
 }
 
 /// The tools the chat gave the model last. A chat from before they were logged had Hemo's own.
-pub fn Chat.tools(c: Chat, images: bool) -> str {
+pub fn Chat.tools(c: Chat, images: bool, w: Prompts = Prompts {}) -> str {
     let i = c.events.len()
     while i > 0 {
         i -= 1
         if c.events[i].kind == "tools" { return c.events[i].text.clone() }
     }
-    tool_list(images)
+    tool_list(images, w)
 }
 
 /// Brings the chat's tools up to date with the settings and the model. What was loaded stays loaded.
-pub fn Chat.use_tools(mut c: Chat, servers: Vec<ToolServer>, images: bool) needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+pub fn Chat.use_tools(mut c: Chat, servers: Vec<ToolServer>, images: bool, w: Prompts = Prompts {}) needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
     let logged = c.events.any({ e => e.kind == "tools" })
-    let before = c.tools(images)
-    let now = tools_for(servers, loaded_in(before), images)
+    let before = c.tools(images, w)
+    let now = tools_for(servers, loaded_in(before), images, w)
     if !logged || now != before { c.append(Event { kind: "tools", text: now })? }
 }
 
 /// Picks out what `load_tools` was asked for. Names go into `fresh`, unless the chat has them already.
-pub fn choose_tools(servers: Vec<ToolServer>, have: Vec<str>, args: str, mut fresh: Vec<str>) -> Outcome {
+pub fn choose_tools(servers: Vec<ToolServer>, have: Vec<str>, args: str, mut fresh: Vec<str>, w: Prompts = Prompts {}) -> Outcome {
     let asked: Vec<str> = []
     let v = std.json.Value.parse(args) catch { std.json.Bad { .. } => .Null }
     if v.get_view("names") is .Some(n) {
@@ -157,7 +154,7 @@ pub fn choose_tools(servers: Vec<ToolServer>, have: Vec<str>, args: str, mut fre
             if x is .Str { value } { asked.push(value.trim().clone()) }
         }
     }
-    if asked.is_empty() { return Outcome { text: "Pass the names of the tools to load, as {\"names\":[\"…\"]}.", failed: true } }
+    if asked.is_empty() { return Outcome { text: w.text("load_nothing"), failed: true } }
     let got: Vec<str> = []
     let gone: Vec<str> = []
     for a in asked {
@@ -166,8 +163,8 @@ pub fn choose_tools(servers: Vec<ToolServer>, have: Vec<str>, args: str, mut fre
         if !have.contains(name) && !fresh.contains(name) { fresh.push(name.clone()) }
         got.push(move name)
     }
-    let text = if got.is_empty() { "" } else { "Loaded ${std.text.join(got, ", ")}. ${if got.len() == 1 { "It is" } else { "They are" }} among your tools now, with a full description. Call ${if got.len() == 1 { "it" } else { "them" }} directly." }
-    if !gone.is_empty() { text.push("${if text.is_empty() { "" } else { "\n" }}There is no tool to load named ${std.text.join(gone, ", ")}.") }
+    let text = if got.is_empty() { "" } else { w.text(if got.len() == 1 { "load_done" } else { "load_done_many" }, [("tools", std.text.join(got, ", "))]) }
+    if !gone.is_empty() { text.push("${if text.is_empty() { "" } else { "\n" }}${w.text("load_unknown", [("tools", std.text.join(gone, ", "))])}") }
     Outcome { text, failed: got.is_empty() }
 }
 
@@ -191,6 +188,7 @@ pub fn server_outcome(p: Place, raw: str) -> Outcome needs { std.sys.Fs } {
     let v = std.json.Value.parse(raw) catch { std.json.Bad { .. } => .Null }
     let out = Outcome { text: "", failed: v.get_view("isError") is .Some(e) && e.as_bool() == .Some(true) }
     let parts: Vec<str> = []
+    let w: view Prompts = p.prompts
     if v.get_view("content") is .Some(all) {
         let i: u64 = 0
         while all.at_view(i) is .Some(b) {
@@ -199,35 +197,37 @@ pub fn server_outcome(p: Place, raw: str) -> Outcome needs { std.sys.Fs } {
                 "text" => parts.push(text_at(b, "text"))
                 "image" => match keep_picture(p, i, text_at(b, "data")) {
                     .Ok(x) => out.pictures.push(move x)
-                    .Err(why) => parts.push("[A picture that could not be kept: $why]")
+                    .Err(why) => parts.push(w.text("server_picture_bad", [("why", why.clone())]))
                 }
-                "resource_link" => parts.push("[${text_at(b, "name")}: ${text_at(b, "uri")}]")
+                "resource_link" => parts.push(w.text("server_link", [("name", text_at(b, "name")), ("address", text_at(b, "uri"))]))
                 "resource" => if b.get_view("resource") is .Some(r) {
                     let text = text_at(r, "text")
-                    parts.push(if text.is_empty() { "[${text_at(r, "uri")}, ${text_at(r, "mimeType")}: not text, so it is left out]" } else { text })
+                    parts.push(if text.is_empty() { w.text("server_not_text", [("address", text_at(r, "uri")), ("type", text_at(r, "mimeType"))]) } else { text })
                 }
-                kind => parts.push("[$kind, which Hemo can't pass on]")
+                kind => parts.push(w.text("server_other", [("kind", kind.clone())]))
             }
         }
     }
     if parts.is_empty() && out.pictures.is_empty() && v.get_view("structuredContent") is .Some(x) { parts.push(std.json.encode(x)) }
     out.text = std.text.join(parts, "\n")
-    if out.text.is_empty() { out.text = if out.failed { "The tool failed and did not say why." } else if out.pictures.is_empty() { "(no output)" } else { "" } }
-    if out.text.len() > MAX_OUT {
+    if out.text.is_empty() { out.text = if out.failed { w.text("server_silent") } else if out.pictures.is_empty() { w.text("call_nothing") } else { "" } }
+    let most = w.number("max_output")
+    if out.text.len() > most {
         let file = "${p.chat_dir}/command-output/${p.serial}.txt"
         let kept = try {
             std.sys.Fs.make_dir_all(std.path.parent(file) ?? "/")?
             std.sys.write_text(file, out.text)?
         }
-        let left = out.text.len() - MAX_OUT
-        out.text = "${out.text[0..out.text.floor_char_boundary(MAX_OUT)]}\n[$left more bytes left out.${if kept is .Ok(_) { " All of it: $file" } else { "" }}]"
+        let left = out.text.len() - most
+        let note = if kept is .Ok(_) { w.text("server_long", [("bytes", "$left"), ("file", file)]) } else { w.text("server_long_lost", [("bytes", "$left")]) }
+        out.text = "${out.text[0..out.text.floor_char_boundary(most)]}\n$note"
     }
     out
 }
 
 fn keep_picture(p: Place, n: u64, data: str) -> Result<Picture, str> needs { std.sys.Fs } {
-    let bytes = std.enc.base64_decode_vec(std.bytes.of_str(data), .Standard) catch { std.Malformed { .. } => return .Err("its data is damaged") }
-    let made = fit_picture(bytes) catch { e => return .Err("$e") }
+    let bytes = std.enc.base64_decode_vec(std.bytes.of_str(data), .Standard) catch { std.Malformed { .. } => return .Err(p.prompts.text("server_picture_damaged")) }
+    let made = fit_picture(bytes, p.prompts.number("max_picture")) catch { e => return .Err("$e") }
     let (small, mime, _, _) = move made
     let file = "images/${p.serial}-$n.${if mime == "image/png" { "png" } else { "jpg" }}"
     if save_picture("${p.chat_dir}/$file", small) is .Err(e) { return .Err("${e.kind}") }
@@ -257,6 +257,8 @@ pub linear struct Running {
     child: std.sys.IoChild
     /// What it writes to stderr, for when it fails.
     errors: str
+    /// The most it may send in one answer, in bytes.
+    most: u64
     next: u64 = 1
     /// What it has written that is not read yet, and how much of that holds no line end.
     held: std.bytes.Bytes
@@ -286,11 +288,11 @@ fn terms_of(s: ToolServer, p: Place) -> str { "${s.command}\n${s.folder}\n${p.fo
 /// that failed may have done its work.
 pub fn call_server(pool: std.sync.Mutex<Vec<Running>>, s: ToolServer, tool: str, args: str, p: Place) -> Called
     needs { std.sys.Fs, std.sys.Process, Sandbox, Front } {
-    let v = std.json.Value.parse(if args.trim().is_empty() { "{}" } else { args }) catch { b => return Called { got: .Err("The arguments are not valid: ${b.format()}") } }
-    if !v.is_object() { return Called { got: .Err("The arguments must be a JSON object.") } }
+    let v = std.json.Value.parse(if args.trim().is_empty() { "{}" } else { args }) catch { b => return Called { got: .Err(p.prompts.text("server_invalid", [("why", b.format())])) } }
+    if !v.is_object() { return Called { got: .Err(p.prompts.text("server_not_object")) } }
     let learned: Option<ToolServer> = .None
     let got = try with_server(pool, s, tool, std.json.encode(v), p, mut learned)
-    Called { got: match got { .Ok(x) => .Ok(x), .Err(e) => .Err(explain(s.name, e)) }, learned }
+    Called { got: match got { .Ok(x) => .Ok(x), .Err(e) => .Err(explain(s.name, e, p.prompts)) }, learned }
 }
 
 fn with_server(pool: std.sync.Mutex<Vec<Running>>, s: ToolServer, tool: str, args: str, p: Place, mut learned: Option<ToolServer>) -> str
@@ -299,8 +301,8 @@ fn with_server(pool: std.sync.Mutex<Vec<Running>>, s: ToolServer, tool: str, arg
         .Some(x) => move x
         .None => {
             let x = start_server(s, p)?
-            learned = .Some(x.learn(s) catch { e => {
-                let why = with_last_words(e, x)
+            learned = .Some(x.learn(s, p.prompts.number("server_seconds") * 1000) catch { e => {
+                let why = with_last_words(e, x, p.prompts)
                 end_server(move x)
                 fail why
             } })
@@ -309,7 +311,7 @@ fn with_server(pool: std.sync.Mutex<Vec<Running>>, s: ToolServer, tool: str, arg
     }
     let got = try r.ask("tools/call", "{\"name\":${q(tool)},\"arguments\":$args}", 0)
     if got is .Err(e) && e is .Gone | .Flood {
-        let why = with_last_words(e, r)
+        let why = with_last_words(e, r, p.prompts)
         end_server(move r)
         fail why
     }
@@ -366,14 +368,14 @@ fn end_server(move r: Running) needs { std.sys.Fs, std.sys.Process } {
 /// Starts a server only to learn what it offers.
 pub fn check_server(s: ToolServer, p: Place) -> Result<ToolServer, str> needs { std.sys.Fs, std.sys.Process, Sandbox, Front } {
     let got = try look_at(s, p)
-    match got { .Ok(x) => .Ok(x), .Err(e) => .Err(explain(s.name, e)) }
+    match got { .Ok(x) => .Ok(x), .Err(e) => .Err(explain(s.name, e, p.prompts)) }
 }
 
 fn look_at(s: ToolServer, p: Place) -> ToolServer needs { std.sys.Fs, std.sys.Process, Sandbox, Front } fails { Trouble } {
     let r = start_server(s, p)?
-    let got = try r.learn(s)
+    let got = try r.learn(s, p.prompts.number("server_seconds") * 1000)
     if got is .Err(e) {
-        let why = with_last_words(e, r)
+        let why = with_last_words(e, r, p.prompts)
         end_server(move r)
         fail why
     }
@@ -384,7 +386,7 @@ fn look_at(s: ToolServer, p: Place) -> ToolServer needs { std.sys.Fs, std.sys.Pr
 fn start_server(s: ToolServer, p: Place) -> Running needs { std.sys.Fs, std.sys.Process, Sandbox } fails { Trouble } {
     let roots = p.roots.clone()
     if !s.folder.is_empty() {
-        let real = std.sys.Fs.resolve(full_path(p, s.folder)) catch { std.sys.IoError { kind, .. } => fail .Never { why: "The folder it can also write in, ${s.folder}, can't be used: $kind" } }
+        let real = std.sys.Fs.resolve(full_path(p, s.folder)) catch { std.sys.IoError { kind, .. } => fail .Never { why: p.prompts.text("server_folder", [("folder", s.folder.clone()), ("why", "$kind")]) } }
         roots.push(real)
     }
     let cmd = if p.full_access {
@@ -401,7 +403,7 @@ fn start_server(s: ToolServer, p: Place) -> Running needs { std.sys.Fs, std.sys.
         // A file, so that a server that logs a lot can't fill a pipe nobody reads.
         std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .File { path: errors.clone() }, own_group: true, reset_sigpipe: true })?
     } catch { std.sys.IoError { kind, path } => fail .Never { why: "$path: $kind" } }
-    Running { chat: p.chat_dir.clone(), server: s.name.clone(), terms: terms_of(s, p), child: move child, errors, held: std.bytes.Bytes.new() }
+    Running { chat: p.chat_dir.clone(), server: s.name.clone(), terms: terms_of(s, p), child: move child, errors, most: p.prompts.number("max_capture_mb") * MB, held: std.bytes.Bytes.new() }
 }
 
 /// `env` without what looks like a key, a token or a password. A server gets only what its command names.
@@ -415,17 +417,17 @@ pub fn without_secrets(env: Vec<str>) -> Vec<str> {
 }
 
 /// Greets a server that has just started, and asks for its tools.
-fn Running.learn(mut r: Running, s: ToolServer) -> ToolServer needs { Front } fails { Trouble } {
+fn Running.learn(mut r: Running, s: ToolServer, limit_ms: u64) -> ToolServer needs { Front } fails { Trouble } {
     // Asked and read apart, so that only an answer that can't be read is let go, never a server that has failed.
-    let said = r.ask("initialize", "{\"protocolVersion\":\"$VERSION\",\"capabilities\":{},\"clientInfo\":{\"name\":\"hemo\",\"version\":\"0.1\"}}", START_MS)?
+    let said = r.ask("initialize", "{\"protocolVersion\":\"$VERSION\",\"capabilities\":{},\"clientInfo\":{\"name\":\"hemo\",\"version\":\"0.1\"}}", limit_ms)?
     let hello = std.json.Value.parse(said) catch { std.json.Bad { .. } => .Null }
-    r.send("{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}", START_MS)?
+    r.send("{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}", limit_ms)?
     let out = s.clone()
     out.about = text_at(hello, "instructions").trim().clone()
     out.tool = []
     let page = ""
     loop {
-        let listed = r.ask("tools/list", if page.is_empty() { "{}" } else { "{\"cursor\":${q(page)}}" }, START_MS)?
+        let listed = r.ask("tools/list", if page.is_empty() { "{}" } else { "{\"cursor\":${q(page)}}" }, limit_ms)?
         let v = std.json.Value.parse(listed) catch { std.json.Bad { .. } => .Null }
         if v.get_view("tools") is .Some(all) {
             let i: u64 = 0
@@ -487,7 +489,7 @@ fn Running.ask(mut r: Running, method: str, params: str, limit_ms: u64) -> str n
         }
         if n == 0 { fail .Gone }
         // As much as a command may write. A line that never ends must not fill the memory.
-        if r.held.len() > MAX_CAPTURE { fail .Flood }
+        if r.held.len() > r.most { fail .Flood }
     }
 }
 
@@ -535,21 +537,22 @@ fn Running.line(mut r: Running) -> Option<str> {
 }
 
 /// The trouble, with the end of what the server wrote to stderr if it is gone.
-fn with_last_words(e: Trouble, r: Running) -> Trouble needs { std.sys.Fs } {
+fn with_last_words(e: Trouble, r: Running, w: Prompts) -> Trouble needs { std.sys.Fs } {
     if !(e is .Gone | .Slow) { return e.clone() }
     let all = std.sys.Fs.read(r.errors) catch { std.sys.IoError { .. } => return e.clone() }
     let text = lossy(all.view_of()[if all.len() > 2000 { all.len() - 2000 } else { 0 }..all.len()]).trim().clone()
-    let what = if e is .Slow { "did not get ready within ${START_MS / 1000} seconds." } else { "stopped unexpectedly." }
-    .Never { why: if text.is_empty() { "It $what" } else { "It $what The last it wrote:\n$text" } }
+    let what = if e is .Slow { w.text("server_not_ready", [("seconds", "${w.number("server_seconds")}")]) } else { w.text("server_ended") }
+    .Never { why: if text.is_empty() { what } else { "$what ${w.text("server_last_words", [("text", text)])}" } }
 }
 
-fn explain(name: str, e: Trouble) -> str {
+fn explain(name: str, e: Trouble, w: Prompts) -> str {
+    let server = ("server", name.clone())
     match e {
-        .Gone => "The tool server $name stopped unexpectedly. The next call starts it again."
-        .Stopped => "Stopped by the user."
-        .Flood => "The tool server $name was stopped, because it sent more than 64 MB in one answer."
-        .Slow => "The tool server $name did not answer in time."
-        .Refused { why } => "The tool server $name refused: ${if why.is_empty() { "it gave no reason" } else { why }}"
-        .Never { why } => "The tool server $name failed. $why"
+        .Gone => w.text("server_gone", [server])
+        .Stopped => w.text("call_stopped")
+        .Flood => w.text("server_flood", [server, ("most", "${w.number("max_capture_mb")}")])
+        .Slow => w.text("server_slow", [server])
+        .Refused { why } => w.text("server_refused", [server, ("why", if why.is_empty() { w.text("server_no_reason") } else { why.clone() })])
+        .Never { why } => w.text("server_failed", [server, ("why", why.clone())])
     }
 }

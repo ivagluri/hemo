@@ -1,0 +1,71 @@
+namespace hemo.prompts_tests
+
+fn why(text: str) -> str {
+    let _ = hemo.read_prompts(text) catch { hemo.BadSettings { why } => return why }
+    ""
+}
+
+test "the file as written changes nothing, and any of it can be turned on as it stands" {
+    let none = hemo.read_prompts(hemo.prompts_file())?
+    assert none.texts.is_empty() && none.numbers.is_empty()
+    let keys: Vec<str> = []
+    for p in hemo.prompts() {
+        assert !keys.contains(p.key) && !p.about.is_empty()
+        keys.push(p.key.clone())
+        if p.most > 0 {
+            assert hemo.read_prompts("${p.key} = ${p.number}")?.number(p.key) == p.number
+            continue
+        }
+        // As it is in the file, without the marks.
+        let item = "${p.key} = ${hemo.toml_text(p.text)}"
+        assert hemo.prompts_file().contains("\n#${item.replace("\n", "\n#")}\n")
+        assert hemo.read_prompts(item)?.texts.lookup(p.key) == .Some(p.text.clone())
+        assert !p.text.is_empty() && p.text.trim() == p.text
+        for b in p.needs { assert hemo.blanks_in(p.text).contains(b) }
+    }
+}
+
+test "blanks are filled in once, and an empty one takes its line along" {
+    let w = hemo.read_prompts("title = 'Name {message} not {reply}'")?
+    assert w.text("title", [("message", "{reply} {x}"), ("reply", "$$5")]) == "Name {reply} {x} not $$5"
+    let mine = hemo.system_message(hemo.Prompts {}, "", "", "", "/w", "D", false)
+    assert mine.text.starts_with("Working folder: /w\n") && !mine.text.contains("record") && !mine.text.contains("\n\n") && mine.text.ends_with("Date: D")
+    let own = hemo.system_message(hemo.Prompts {}, "P", "R", "S", "/w", "D", true)
+    assert own.text.starts_with("P\n\nR\n\nS\n\nWorking folder: /w\n") && own.text.contains("there.\nIn it, chat.jsonl") && own.parts == [3, 6, 9]
+}
+
+test "mistakes in it are named" {
+    assert why("titel = 'x'").contains("no \"titel\"")
+    assert why("\ntitle = 'Name it'").contains("title must have {message}")
+    assert why("title = 'Name {mesage} {message}'").contains("has {mesage}") && why("title = 'Name {mesage} {message}'").contains("{message}, {reply}")
+    assert why("max_steps = 0").contains("from 1 to") && why("max_steps = 'many'").contains("whole number") && why("title = 3").contains("in quotes")
+    assert why("max_steps = 3\ntitle = 'x").contains("line 2")
+    assert why("load_nothing = 'Send {\"names\": []}.'") == ""
+}
+
+test "changes reach the tools, their descriptions and the system message, whose parts are still told apart" {
+    let w = hemo.read_prompts("max_lines = 7\ntool_read_limit = 'At most {most}!'\nfacts = 'You are in {folder}.'\nproject_intro = 'Rules:'\nskills_intro = 'Abilities:'\nserver_line = 10")?
+    assert hemo.tool_list(true, w).contains("At most 7!") && hemo.tool_list(true).contains("Default 2000.")
+    let s = hemo.system_message(w, "P", "Rules:\n\n<instructions file=\"A.md\">\nx\n</instructions>", "Abilities:\n\n- a (/a): b", "/w", "D", false)
+    assert s.text.ends_with("You are in /w.")
+    let got = hemo.context_changes("", s.text, "", "", [], s.parts)
+    assert got is .Some(x) && x.line.starts_with("Context: system prompt, A.md, skill a, what Hemo adds (")
+}
+
+test "Hemo keeps the file up to date until the person changes it" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/d")?
+        assert hemo.load_prompts("/d")?.texts.is_empty()
+        hemo.keep_prompts_file("/d")?
+        assert std.sys.Fs.read_text("/d/Prompts.toml")? == hemo.prompts_file()
+        // As an older Hemo wrote it.
+        let old = "# old\n#title = 'x'\n"
+        std.sys.write_text("/d/Prompts.toml", "# Written by Hemo ${hemo.mark_of(old)}\n$old")?
+        hemo.keep_prompts_file("/d")?
+        assert std.sys.Fs.read_text("/d/Prompts.toml")? == hemo.prompts_file()
+        let mine = "${hemo.prompts_file()}\nmax_steps = 5\n"
+        std.sys.write_text("/d/Prompts.toml", mine)?
+        hemo.keep_prompts_file("/d")?
+        assert std.sys.Fs.read_text("/d/Prompts.toml")? == mine && hemo.load_prompts("/d")?.number("max_steps") == 5
+    }
+}

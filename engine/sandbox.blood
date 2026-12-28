@@ -85,7 +85,7 @@ pub fn seatbelt_profile(roots: [str], hemo: str) -> str {
     if !hemo.is_empty() {
         // Later rules win. Links and moved folders would be ways round the first one.
         let at = sbpl_regex(hemo)
-        let records = "(regex #\"^$at/(Settings[.]json|Choices[.]json|System prompt[.]md|[^/]+/(chat[.]jsonl|card[.]json))$$\")"
+        let records = "(regex #\"^$at/(Settings[.]json|Choices[.]json|System prompt[.]md|Prompts[.]toml|[^/]+/(chat[.]jsonl|card[.]json))$$\")"
         p.push("(deny file-write* $records)(deny file-link $records)(deny file-write-unlink (regex #\"^$at(/[^/]+)?$$\"))")
     }
     p.push("(deny appleevent-send)(deny lsopen)(deny job-creation)")
@@ -116,7 +116,7 @@ pub fn is_record(path: str, hemo: str) -> bool {
     let base = "${hemo.lower()}/"
     if hemo.is_empty() || !p.starts_with(base) { return false }
     let parts = p[base.len()..p.len()].clone().split("/")
-    if parts.len() == 1 { return parts[0] == "settings.json" || parts[0] == "choices.json" || parts[0] == "system prompt.md" }
+    if parts.len() == 1 { return parts[0] == "settings.json" || parts[0] == "choices.json" || parts[0] == "system prompt.md" || parts[0] == "prompts.toml" }
     parts.len() == 2 && (parts[1] == "chat.jsonl" || parts[1] == "card.json")
 }
 

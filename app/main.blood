@@ -421,7 +421,7 @@ fn draw_main(s: State, mut v: ui.View<Msg>) {
 /// What sits above the text while the system prompt is edited.
 fn draw_prompt_bar(s: State, h: f32, mut v: ui.View<Msg>) {
     v.col("prompt", ui.Box { h: .Fixed(h), gap: 8.0, justify: .End, pad: ui.Insets.xy(PAD, 8.0) }) { mut v =>
-        v.text("about", "Used by every chat from its next message. Hemo adds the folder, the date and how to give you files. PROMPTS.md has the exact text.", v.style(small(.Dim)))
+        v.text("about", "Used by every chat from its next message. Hemo adds the folder, the date and how to give you files. That and all else it says is in Prompts.toml: /prompts.", v.style(small(.Dim)))
         v.row("buttons", ui.Box { gap: 12.0, align: .Center }) { mut v =>
             button(mut v, "save", keys("Save  ⌘S"), ink(.Added), .SavePrompt)
             button(mut v, "leave", "Cancel  esc", ink(.Dim), .LeavePrompt)

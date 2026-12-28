@@ -612,13 +612,15 @@ pub fn blocks_of(c: hemo.Chat) -> Vec<Block> {
     // The system message when the last message was sent, and now.
     let had = ""
     let has = ""
+    let had_parts: Vec<u64> = []
+    let has_parts: Vec<u64> = []
     // The same for its tools.
     let had_tools = ""
     let has_tools = ""
     for n in 0..c.events.len() {
         let e: view hemo.Event = c.events[n]
         match e.kind {
-            "chat" | "system" => has = e.text.clone()
+            "chat" | "system" => { has = e.text.clone(); has_parts = e.parts.clone() }
             "tools" => {
                 has_tools = e.text.clone()
                 // Tools the model loaded show where it did.
@@ -629,9 +631,10 @@ pub fn blocks_of(c: hemo.Chat) -> Vec<Block> {
             }
             "compact" => out.push(context_block(hemo.compact_context(e)))
             "user" => {
-                if hemo.context_changes(had, has, had_tools, has_tools) is .Some(x) { out.push(context_block(x)) }
+                if hemo.context_changes(had, has, had_tools, has_tools, had_parts, has_parts) is .Some(x) { out.push(context_block(x)) }
                 had_tools = has_tools.clone()
                 had = has.clone()
+                had_parts = has_parts.clone()
                 if c.left_out(n) is .Some(x) { out.push(context_block(x)) }
                 if !e.given.is_empty() { out.push(context_block(hemo.recipe_context(e))) }
                 let b = Block { kind: .User, text: e.text.clone() }

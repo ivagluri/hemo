@@ -193,7 +193,7 @@ fn go(args: Vec<str>) -> u8
     // An id names a folder, so it must not lead anywhere else.
     if id.contains("/") || id.starts_with(".") { fail Problem { why: "That is not a chat id." } }
 
-    let old: Option<hemo.Chat> = if id.is_empty() { .None } else { .Some(hemo.Chat.open(root, id)?) }
+    let old: Option<hemo.Chat> = if id.is_empty() { .None } else { .Some(hemo.Chat.open(root, id, hemo.load_prompts(data)?)?) }
     let started = match old { .Some(c) => c.events[0].folder.clone(), .None => "" }
     let folder = std.sys.Fs.resolve(if !o.folder.is_empty() { o.folder } else if !started.is_empty() { started } else { "." })?
     let name = if o.model.is_empty() { settings.default_model.clone() } else { o.model.clone() }
@@ -208,7 +208,8 @@ fn go(args: Vec<str>) -> u8
             let ms = std.text.show((now.ns / 1000000 % 1000).to_u64() + 1000)
             let stamp = "${date[0..19].clone().replace(":", "").replace("T", "-")}-${ms[1..4]}"
             let fresh = "$stamp-${random_tag()?}"
-            hemo.Chat.create(root, fresh, folder, name, hemo.system_prompt(hemo.load_prompt(data)?, folder, date[0..10], false))?
+            let first = hemo.system_message(hemo.load_prompts(data)?, hemo.load_prompt(data)?, "", "", folder, date[0..10], false)
+            hemo.Chat.create(root, fresh, folder, name, first.text, first.parts)?
         }
     }
     if o.full && !chat.is_full_access() { chat.append(hemo.Event { kind: "mode", text: "full" })? }
@@ -235,8 +236,9 @@ fn go(args: Vec<str>) -> u8
             if text.starts_with("/") { if !hemo.find_recipes(hemo.Places { folder: folder.clone(), hemo: data.clone(), home: home.clone(), others: settings.other_agents }).any({ r => text.starts_with("/${r.name}") }) { put("Commands: /permission, /quit\n"); continue } }
         }
         let places = hemo.Places { folder: folder.clone(), hemo: data.clone(), home: home.clone(), others: settings.other_agents }
-        chat.use_prompt(hemo.load_prompt(data)?, hemo.skill_list(hemo.find_recipes(places)))?
-        chat.use_tools(settings.tool_server, row.sees())?
+        let words = hemo.load_prompts(data)?
+        chat.use_prompt(hemo.load_prompt(data)?, hemo.skill_list(hemo.find_recipes(places), words), words)?
+        chat.use_tools(settings.tool_server, row.sees(), words)?
         if chat.new_context() is .Some(x) { put("${x.line}\n") }
         let setup = hemo.Setup {
             base_url: provider.base_url.clone(), key: key.clone(), start: provider.start_command.clone()
@@ -245,7 +247,7 @@ fn go(args: Vec<str>) -> u8
             effort: if o.effort.is_empty() { settings.effort.clone() } else { o.effort.clone() }
             place: hemo.Place {
                 folder: folder.clone(), roots: hemo.writable_roots(folder), chat_dir: chat.dir.clone(), hemo: std.sys.Fs.resolve(data)?, home: home.clone()
-                env: hemo.tool_env(settings)
+                env: hemo.tool_env(settings), prompts: words
             }
         }
         let done = watched_turn(move chat, move setup, text, pool)?

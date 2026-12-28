@@ -1,0 +1,375 @@
+/// Everything Hemo itself says to a model, and the numbers that decide how much a model gets.
+///
+/// This is the only place for such words: the rest of the engine asks for them by key, with `text` and `number`. The
+/// defaults are here, each with what it is for. The person can change any of them in `Prompts.toml`, which Hemo writes
+/// from this table with everything commented out, and which counts from the next message on.
+///
+/// A blank such as `{path}` is filled in when the text is used. Those in the default text are the ones there are.
+///
+/// Not here, because code reads them back: the names of tools and of their arguments, `- name (file): description` for
+/// a skill, and `<instructions file="…">` around a project's instructions, with `[Hemo could not read this file: …]`.
+namespace hemo
+
+/// One text or number. A number has `most` above 0.
+pub struct Prompt {
+    pub key: str
+    /// When it is used, for the person.
+    pub about: str
+    pub text: str = ""
+    /// Blanks it can't do without.
+    pub needs: Vec<str> = []
+    pub number: u64 = 0
+    pub least: u64 = 0
+    pub most: u64 = 0
+    /// Starts a part of the file with this heading.
+    pub part: str = ""
+}
+
+/// What the person changed. Everything else is as in `prompts()`.
+pub struct Prompts {
+    pub texts: Map<str, str> = Map.new()
+    pub numbers: Map<str, u64> = Map.new()
+}
+
+/// What the system prompt says until the person writes their own, with `/prompt`.
+pub fn default_prompt() -> str {
+    "You are Hemo, an assistant on the user's own computer. You can chat, and you can use tools to work with files and run commands.\n\n- Use tools when the task needs them. For ordinary questions, just answer.\n- Look before you change: read a file before editing it, and check that a change worked.\n- Do what was asked, no more. Say so if something failed or you are unsure.\n- Keep answers short. Write Markdown. To show a picture or video, write ![description](</absolute/path>) on its own line."
+}
+
+/// All of them, in the order of the file.
+pub fn prompts() -> Vec<Prompt> {
+    let all: Vec<Prompt> = []
+    for part in [with_messages(), tool_descriptions(), own_requests(), answers_to_calls(), answers_of_bash(), answers_about_files(), answers_of_servers(), limits()] { for p in part { all.push(p.clone()) } }
+    all
+}
+
+fn with_messages() -> Vec<Prompt> {
+    [
+        Prompt {
+            part: "With every message", key: "facts", needs: ["folder"]
+            about: "The end of the system message, after your system prompt, a project's instructions and the skills. {record} is facts_record, or nothing."
+            text: "Working folder: {folder}\nCommands already run in the working folder, so use relative paths there.\n{record}\nTo give the user a file you made, link it on a line of its own, by its full path: [what it is](</absolute/path>). They can open it from there.\nDate: {date}"
+        }
+        Prompt { key: "facts_record", about: "In facts, when the chat works in its own folder.", text: "In it, chat.jsonl, card.json, images and command-output are Hemo's record of this chat, not the user's files." }
+        Prompt { key: "project_intro", about: "Before the text of AGENTS.md and CLAUDE.md files.", text: "The project's instructions for agents follow. Where they disagree, the last one wins, and what the user says wins over all of them. A folder deeper in the project may have an AGENTS.md or CLAUDE.md of its own: read it before you change files there." }
+        Prompt { key: "skills_intro", about: "Before the list of skills, each with its file and its own description.", text: "Skills are files with instructions for particular kinds of work. When a task fits one of these, read its file first, then follow it. Paths in a skill start from the folder it is in." }
+        Prompt { key: "skill", needs: ["text"], about: "What a message that starts a skill with / becomes. What you typed after the name goes at the end, unless the skill has a place for it.", text: "The user wants you to use the skill {name}. Paths in it start from {folder}.\n\n<skill>\n{text}\n</skill>" }
+        Prompt { key: "not_attached", about: "At the end of your message, when a picture you gave can't be used.", text: "[Not attached: {why}]" }
+        Prompt { key: "pictures_after", about: "Before pictures that tools returned, which go in a message of their own.", text: "Pictures from the tool results above:" }
+        Prompt { key: "picture_unseen", about: "In place of a picture, for a model that can't see.", text: "[A picture, which this model can't see.]" }
+        Prompt { key: "picture_missing", about: "In place of a picture whose file is gone.", text: "[A saved picture is missing.]" }
+    ]
+}
+
+fn tool_descriptions() -> Vec<Prompt> {
+    [
+        Prompt { part: "The tools, as described to the model", key: "tool_bash", about: "The tool bash.", text: "Run a bash command in the working folder and return its output and exit status. Commands can read anything but write only in the working folder and temporary folders. Each call starts a new shell, and anything left running is stopped when the command ends." }
+        Prompt { key: "tool_bash_command", about: "Its argument command.", text: "The command to run." }
+        Prompt { key: "tool_bash_timeout_seconds", about: "Its argument timeout_seconds. The blanks are bash_seconds and bash_most_seconds, below.", text: "Stop the command after this long. Default {default}, at most {most}." }
+        Prompt { key: "tool_bash_unsandboxed", about: "Its argument unsandboxed.", text: "Ask the user to let this command write anywhere. Use only when the sandbox blocked something the task needs." }
+        Prompt { key: "tool_bash_reason", about: "Its argument reason.", text: "With unsandboxed: one sentence telling the user why." }
+        Prompt { key: "tool_read", about: "The tool read.", text: "Read a UTF-8 text file. Lines come back numbered." }
+        Prompt { key: "tool_read_path", about: "Its argument path.", text: "Absolute, or relative to the working folder." }
+        Prompt { key: "tool_read_offset", about: "Its argument offset.", text: "First line to return, counting from 1." }
+        Prompt { key: "tool_read_limit", about: "Its argument limit. The blank is max_lines, below.", text: "How many lines to return. Default {most}." }
+        Prompt { key: "tool_read_image", about: "The tool read_image, only for models that see pictures.", text: "Look at a PNG, JPEG, GIF or WebP picture." }
+        Prompt { key: "tool_read_image_path", about: "Its argument path.", text: "Absolute, or relative to the working folder." }
+        Prompt { key: "tool_edit", about: "The tool edit.", text: "Replace exact text in a file. Leave out the line numbers that read adds." }
+        Prompt { key: "tool_edit_old_text", about: "Its argument old_text.", text: "Text to replace. It must appear exactly once unless replace_all is true." }
+        Prompt { key: "tool_write", about: "The tool write.", text: "Create a file, or replace all of its content. Missing folders are created." }
+        Prompt { key: "tool_load_tools", about: "The tool load_tools, only with a tool server on. The next two follow it, for each server.", text: "Adds tools from the user's tool servers to this chat. A tool listed here can be called only after it is loaded. Load every tool the task needs in one call, then call the tools themselves." }
+        Prompt { key: "tool_load_tools_list", about: "Before a server's tools that are not loaded, one to a line.", text: "Not loaded yet, from {server}:" }
+        Prompt { key: "tool_load_tools_about", needs: ["text"], about: "What a server says about its tools, once one is loaded.", text: "{server}, whose tools you have, says about them:\n{text}" }
+        Prompt { key: "tool_load_tools_names", about: "Its argument names.", text: "The names of the tools to load." }
+    ]
+}
+
+fn own_requests() -> Vec<Prompt> {
+    [
+        Prompt { part: "Titles and compacting: requests that do not appear in the chat", key: "title", needs: ["message"], about: "Asks for the title of a new chat after the first answer, with thinking turned down. {message} and {reply} are the start of each.", text: "Write a title of 2 to 6 words for this chat, in the language of the message. Answer with the title only.\n\nMessage:\n{message}\n\nReply:\n{reply}" }
+        Prompt { key: "compact", about: "Asks for a summary, at the end of the chat that is to be compacted.", text: "This message comes from Hemo, the app you run in, not from the user, so leave it out of what you write. This chat is about to be shortened: what you write now replaces the older messages, and only the latest ones are kept as they are. Write a summary to go on from. Do not call any tools.\n\nCover what the user wants, in their own words where it matters, and any rules they gave. What has been done and decided, with exact paths, commands, names and values. What was found out, including what failed and why. What is unfinished, and the next step. Leave out what no longer matters. Write only the summary." }
+        Prompt { key: "compact_again", needs: ["chat"], about: "The same once more if that fails, with the chat as plain text. {ask} is compact, and {chat} is made of the next six.", text: "{ask}\n\nThe chat:\n\n{chat}" }
+        Prompt { key: "chat_user", needs: ["text"], about: "Your message in it.", text: "User: {text}" }
+        Prompt { key: "chat_assistant", needs: ["text"], about: "An answer in it.", text: "Assistant: {text}" }
+        Prompt { key: "chat_call", about: "A tool call in it.", text: "Assistant called {tool}: {arguments}" }
+        Prompt { key: "chat_result", about: "What a tool answered in it.", text: "Result of {tool}: {text}" }
+        Prompt { key: "chat_cut", about: "In place of its start, when all of it is too long.", text: "[Earlier part left out]" }
+        Prompt { key: "chat_clip", needs: ["text"], about: "A call or a result in it that is longer than compact_clip.", text: "{text}… (cut)" }
+        Prompt { key: "compacted", needs: ["summary"], about: "What the model gets in place of the older messages. {file} is the chat's record.", text: "This chat was shortened. This is your summary of the earlier part:\n\n<summary>\n{summary}\n</summary>\n\nAll of it is still in {file}, one JSON object to a line, if you need a detail." }
+        Prompt { key: "compacted_last", needs: ["message"], about: "After that, when your last message is in the part that was summarized.", text: "The user's last message, word for word:\n\n{message}" }
+        Prompt { key: "compacted_next", needs: ["summary", "message"], about: "Joins that to your next message, because some models take only one message from the user at a time.", text: "{summary}\n\nThe chat goes on:\n\n{message}" }
+    ]
+}
+
+fn answers_to_calls() -> Vec<Prompt> {
+    [
+        Prompt { part: "What the model gets for a tool call: any tool", key: "call_unknown", about: "There is no such tool.", text: "There is no tool named {tool}." }
+        Prompt { key: "call_invalid", about: "The arguments can't be read.", text: "The arguments for {tool} are not valid: {why}" }
+        Prompt { key: "call_repeated", about: "Added when a call gives a result again. How often it takes is repeat_notice, below.", text: "[This exact call has now given this same result {times} times. Do something different, or tell the user what is wrong.]" }
+        Prompt { key: "call_skipped", about: "You sent a message while the model was making several calls.", text: "Not run, because the user sent a message first. Call it again if it is still needed." }
+        Prompt { key: "call_not_run", about: "You pressed stop before it ran.", text: "Stopped by the user before this ran." }
+        Prompt { key: "call_stopped", about: "You pressed stop while it ran.", text: "Stopped by the user." }
+        Prompt { key: "call_interrupted", about: "Hemo ended while it ran, and the chat goes on later.", text: "Interrupted: the app stopped before this finished. It may have partly run." }
+        Prompt { key: "call_nothing", about: "It worked, or a command failed, without any output.", text: "(no output)" }
+    ]
+}
+
+fn answers_of_bash() -> Vec<Prompt> {
+    [
+        Prompt { part: "What the model gets for a tool call: bash", key: "bash_empty", about: "The command is empty.", text: "The command is empty." }
+        Prompt { key: "bash_refused", about: "You did not allow it outside the sandbox.", text: "The user did not allow running this outside the sandbox." }
+        Prompt { key: "bash_failed", about: "It could not be started.", text: "Could not run the command: {why} ({path})" }
+        Prompt { key: "bash_unread", about: "What it wrote could not be read.", text: "The command ran, but its output could not be read: {why}" }
+        Prompt { key: "bash_long", about: "Before the end of output longer than max_output.", text: "[First {bytes} bytes left out. All of it: {file}]" }
+        Prompt { key: "bash_sandbox", about: "After output that looks as if the sandbox blocked something.", text: "[The sandbox may have blocked this. Commands can write only in the working folder and temporary folders.]" }
+        Prompt { key: "bash_space", about: "After a command that split a path at a space.", text: "[\"{path}\" exists, but its name has a space. Put the whole path in double quotes.]" }
+        Prompt { key: "bash_exit", about: "The last line. The chat hides it for 0 as long as it reads like this.", text: "[Exit status {code}]" }
+        Prompt { key: "bash_signal", about: "The last line, when something ended it.", text: "[Ended by signal {number}]" }
+        Prompt { key: "bash_unknown", about: "The last line, when the system did not say.", text: "[Ended with an unknown status]" }
+        Prompt { key: "bash_stopped", about: "The last line, when you pressed stop.", text: "[Stopped by the user.]" }
+        Prompt { key: "bash_slow", about: "The last line, when it took too long.", text: "[Stopped after {seconds} seconds.]" }
+        Prompt { key: "bash_flood", about: "The last line, when it wrote more than max_capture_mb.", text: "[Stopped because it wrote more than {most} MB.]" }
+    ]
+}
+
+fn answers_about_files() -> Vec<Prompt> {
+    [
+        Prompt { part: "What the model gets for a tool call: files", key: "file_closed", about: "A file could not be opened.", text: "Can't open {path}: {why}" }
+        Prompt { key: "file_unread", about: "A file could not be read.", text: "Can't read {path}: {why}" }
+        Prompt { key: "file_folder", about: "It is a folder.", text: "{path} is a folder. Use bash to list it." }
+        Prompt { key: "file_special", about: "It is a pipe, a device or the like.", text: "{path} is not a regular file." }
+        Prompt { key: "file_big", about: "It is bigger than max_file_mb.", text: "{path} is {bytes} bytes, which is too big to open. Use bash to look at part of it." }
+        Prompt { key: "file_not_text", about: "It is not text.", text: "{path} is not UTF-8 text." }
+        Prompt { key: "read_empty", about: "read: nothing is in it.", text: "(the file is empty)" }
+        Prompt { key: "read_past", about: "read: it ends before the line asked for.", text: "The file has only {lines} lines." }
+        Prompt { key: "read_line_cut", needs: ["line"], about: "read: a line longer than max_line.", text: "{line}… (line cut)" }
+        Prompt { key: "read_more", about: "read: the last line, when there is more.", text: "[{lines} more lines. Continue with offset {offset}.]" }
+        Prompt { key: "picture_read", about: "read_image: with the picture.", text: "{path}, {width} by {height} pixels." }
+        Prompt { key: "picture_bad", about: "It is not a picture, or a damaged one.", text: "{path} is not a picture this app can read: {why}" }
+        Prompt { key: "picture_unsaved", about: "The chat's copy of a picture could not be written.", text: "Could not keep a copy of the picture: {why}" }
+        Prompt { key: "edit_empty", about: "edit: old_text is empty.", text: "old_text is empty. Use write to create a file." }
+        Prompt { key: "edit_same", about: "edit: nothing would change.", text: "old_text and new_text are the same." }
+        Prompt { key: "edit_missing", about: "edit: old_text is not there.", text: "old_text was not found in {path}. Read the file again and copy the text exactly, without line numbers." }
+        Prompt { key: "edit_many", about: "edit: old_text is there more than once.", text: "old_text appears {count} times in {path}. Include more of the text around it, or set replace_all." }
+        Prompt { key: "edit_done", about: "edit: it worked.", text: "Edited {path}." }
+        Prompt { key: "edit_done_many", about: "edit: it worked, more than once.", text: "Edited {path} in {count} places." }
+        Prompt { key: "write_done", about: "write: it worked.", text: "Wrote {bytes} bytes to {path}." }
+        Prompt { key: "write_failed", about: "edit and write: the file could not be written.", text: "Could not write {path}: {why}" }
+        Prompt { key: "write_no_folder", about: "write: the folder could not be made.", text: "Could not create the folder for {path}: {why}" }
+        Prompt { key: "write_unclear", about: "edit and write: the path goes through a broken link.", text: "Can't tell where {path} leads, so nothing was written. It may go through a broken link." }
+        Prompt { key: "write_record", about: "edit and write: the file is one that Hemo keeps.", text: "{path} is Hemo's own record, so it can't be changed." }
+        Prompt { key: "write_refused", about: "edit and write: you did not allow it.", text: "The user did not allow writing to {path}. The working folder is {folder}." }
+    ]
+}
+
+fn answers_of_servers() -> Vec<Prompt> {
+    [
+        Prompt { part: "What the model gets for a tool call: tool servers", key: "load_done", about: "load_tools: one is loaded.", text: "Loaded {tools}. It is among your tools now, with a full description. Call it directly." }
+        Prompt { key: "load_done_many", about: "load_tools: several are.", text: "Loaded {tools}. They are among your tools now, with a full description. Call them directly." }
+        Prompt { key: "load_unknown", about: "load_tools: there are none by these names.", text: "There is no tool to load named {tools}." }
+        Prompt { key: "load_nothing", about: "load_tools: it was given no names.", text: "Pass the names of the tools to load, as {\"names\":[\"…\"]}." }
+        Prompt { key: "server_unloaded", about: "A tool was called before it was loaded.", text: "{tool} was not loaded, so this did not run. It is loaded now: read its description, then call it again." }
+        Prompt { key: "server_invalid", about: "The arguments can't be read.", text: "The arguments are not valid: {why}" }
+        Prompt { key: "server_not_object", about: "The arguments are not an object.", text: "The arguments must be a JSON object." }
+        Prompt { key: "server_gone", about: "The server ended during the call and left no words.", text: "The tool server {server} stopped unexpectedly. The next call starts it again." }
+        Prompt { key: "server_flood", about: "It sent more than max_capture_mb.", text: "The tool server {server} was stopped, because it sent more than {most} MB in one answer." }
+        Prompt { key: "server_slow", about: "It did not answer in time.", text: "The tool server {server} did not answer in time." }
+        Prompt { key: "server_refused", about: "It answered with an error.", text: "The tool server {server} refused: {why}" }
+        Prompt { key: "server_no_reason", about: "{why} in that, when it gave none.", text: "it gave no reason" }
+        Prompt { key: "server_failed", about: "Anything else. {why} is one of the next three, or what the system says.", text: "The tool server {server} failed. {why}" }
+        Prompt { key: "server_ended", about: "It ended, and wrote something first.", text: "It stopped unexpectedly." }
+        Prompt { key: "server_not_ready", about: "It took longer than server_seconds to start.", text: "It did not get ready within {seconds} seconds." }
+        Prompt { key: "server_folder", about: "Its \"Can also write in\" is no good.", text: "The folder it can also write in, {folder}, can't be used: {why}" }
+        Prompt { key: "server_last_words", needs: ["text"], about: "After server_ended and server_not_ready: the last it wrote.", text: "The last it wrote:\n{text}" }
+        Prompt { key: "server_silent", about: "Its tool failed without a word.", text: "The tool failed and did not say why." }
+        Prompt { key: "server_picture_bad", about: "In place of a picture it sent.", text: "[A picture that could not be kept: {why}]" }
+        Prompt { key: "server_picture_damaged", about: "{why} in that, when the picture did not arrive whole.", text: "its data is damaged" }
+        Prompt { key: "server_link", about: "A link it sent.", text: "[{name}: {address}]" }
+        Prompt { key: "server_not_text", about: "In place of a file it sent that is not text.", text: "[{address}, {type}: not text, so it is left out]" }
+        Prompt { key: "server_other", about: "In place of anything else.", text: "[{kind}, which Hemo can't pass on]" }
+        Prompt { key: "server_long", about: "After the start of a result longer than max_output.", text: "[{bytes} more bytes left out. All of it: {file}]" }
+        Prompt { key: "server_long_lost", about: "The same, when the rest could not be saved.", text: "[{bytes} more bytes left out.]" }
+    ]
+}
+
+fn limits() -> Vec<Prompt> {
+    [
+        Prompt { part: "Numbers", key: "max_output", about: "The most a tool's result can be, in bytes. The rest is kept in a file, which the model is told of.", number: 40000, least: 1000, most: 100000000 }
+        Prompt { key: "max_lines", about: "The most lines read returns at once, and how many it does if the model does not say.", number: 2000, least: 1, most: 10000000 }
+        Prompt { key: "max_line", about: "The most of one line that read returns, in bytes.", number: 2000, least: 10, most: 100000000 }
+        Prompt { key: "max_file_mb", about: "The biggest file that read, edit and read_image open.", number: 32, least: 1, most: 2000 }
+        Prompt { key: "max_picture", about: "The longest side of a picture, in pixels. Bigger ones are made smaller for the model.", number: 1568, least: 64, most: 16000 }
+        Prompt { key: "max_capture_mb", about: "A command or a tool server that writes more than this is stopped.", number: 64, least: 1, most: 2000 }
+        Prompt { key: "bash_seconds", about: "How long a command gets if the model does not say.", number: 120, least: 1, most: 604800 }
+        Prompt { key: "bash_most_seconds", about: "The longest the model can ask for.", number: 3600, least: 1, most: 604800 }
+        Prompt { key: "server_seconds", about: "How long a tool server gets to start and list its tools.", number: 30, least: 1, most: 3600 }
+        Prompt { key: "server_line", about: "How much of a tool's description the list in load_tools shows, in bytes.", number: 160, least: 10, most: 100000 }
+        Prompt { key: "max_steps", about: "How often the model can go on by itself after one message of yours before the turn ends.", number: 300, least: 1, most: 1000000 }
+        Prompt { key: "repeat_notice", about: "How often one call gives the same result before the model gets call_repeated.", number: 3, least: 2, most: 1000000 }
+        Prompt { key: "repeat_stop", about: "Ends a turn that goes in circles. A repeated call adds 1, a new one takes 2 off, and this ends it.", number: 6, least: 1, most: 1000000 }
+        Prompt { key: "title_start", about: "How much of your message, and of the reply, title gets, in bytes.", number: 1500, least: 10, most: 1000000 }
+        Prompt { key: "title_tokens", about: "The most tokens the model can write for a title, its thinking included.", number: 400, least: 10, most: 1000000 }
+        Prompt { key: "compact_keep", about: "How much of the model's context the latest messages may take that compacting keeps as they are, in percent.", number: 20, least: 1, most: 80 }
+        Prompt { key: "compact_least", about: "Compacting by itself waits until it can summarize this much of the context, in percent.", number: 10, least: 0, most: 80 }
+        Prompt { key: "compact_clip", about: "How much of a call or a result compact_again gets, in bytes.", number: 1500, least: 10, most: 100000000 }
+        Prompt { key: "context_unknown", about: "The context to go by in compacting when neither you nor the server has said, in tokens.", number: 32768, least: 1000, most: 100000000 }
+    ]
+}
+
+fn find_prompt(key: str) -> Option<Prompt> {
+    for p in prompts() { if p.key == key { return .Some(p.clone()) } }
+    .None
+}
+
+/// The text for `key`, with its blanks filled in. `prompts.py` checks that every key and blank the code names exists.
+pub fn Prompts.text(w: Prompts, key: str, with: Vec<(str, str)> = []) -> str {
+    let own = w.texts.lookup(key)
+    if own is .Some(t) { return fill(t, with) }
+    match find_prompt(key) { .Some(p) => fill(p.text, with), .None => "" }
+}
+
+pub fn Prompts.number(w: Prompts, key: str) -> u64 {
+    if w.numbers.lookup(key) is .Some(n) { return n }
+    match find_prompt(key) { .Some(p) => p.number, .None => 0 }
+}
+
+/// The blank that starts at `at`, without its braces, or `""`.
+fn blank_at(text: str, at: u64) -> str {
+    let end = at + 1
+    while end < text.len() && ((text.byte(end) >= 'a' && text.byte(end) <= 'z') || text.byte(end) == '_') { end += 1 }
+    if end > at + 1 && end < text.len() && text.byte(end) == '}' { text[at + 1..end].clone() } else { "" }
+}
+
+/// The blanks in a text.
+pub fn blanks_in(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let at: u64 = 0
+    loop {
+        at = text.find_from("{", at) catch { NotFound { .. } => break }
+        let b = blank_at(text, at)
+        if !b.is_empty() && !out.contains(b) { out.push(b) }
+        at += 1
+    }
+    out
+}
+
+/// Fills in the blanks, in one go, so that braces in what goes in stay as they are. A line with only a blank for which
+/// there is nothing goes too.
+fn fill(text: str, with: Vec<(str, str)>) -> str {
+    let out = ""
+    let from: u64 = 0
+    let at: u64 = 0
+    loop {
+        at = text.find_from("{", at) catch { NotFound { .. } => break }
+        let name = blank_at(text, at)
+        let value: Option<str> = .None
+        for (k, v) in with { if k == name { value = .Some(v.clone()) } }
+        let .Some(v) = value else { at += 1; continue }
+        let end = at + name.len() + 2
+        out.push(text[from..at])
+        from = end
+        if v.is_empty() && (at == 0 || text.byte(at - 1) == '\n') && end < text.len() && text.byte(end) == '\n' { from = end + 1 }
+        out.push(v)
+        at = from
+    }
+    out.push(text[from..text.len()])
+    out
+}
+
+pub fn prompts_path(data: str) -> str { "$data/Prompts.toml" }
+
+/// What the person changed. A mistake is named and nothing is sent, because a quiet default would be a surprise.
+pub fn load_prompts(data: str) -> Prompts needs { std.sys.Fs } fails { BadSettings } {
+    let file = prompts_path(data)
+    let text = try {
+        if !std.sys.Fs.exists(file)? { return Prompts {} }
+        std.sys.Fs.read_text(file)?
+    } catch {
+        std.sys.IoError { kind, .. } => fail BadSettings { why: "Can't read Prompts.toml: $kind" }
+        std.Malformed { .. } => fail BadSettings { why: "Prompts.toml is not valid text." }
+    }
+    read_prompts(text)?
+}
+
+pub fn read_prompts(text: str) -> Prompts fails { BadSettings } {
+    let out = Prompts {}
+    let v = toml.parse(text) catch { e => fail BadSettings { why: "Prompts.toml, line ${e.line}: ${e.msg}" } }
+    let toml.Value.Table { entries } = v else { return out }
+    for e in entries {
+        let .Some(p) = find_prompt(e.key) else { fail BadSettings { why: "Prompts.toml: there is no \"${e.key}\"." } }
+        if p.most > 0 {
+            let n: i64 = match e.value { .Int { v } => v, _ => -1 }
+            if n < p.least.to_i64() || n > p.most.to_i64() { fail BadSettings { why: "Prompts.toml: ${e.key} must be a whole number from ${p.least} to ${p.most}." } }
+            out.numbers.insert(e.key.clone(), n.to_u64())
+            continue
+        }
+        let t = match e.value { .Str { v } => v.clone(), _ => fail BadSettings { why: "Prompts.toml: ${e.key} must be a text, in quotes." } }
+        let have = blanks_in(t)
+        let known = blanks_in(p.text)
+        for b in have { if !known.contains(b) { fail BadSettings { why: "Prompts.toml: ${e.key} has {$b}, which Hemo has nothing for.${if known.is_empty() { "" } else { " It can have {${std.text.join(known, "}, {")}}." }}" } } }
+        for b in p.needs { if !have.contains(b) { fail BadSettings { why: "Prompts.toml: ${e.key} must have {$b} in it." } } }
+        out.texts.insert(e.key.clone(), t)
+    }
+    out
+}
+
+const HEAD: str = "# Everything Hemo itself says to a model, and the numbers that decide how much a model gets.\n#\n# To change one, take the # off the start of its lines, all of them, and edit it. It counts from your next message on.\n# What still has its # stays as Hemo has it, also after an update. If something here is wrong, Hemo says what, and sends\n# nothing until it is right. Without this file, Hemo writes a new one when it starts.\n# Once you have changed the file, Hemo no longer touches it, so what a later Hemo adds is not listed here. To see it, move\n# the file away and start Hemo.\n#\n# {words} in braces are blanks, which Hemo fills in. The ones a text can have are those it has here. A line with only a\n# blank for which there is nothing is left out.\n#\n# A change to what goes with every message, or to the tools, also reaches chats you already have: the Context line shows\n# it, and the server reads the chat from the start again.\n#\n# The system prompt is not here. It is in \"System prompt.md\", and /prompt edits it.\n#\n# These can't be changed, because Hemo reads them back: the names of tools and their arguments, the form of a line in\n# the list of skills, and <instructions file=\"...\"> around a project's instructions, in which a file that can't be read\n# is \"[Hemo could not read this file: ...]\".\n"
+
+/// The file as Hemo writes it: everything there is, commented out.
+pub fn prompts_file() -> str {
+    let out = HEAD.clone()
+    for p in prompts() {
+        if !p.part.is_empty() { out.push("\n\n# ---- ${p.part} ----\n") }
+        out.push("\n${comment(p.about)}")
+        if !p.needs.is_empty() { out.push("# It must have {${std.text.join(p.needs, "} and {")}}.\n") }
+        if p.most > 0 {
+            out.push("# From ${p.least} to ${p.most}.\n#${p.key} = ${p.number}\n")
+            continue
+        }
+        for l in "${p.key} = ${toml_text(p.text)}".split("\n") { out.push("#$l\n") }
+    }
+    // Says whether anyone has changed the file since.
+    "# Written by Hemo ${mark_of(out)}\n$out"
+}
+
+fn mark_of(text: str) -> str {
+    let h = std.crypto.blake2b_512(std.bytes.of_str(text).view_of())
+    let n: u64 = 0
+    for i in 0..7u64 { n = n * 256 + h[i].to_u64() }
+    std.text.fmt_hex_u64(n, 14)
+}
+
+/// `text` as TOML, in the form that is easiest to edit.
+fn toml_text(text: str) -> str {
+    if text.contains("\n") { return "'''\n$text'''" }
+    if !text.contains("'") { return "'$text'" }
+    if !text.contains("\"") && !text.contains("\\") { "\"$text\"" } else { "'''$text'''" }
+}
+
+/// `text` as comment lines.
+fn comment(text: str) -> str {
+    let out = ""
+    let line = "#"
+    for w in text.split(" ") {
+        if line.len() + 1 + w.len() > 118 {
+            out.push("$line\n")
+            line = "#"
+        }
+        line.push(" $w")
+    }
+    "$out$line\n"
+}
+
+/// Writes the file if there is none, or if it is as Hemo wrote it once and Hemo has others now. One that the person has
+/// changed is left alone.
+pub fn keep_prompts_file(data: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let file = prompts_path(data)
+    let now = prompts_file()
+    if std.sys.Fs.exists(file)? {
+        let read: Option<str> = try std.sys.Fs.read_text(file)
+        let .Some(was) = read else { return }
+        let first = was.find("\n") catch { NotFound { .. } => return }
+        if was == now || was[0..first] != "# Written by Hemo ${mark_of(was[first + 1..was.len()])}" { return }
+    }
+    std.sys.write_text(file, now)?
+}

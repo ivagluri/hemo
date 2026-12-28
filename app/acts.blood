@@ -265,6 +265,10 @@ fn State.act(mut s: State, move a: Act, reach: Reach, flags: Vec<std.sync.Atomic
             if s.prefs is .None { s.open_prefs() }
             if s.prefs is .Some(_) { s.pref_act(.Add) }
         }
+        .ShowPrompts => {
+            let made = try hemo.keep_prompts_file(s.shelf.data)
+            if made is .Err(e) { s.say = .Some("Could not write Prompts.toml: ${e.kind}") } else { s.wants.acts.push(.Reveal(hemo.prompts_path(s.shelf.data))) }
+        }
         .StartCommand => {
             let name = s.page.model.split("/")[0].clone()
             let at: Option<u64> = .None
@@ -372,7 +376,7 @@ fn State.end_servers(mut s: State, id: str) { if !id.is_empty() { s.wants.end_se
 
 /// Adds one event to a chat that is not running.
 fn log_event(root: str, id: str, move e: hemo.Event) -> bool needs { std.sys.Fs, std.sys.Clock } {
-    let read: Option<hemo.Chat> = try hemo.Chat.open(root, id)
+    let read: Option<hemo.Chat> = try hemo.Chat.open(root, id, hemo.load_prompts(root) catch { hemo.BadSettings { .. } => hemo.Prompts {} })
     let .Some(c) = read else { return false }
     let saved = try c.append(move e)
     saved is .Ok(_)

@@ -32,6 +32,8 @@ pub enum Act {
     AddServer
     /// Opens the settings on the command that starts the chat's model server.
     StartCommand
+    /// Shows the file with everything Hemo itself says to a model.
+    ShowPrompts
     /// Opens the settings on the tool servers, or on a new one.
     ToolServers
     /// Looks for commands and skills again.
@@ -149,7 +151,7 @@ pub fn commands() -> Picker {
         ("/move", "Move this chat to a project, or out of one", Act.PickProject("")), ("/project", "Add a project", Act.AddProject)
         ("/delete", "Move this chat to the Trash  ⇧⌘⌫", Act.Delete("")), ("/compact", "Summarize the older part of this chat, to free context", Act.Compact), ("/autocompact", "Choose how full the context gets before that happens by itself", Act.PickAutoCompact)
         ("/server", "Add a server", Act.AddServer), ("/start-command", "Set the command that starts this chat's model server", Act.StartCommand), ("/mcp", "Tool servers, which give the model more tools", Act.ToolServers), ("/other-agents", "Use commands and skills made for other agents too, or not", Act.ToggleOthers), ("/permission", "Switch between sandbox and full access", Act.Permission)
-        ("/settings", "Servers, models and the system prompt  ⌘,", Act.Settings), ("/prompt", "Edit the system prompt", Act.Prompt), ("/sidebar", "Show or hide the chat list  ⌘B", Act.ToggleSide)
+        ("/settings", "Servers, models and the system prompt  ⌘,", Act.Settings), ("/prompt", "Edit the system prompt", Act.Prompt), ("/prompts", "Show the file with everything else Hemo tells the model", Act.ShowPrompts), ("/sidebar", "Show or hide the chat list  ⌘B", Act.ToggleSide)
     ] { p.items.push(Item { label: label.clone(), detail: keys(detail), act: act.clone() }) }
     p
 }

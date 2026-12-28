@@ -1,7 +1,7 @@
 """Commands and skills: found, listed, started and told to the model. usage: recipes.py PATH_TO_APP [KEEP_DIR]"""
 import json, os
 
-from harness import ROOT, SHOTS, T, asked, done, dump, play
+from harness import SHOTS, T, asked, done, dump, play, texts
 
 WORK = T + "/work"
 
@@ -39,8 +39,7 @@ try:
     assert "Context: skill sprites" in d["skill"][1] and d["path"][1].count("Context: skill") == 1, d["path"][1]
     system = asked()[-1][0]["content"]
     assert f"- sprites ({WORK}/Skills/sprites/SKILL.md): Makes sprite sheets. Use for game art." in system and "- far (" in system and "tidy" not in system, system
-    doc = open(ROOT + "/PROMPTS.md").read()
-    assert [x for x in system.split("\n") if x.startswith("Skills are files")][0] in doc and "The user wants you to use the skill <name>. Paths in it start from <folder>." in doc
+    assert [x for x in system.split("\n") if x.startswith("Skills are files")][0] == texts()["skills_intro"]
 
     # Reopened, it looks the same.
     chat = [x for x in os.listdir(T + "/data") if os.path.exists(f"{T}/data/{x}/chat.jsonl")][0]

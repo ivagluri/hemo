@@ -3,26 +3,25 @@
 namespace hemo
 
 const NAMES: [str; 2] = ["AGENTS.md", "CLAUDE.md"]
-const INTRO: str = "The project's instructions for agents follow. Where they disagree, the last one wins, and what the user says wins over all of them. A folder deeper in the project may have an AGENTS.md or CLAUDE.md of its own: read it before you change files there."
 const OPEN: str = "<instructions file=\""
 const UNREAD: str = "[Hemo could not read this file: "
 
 /// The instructions for work in `folder`, for the system message, or `""`. They are read whole, however long:
 /// cutting them would hide it. One that can't be read says so, to the model and to the person.
-pub fn find_instructions(folder: str) -> str needs { std.sys.Fs } {
+pub fn find_instructions(folder: str, w: Prompts = Prompts {}) -> str needs { std.sys.Fs } {
     let parts = ""
     for dir in project_folders(folder) {
         for name in NAMES {
             let path = std.path.join(dir, name)
             if !(std.sys.Fs.exists(path) catch { std.sys.IoError { .. } => false }) { continue }
-            let text = match load_text(path) { .Ok(t) => t.trim().clone(), .Err(why) => "$UNREAD$why]" }
+            let text = match load_text(path, w) { .Ok(t) => t.trim().clone(), .Err(why) => "$UNREAD$why]" }
             // An empty one says nothing, so the other name gets its turn.
             if text.is_empty() { continue }
             parts.push("\n\n$OPEN${std.path.relative(folder, path)}\">\n$text\n</instructions>")
             break
         }
     }
-    if parts.is_empty() { "" } else { "$INTRO$parts" }
+    if parts.is_empty() { "" } else { "${w.text("project_intro")}$parts".trim().clone() }
 }
 
 /// Something given to the model that the person did not write: what it was, in a line, and the exact text.
@@ -30,9 +29,9 @@ pub fn find_instructions(folder: str) -> str needs { std.sys.Fs } {
 pub struct Context { pub line: str, pub text: str, pub mark: bool = false }
 
 /// What a system message and a list of tools give the model that the ones before them did not.
-pub fn context_changes(before: str, now: str, tools_before: str = "", tools_now: str = "") -> Option<Context> {
-    let old = sections(before)
-    let new = sections(now)
+pub fn context_changes(before: str, now: str, tools_before: str = "", tools_now: str = "", parts_before: Vec<u64> = [], parts_now: Vec<u64> = []) -> Option<Context> {
+    let old = sections(before, parts_before)
+    let new = sections(now, parts_now)
     let names: Vec<str> = []
     let texts: Vec<str> = []
     for i in 0..4u64 {
@@ -75,23 +74,31 @@ pub fn Chat.new_context(c: Chat) -> Option<Context> {
     let now = ""
     let had = ""
     let has = ""
+    let parts_before: Vec<u64> = []
+    let parts_now: Vec<u64> = []
     for e in c.events {
-        if e.kind == "chat" || e.kind == "system" { now = e.text.clone() }
+        if e.kind == "chat" || e.kind == "system" { now = e.text.clone(); parts_now = e.parts.clone() }
         if e.kind == "tools" { has = e.text.clone() }
         // Tools loaded in the middle of a turn were shown there.
         if e.kind == "user" || (e.kind == "tools" && e.name == LOADER) { had = has.clone() }
-        if e.kind == "user" { before = now.clone() }
+        if e.kind == "user" { before = now.clone(); parts_before = parts_now.clone() }
     }
-    context_changes(before, now, had, has)
+    context_changes(before, now, had, has, parts_before, parts_now)
 }
 
-/// A system message as `system_prompt` puts it together: the prompt, the project's instructions, the skills, and the facts.
-fn sections(system: str) -> Vec<str> {
+/// A system message in its four parts: the prompt, the project's instructions, the skills, and the facts.
+fn sections(system: str, parts: Vec<u64>) -> Vec<str> {
+    let (rules, skills, facts) = if parts.len() == 3 && parts[0] <= parts[1] && parts[1] <= parts[2] && parts[2] <= system.len() { (parts[0], parts[1], parts[2]) } else { old_parts(system) }
+    [system[0..rules].trim().clone(), system[rules..skills].trim().clone(), system[skills..facts].trim().clone(), system[facts..system.len()].trim().clone()]
+}
+
+/// Where the parts start in a message from before 2026-12-28, when the log did not say. Its words could not be changed then.
+fn old_parts(system: str) -> (u64, u64, u64) {
     // The last ones, because a prompt may use the same words.
     let facts = last_of(system, "Working folder: ")
-    let skills = last_of(system[0..facts], SKILLS)
-    let rules = system[0..skills].find(INTRO) catch { NotFound { .. } => skills }
-    [system[0..rules].trim().clone(), system[rules..skills].trim().clone(), system[skills..facts].trim().clone(), system[facts..system.len()].trim().clone()]
+    let skills = last_of(system[0..facts], "Skills are files with instructions for particular kinds of work.")
+    let rules = system[0..skills].find("The project's instructions for agents follow.") catch { NotFound { .. } => skills }
+    (rules, skills, facts)
 }
 
 /// Where `part` starts for the last time in `text`, or the end of it.

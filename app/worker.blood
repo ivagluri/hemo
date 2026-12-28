@@ -253,10 +253,12 @@ fn ask_models(p: hemo.ProviderRow, env_key: str) -> Result<Vec<hemo.Listed>, str
 
 fn one_turn(boot: Boot, job: Job, news: std.sync.Channel<News>, flag: std.sync.Atomic<u64>, starts: std.sync.Atomic<u64>, mail: std.sync.Mutex<Vec<Steer>>, pool: std.sync.Mutex<Vec<hemo.Running>>, host: u64)
     needs { http.Client, hemo.Sandbox, std.tasks.Tasks, std.sys.Fs, std.sys.Process, std.sys.Clock, Wake } fails { TurnError } {
+    // Read each time, like the system prompt, so an edited file counts from the next message.
+    let words = hemo.load_prompts(boot.root) catch { hemo.BadSettings { why } => fail TurnError { why } }
     let c = if job.id.is_empty() {
-        begin(boot, job) catch { std.sys.IoError { kind, path } => fail TurnError { why: "Could not start a chat: $path: $kind" } }
+        begin(boot, job, words) catch { std.sys.IoError { kind, path } => fail TurnError { why: "Could not start a chat: $path: $kind" } }
     } else {
-        hemo.Chat.open(boot.root, job.id) catch { _ => fail TurnError { why: "Could not open the saved chat ${job.id}." } }
+        hemo.Chat.open(boot.root, job.id, words) catch { _ => fail TurnError { why: "Could not open the saved chat ${job.id}." } }
     }
     tell(news, host, job.page, .Chat { id: c.id.clone(), folder: c.folder() })
     let key = job.key.clone()
@@ -269,8 +271,8 @@ fn one_turn(boot: Boot, job: Job, news: std.sync.Channel<News>, flag: std.sync.A
         std.Malformed { .. } => fail TurnError { why: "${hemo.prompt_path(boot.root)} is not valid text." }
     }
     let places = hemo.Places { folder: c.folder(), hemo: boot.root.clone(), home: boot.home.clone(), others: job.other_agents }
-    c.use_prompt(prompt, hemo.skill_list(hemo.find_recipes(places))) catch { std.sys.IoError { kind, .. } => fail TurnError { why: "Could not save the chat: $kind" } }
-    c.use_tools(job.servers, job.model.sees()) catch { std.sys.IoError { kind, .. } => fail TurnError { why: "Could not save the chat: $kind" } }
+    c.use_prompt(prompt, hemo.skill_list(hemo.find_recipes(places), words), words) catch { std.sys.IoError { kind, .. } => fail TurnError { why: "Could not save the chat: $kind" } }
+    c.use_tools(job.servers, job.model.sees(), words) catch { std.sys.IoError { kind, .. } => fail TurnError { why: "Could not save the chat: $kind" } }
     if c.new_context() is .Some(x) { tell(news, host, job.page, .About(x.clone())) }
     let folder = c.folder()
     let made = try std.sys.Fs.make_dir_all(folder)
@@ -281,12 +283,12 @@ fn one_turn(boot: Boot, job: Job, news: std.sync.Channel<News>, flag: std.sync.A
         let r = std.sys.Fs.resolve(d) catch { std.sys.IoError { .. } => continue }
         if r != "/" && !roots.contains(r) { roots.push(r) }
     }
-    let words = job.text.clone()
+    let said = job.text.clone()
     let setup = hemo.Setup {
         attached: job.pictures.clone(), compact_at: job.compact_at, servers: job.servers.clone(), other_agents: job.other_agents, base_url: job.provider.base_url.clone(), key, start: job.provider.start_command.clone()
         model: hemo.Model { id: job.model.id.clone(), context: job.model.size(), images: job.model.sees() }
         effort: job.effort.clone()
-        place: hemo.Place { folder: real, roots, chat_dir: c.dir.clone(), hemo: std.sys.Fs.resolve(boot.root) catch { std.sys.IoError { .. } => boot.root.clone() }, home: boot.home.clone(), env: job.env.clone() }
+        place: hemo.Place { folder: real, roots, chat_dir: c.dir.clone(), hemo: std.sys.Fs.resolve(boot.root) catch { std.sys.IoError { .. } => boot.root.clone() }, home: boot.home.clone(), env: job.env.clone(), prompts: words }
     }
     let id = c.id.clone()
     let titling = setup.clone()
@@ -311,35 +313,36 @@ fn one_turn(boot: Boot, job: Job, news: std.sync.Channel<News>, flag: std.sync.A
             return
         }
         let turn = provide { Desk(news, flag, starts, mail, job.page, host), Hands(news, pool, host) } {
-            hemo.run_turn(move c, move setup, words) catch { std.sys.IoError { kind, .. } => fail TurnError { why: "Could not save the chat: $kind" } }
+            hemo.run_turn(move c, move setup, said) catch { std.sys.IoError { kind, .. } => fail TurnError { why: "Could not save the chat: $kind" } }
         }
         let hemo.Turn { chat: done, end } = move turn
         let answer = if end is .Done { done.events[done.events.len() - 1].text.clone() } else { "" }
         tell(news, host, job.page, .Ended(move end))
         // Without a title from the model, the chat keeps its first words.
         if job.id.is_empty() && !answer.is_empty() {
-            let title: Option<str> = provide { Silent(flag) } { try hemo.make_title(titling, words, answer) }
+            let title: Option<str> = provide { Silent(flag) } { try hemo.make_title(titling, said, answer) }
             if title is .Some(t) && !t.is_empty() { tell(news, host, job.page, .Title { id, title: t.clone() }) }
         }
     }
 }
 
 /// Starts a chat, named after its first words.
-fn begin(boot: Boot, job: Job) -> hemo.Chat needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+fn begin(boot: Boot, job: Job, w: hemo.Prompts) -> hemo.Chat needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
     let words = if job.text.is_empty() && !job.pictures.is_empty() { file_name(job.pictures[0]) } else { job.text.clone() }
-    let c = new_chat(boot.root, words, job.folder, "${job.provider.name}/${job.model.id}")?
+    let c = new_chat(boot.root, words, job.folder, "${job.provider.name}/${job.model.id}", w)?
     if job.full { c.append(hemo.Event { kind: "mode", text: "full" })? }
     c
 }
 
 /// Makes the chat `<date>-<first words>`, adding a number if that is taken.
-pub fn new_chat(root: str, words: str, folder: str, model: str) -> hemo.Chat needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+pub fn new_chat(root: str, words: str, folder: str, model: str, w: hemo.Prompts = hemo.Prompts {}) -> hemo.Chat needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
     let date = std.time.format_rfc3339(std.sys.Clock.wall())[0..10].clone()
     let name = plain_name("$date ${folder_words(words)}")
     for n in 1..10000u64 {
         let id = if n == 1 { name.clone() } else { "$name-$n" }
         let works = if folder.is_empty() { "$root/$id" } else { folder.clone() }
-        let made = try hemo.Chat.create(root, id, folder, model, hemo.system_prompt(hemo.default_prompt(), works, date, folder.is_empty()))
+        let first = hemo.system_message(w, hemo.default_prompt(), "", "", works, date, folder.is_empty())
+        let made = try hemo.Chat.create(root, id, folder, model, first.text, first.parts)
         match move made {
             .Ok(c) => return c
             .Err(e) => if !(e.kind is .Exists) { fail e }

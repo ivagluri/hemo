@@ -203,11 +203,6 @@ pub fn writable_roots(folder: str) -> Vec<str> needs { std.sys.Fs, std.sys.Env }
     out
 }
 
-/// What the system prompt says until the person writes their own.
-pub fn default_prompt() -> str {
-    "You are Hemo, an assistant on the user's own computer. You can chat, and you can use tools to work with files and run commands.\n\n- Use tools when the task needs them. For ordinary questions, just answer.\n- Look before you change: read a file before editing it, and check that a change worked.\n- Do what was asked, no more. Say so if something failed or you are unsure.\n- Keep answers short. Write Markdown. To show a picture or video, write ![description](</absolute/path>) on its own line."
-}
-
 /// Where the person's own prompt is kept, as Markdown.
 pub fn prompt_path(data: str) -> str { "$data/System prompt.md" }
 
@@ -223,9 +218,22 @@ pub fn save_prompt(data: str, text: str) needs { std.sys.Fs } fails { std.sys.Io
     std.sys.write_text(prompt_path(data), text)?
 }
 
-/// The whole system message: the prompt, then the facts every chat needs. `own` is whether the folder is the
-/// chat's own, which also holds its record.
-pub fn system_prompt(prompt: str, folder: str, date: str, own: bool) -> str {
-    let record = if own { "\nIn it, chat.jsonl, card.json, images and command-output are Hemo's record of this chat, not the user's files." } else { "" }
-    "${prompt.trim()}\n\nWorking folder: $folder\nCommands already run in the working folder, so use relative paths there.$record\nTo give the user a file you made, link it on a line of its own, by its full path: [what it is](</absolute/path>). They can open it from there.\nDate: $date".trim().clone()
+/// A system message, and where in it the project's instructions, the skills and the facts start.
+pub struct System { pub text: str, pub parts: Vec<u64> }
+
+/// Puts one together: the prompt, a project's instructions, the skills, then the facts every chat needs. `own` is
+/// whether the folder is the chat's own, which also holds its record.
+pub fn system_message(w: Prompts, prompt: str, rules: str, skills: str, folder: str, date: str, own: bool) -> System {
+    let facts = w.text("facts", [("folder", folder.clone()), ("record", if own { w.text("facts_record") } else { "" }), ("date", date.clone())])
+    let out = System { text: prompt.trim().clone(), parts: [] }
+    for part in [rules.clone(), skills.clone(), facts] {
+        let more = part.trim().clone()
+        if !out.text.is_empty() && !more.is_empty() { out.text.push("\n\n") }
+        out.parts.push(out.text.len())
+        out.text.push(more)
+    }
+    out
 }
+
+/// The same without instructions or skills, as Hemo has it.
+pub fn system_prompt(prompt: str, folder: str, date: str, own: bool) -> str { system_message(Prompts {}, prompt, "", "", folder, date, own).text }

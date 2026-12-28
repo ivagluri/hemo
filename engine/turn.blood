@@ -20,8 +20,8 @@ pub struct Setup {
     pub compact_at: u64 = 0
     /// Waits before each retry, in milliseconds. Its length is how many retries there are.
     pub retry_ms: Vec<u64> = [1000, 4000, 12000]
-    /// Ends a turn whose model never stops calling tools.
-    pub max_steps: u64 = 300
+    /// Ends a turn whose model never stops calling tools. 0 goes by `max_steps` in the prompts.
+    pub max_steps: u64 = 0
 }
 
 pub enum End { Done, Stopped, Failed(str) }
@@ -29,16 +29,16 @@ pub enum End { Done, Stopped, Failed(str) }
 /// The chat comes back however the turn ended.
 pub struct Turn { pub chat: Chat, pub end: End }
 
-/// The circling score that ends a turn.
-const CIRCLING: u64 = 6
-
 const HOUR_MS: u64 = 3600000
 
 /// Runs one turn. Fails only when the chat log can't be written, because going on would lose work.
 pub fn run_turn(move c: Chat, move s: Setup, text: str) -> Turn
     needs { http.Client, std.sys.Fs, std.sys.Process, std.sys.Clock, Sandbox, Front, Servers } fails { std.sys.IoError } {
     c.say(s, Message { text: text.clone(), pictures: s.attached.clone() })?
-    let tools = c.tools(s.model.images)
+    let w = s.place.prompts.clone()
+    let tools = c.tools(s.model.images, w)
+    let most = if s.max_steps > 0 { s.max_steps } else { w.number("max_steps") }
+    let (notice, circling) = (w.number("repeat_notice"), w.number("repeat_stop"))
     let tries: u64 = 0
     let steps: u64 = 0
     // How often each call has given each result in this turn.
@@ -58,13 +58,13 @@ pub fn run_turn(move c: Chat, move s: Setup, text: str) -> Turn
         } else if answered { return Turn { chat: move c, end: .Done } }
         if stop { return Turn { chat: move c, end: .Stopped } }
         answered = false
-        if steps >= s.max_steps { break }
+        if steps >= most { break }
         if !gave_up && s.compact_at > 0 && s.model.context > 0 && c.size() * 100 >= s.model.context * s.compact_at {
             gave_up = !compact(mut c, mut s, false)?
             if Front.stopped() { continue }
         }
         let r = Reply {}
-        let sent = try stream(s, request_body(c, s.model.id, s.effort, tools, s.model.images), mut r, true)
+        let sent = try stream(s, request_body(c, s.model.id, s.effort, tools, s.model.images, w), mut r, true)
         if sent is .Err(e) {
             if e.away && !Front.stopped() && !s.start.is_empty() {
                 let ran = start_provider(mut c, mut s)?
@@ -110,9 +110,9 @@ pub fn run_turn(move c: Chat, move s: Setup, text: str) -> Turn
         let fresh: Vec<str> = []
         for call in calls {
             let from = std.perf.now_ns()
-            let out = if Front.stopped() { Outcome { text: "Stopped by the user before this ran.", failed: true } } else if skip {
+            let out = if Front.stopped() { Outcome { text: w.text("call_not_run"), failed: true } } else if skip {
                 Front.show(.ToolStart { call: call.clone(), line: describe(call) })
-                Outcome { text: "Not run, because the user sent a message first. Call it again if it is still needed.", failed: true }
+                Outcome { text: w.text("call_skipped"), failed: true }
             } else {
                 Front.show(.ToolStart { call: call.clone(), line: describe(call) })
                 s.place.serial = c.events.len()
@@ -123,8 +123,8 @@ pub fn run_turn(move c: Chat, move s: Setup, text: str) -> Turn
             let same = (seen.lookup(what) ?? 0) + 1
             seen.insert(what, same)
             score = circling_score(score, same > 1)
-            if same >= 3 {
-                out.text.push("\n[This exact call has now given this same result $same times. Do something different, or tell the user what is wrong.]")
+            if same >= notice {
+                out.text.push("\n${w.text("call_repeated", [("times", "$same")])}")
             }
             let took_ms = (std.perf.now_ns() - from) / 1000000
             Front.show(.ToolEnd {
@@ -141,25 +141,25 @@ pub fn run_turn(move c: Chat, move s: Setup, text: str) -> Turn
         if !fresh.is_empty() {
             for name in fresh { have.push(name.clone()) }
             let before = move tools
-            tools = tools_for(s.servers, have, s.model.images)
+            tools = tools_for(s.servers, have, s.model.images, w)
             c.append(Event { kind: "tools", name: LOADER, text: tools.clone() })?
             if context_changes("", "", before, tools) is .Some(x) { Front.show(.Given(x)) }
         }
-        if score >= CIRCLING && !skip {
+        if score >= circling && !skip {
             return Turn { chat: move c, end: .Failed("Stopped: the model kept repeating the same calls and getting the same results. Send a message to go on.") }
         }
     }
-    Turn { chat: move c, end: .Failed("Stopped after ${s.max_steps} steps in one turn. Send a message to go on.") }
+    Turn { chat: move c, end: .Failed("Stopped after $most steps in one turn. Send a message to go on.") }
 }
 
 /// Runs one call: loading tools, a server's tool, or one of Hemo's own.
 fn run_call(s: Setup, call: Call, have: Vec<str>, mut fresh: Vec<str>) -> Outcome needs { std.sys.Fs, std.sys.Process, Sandbox, Front, Servers } {
-    if call.name == LOADER && !s.servers.is_empty() { return choose_tools(s.servers, have, call.args, mut fresh) }
+    if call.name == LOADER && !s.servers.is_empty() { return choose_tools(s.servers, have, call.args, mut fresh, s.place.prompts) }
     let .Some((i, k)) = find_tool(s.servers, call.name) else { return run_tool(s.place, call) }
     if !have.contains(call.name) && !fresh.contains(call.name) {
         // Small models skip the step. Without the description the arguments were a guess.
         fresh.push(call.name.clone())
-        return Outcome { text: "${call.name} was not loaded, so this did not run. It is loaded now: read its description, then call it again.", failed: true }
+        return Outcome { text: s.place.prompts.text("server_unloaded", [("tool", call.name.clone())]), failed: true }
     }
     match Servers.call(s.servers[i], s.servers[i].tool[k].name, call.args, s.place) {
         .Ok(raw) => server_outcome(s.place, raw)
@@ -172,21 +172,25 @@ fn Chat.say(mut c: Chat, s: Setup, m: Message) needs { std.sys.Fs, std.sys.Clock
     let text = m.text.clone()
     if c.left_out(c.events.len()) is .Some(x) { Front.show(.Meant(x)) }
     let given = ""
-    if meant(Places { folder: s.place.folder.clone(), hemo: s.place.hemo.clone(), home: s.place.home.clone(), others: s.other_agents }, m.text) is .Some(x) {
-        given = x.1.clone()
+    let kind = ""
+    let w: view Prompts = s.place.prompts
+    if meant(Places { folder: s.place.folder.clone(), hemo: s.place.hemo.clone(), home: s.place.home.clone(), others: s.other_agents }, m.text, w) is .Some(x) {
+        given = x.1.given.clone()
+        kind = x.1.name.clone()
         Front.show(.Meant(x.0))
     }
     let pictures: Vec<Picture> = []
     for i in 0..m.pictures.len() {
-        match attach_picture(c.dir, "sent-${c.events.len()}-$i", m.pictures[i]) {
+        match attach_picture(c.dir, "sent-${c.events.len()}-$i", m.pictures[i], w) {
             .Ok(p) => pictures.push(move p)
             .Err(why) => {
-                text.push("\n\n[Not attached: $why]")
-                if !given.is_empty() { given.push("\n\n[Not attached: $why]") }
+                let note = w.text("not_attached", [("why", why)])
+                text.push("\n\n$note")
+                if !given.is_empty() { given.push("\n\n$note") }
             }
         }
     }
-    c.append(Event { kind: "user", text, given, pictures })?
+    c.append(Event { kind: "user", text, given, name: kind, pictures })?
 }
 
 /// Goes up when a call gives a result it gave before in this turn, and down by more when something new
@@ -195,14 +199,16 @@ pub fn circling_score(score: u64, repeated: bool) -> u64 { if repeated { score +
 
 /// Asks the model for a short title. `asked` and `answered` are the chat's first message and reply.
 pub fn make_title(s: Setup, asked: str, answered: str) -> str needs { http.Client, Front } fails { ModelError } {
-    let task = "Write a title of 2 to 6 words for this chat, in the language of the message. Answer with the title only.\n\nMessage:\n${start_of(asked)}\n\nReply:\n${start_of(answered)}"
+    let w: view Prompts = s.place.prompts
+    let (start, most) = (w.number("title_start"), w.number("title_tokens"))
+    let task = w.text("title", [("message", start_of(asked, start)), ("reply", start_of(answered, start))])
     // Thinking can take a thousand words to name a chat, so ask for none. A server that refuses a setting
     // it doesn't know is asked again with only the standard ones.
     let r = Reply {}
-    let first = try stream(s, plain_body(s.model.id, task, ",\"reasoning_effort\":\"low\",\"chat_template_kwargs\":{\"enable_thinking\":false}", 400), mut r, true)
+    let first = try stream(s, plain_body(s.model.id, task, ",\"reasoning_effort\":\"low\",\"chat_template_kwargs\":{\"enable_thinking\":false}", most), mut r, true)
     if first is .Err(_) {
         r = Reply {}
-        stream(s, plain_body(s.model.id, task, "", 400), mut r, true)?
+        stream(s, plain_body(s.model.id, task, "", most), mut r, true)?
     }
     clean_title(r.text)
 }
@@ -213,7 +219,7 @@ fn plain_body(model: str, task: str, extra: str, most: u64) -> str {
     "{\"model\":${q(model)},\"stream\":true$limit$extra,\"messages\":[{\"role\":\"user\",\"content\":${q(task)}}]}"
 }
 
-fn start_of(text: str) -> str { text[0..text.floor_char_boundary(std.num.min(text.len(), 1500))].clone() }
+fn start_of(text: str, most: u64) -> str { text[0..text.floor_char_boundary(std.num.min(text.len(), most))].clone() }
 
 /// The first line of a model's title without quotes, Markdown or a full stop. `""` if nothing usable came.
 pub fn clean_title(text: str) -> str {

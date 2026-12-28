@@ -185,13 +185,13 @@ test "Hemo's own records can't be changed, however it is tried" {
         let p = place(t.path())?
         // The chat works in its own folder, inside Hemo's.
         p.hemo = std.path.parent(p.folder)?
-        let kept = ["${p.folder}/chat.jsonl", "${p.folder}/card.json", "${p.hemo}/Settings.json", "${p.hemo}/Choices.json", "${p.hemo}/System prompt.md"]
+        let kept = ["${p.folder}/chat.jsonl", "${p.folder}/card.json", "${p.hemo}/Settings.json", "${p.hemo}/Choices.json", "${p.hemo}/System prompt.md", "${p.hemo}/Prompts.toml"]
         for f in kept { std.sys.write_text(f, "as it was")? }
         // Even a project that holds all of Hemo's folder.
         p.roots = [std.path.parent(p.hemo)?, p.folder.clone()]
         for c in [
             "echo x >> chat.jsonl", "rm -f chat.jsonl", "mv chat.jsonl z", "echo n > n; mv -f n card.json", "ln chat.jsonl hard && echo x >> hard"
-            "ln -s chat.jsonl soft && echo x >> soft", "mv '${p.folder}' '${p.hemo}/other'", "mv '${p.hemo}' '${p.hemo}2'", "rm -rf '${p.hemo}'", "echo x > ../Settings.json", "echo x > ../Choices.json", "echo x > '../System prompt.md'"
+            "ln -s chat.jsonl soft && echo x >> soft", "mv '${p.folder}' '${p.hemo}/other'", "mv '${p.hemo}' '${p.hemo}2'", "rm -rf '${p.hemo}'", "echo x > ../Settings.json", "echo x > ../Choices.json", "echo x > '../System prompt.md'", "echo x > ../Prompts.toml"
             // Where capitals don't count in file names, this is the same file. Elsewhere it is one of the chat's own.
             "echo x > CHAT.JSONL; test ! chat.jsonl -ef CHAT.JSONL && false"
         ] {
@@ -208,7 +208,7 @@ test "Hemo's own records can't be changed, however it is tried" {
         assert !hemo.run_tool(p, sh("echo x > mine.txt && mkdir -p sub && echo y > sub/chat.jsonl")).failed
         // The file tools refuse even with full access.
         p.full_access = true
-        for f in ["chat.jsonl", "Card.JSON", "../settings.json"] { assert hemo.run_tool(p, call("write", "{\"path\":\"$f\",\"content\":\"x\"}")).text.contains("Hemo's own record") }
+        for f in ["chat.jsonl", "Card.JSON", "../settings.json", "../prompts.toml"] { assert hemo.run_tool(p, call("write", "{\"path\":\"$f\",\"content\":\"x\"}")).text.contains("Hemo's own record") }
         for f in kept { assert std.sys.Fs.read_text(f)? == "as it was" }
     }
 }

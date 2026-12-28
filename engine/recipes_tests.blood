@@ -47,10 +47,10 @@ test "a message that starts one reaches the model as its text" {
         put("/h/Commands/review.md", "---\ndescription: Reviews\n---\nReview the changes.")?
         put("/h/Commands/review all.md", "Review everything.")?
         put("/h/Skills/art/SKILL.md", "---\ndescription: Draws\ndisable-model-invocation: true\n---\nDraw $$1.")?
-        assert hemo.meant(w(), "/review") is .Some(x) && x.1 == "Review the changes." && x.0.line.starts_with("Context: command review (about ")
-        assert hemo.meant(w(), "/review the parser") is .Some(y) && y.1 == "Review the changes.\n\nthe parser"
-        assert hemo.meant(w(), "/review all") is .Some(z) && z.1 == "Review everything."
-        assert hemo.meant(w(), "/art corgi") is .Some(k) && k.1.contains("start from /h/Skills/art.") && k.1.contains("Draw corgi.")
+        assert hemo.meant(w(), "/review") is .Some(x) && x.1.given == "Review the changes." && x.0.line.starts_with("Context: command review (about ")
+        assert hemo.meant(w(), "/review the parser") is .Some(y) && y.1.given == "Review the changes.\n\nthe parser"
+        assert hemo.meant(w(), "/review all") is .Some(z) && z.1.given == "Review everything."
+        assert hemo.meant(w(), "/art corgi") is .Some(k) && k.1.given.contains("start from /h/Skills/art.") && k.1.name == "skill" && k.1.given.contains("Draw corgi.")
         for no in ["/reviewer", "review", "/Users/me/file", ""] { assert hemo.meant(w(), no) is .None }
         // Asked to stay out of the model's list, it does.
         assert hemo.skill_list(hemo.find_recipes(w())) == ""

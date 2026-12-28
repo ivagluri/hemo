@@ -19,10 +19,6 @@ pub struct Recipe {
 /// Where to look: the folder a chat works in, Hemo's own and the person's. `others` adds those made for other agents.
 pub struct Places { pub folder: str = "", pub hemo: str = "", pub home: str = "", pub others: bool = true }
 
-const SKILLS: str = "Skills are files with instructions for particular kinds of work. When a task fits one of these, read its file first, then follow it. Paths in a skill start from the folder it is in."
-
-const USE: str = "The user wants you to use the skill"
-
 /// Every command and skill there is. Of two with one name the first counts: the project's, the closest folder first,
 /// then those in Hemo's folder, then those made for other agents.
 pub fn find_recipes(w: Places) -> Vec<Recipe> needs { std.sys.Fs } {
@@ -67,7 +63,7 @@ fn add_from(dir: str, commands: str, skills: str, mut out: Vec<Recipe>) needs { 
 fn read_recipe(name: str, path: str, text: str, skill: bool) -> Recipe {
     let (facts, body) = front_matter(text)
     let about = fact(facts, "description")
-    if about.is_empty() { about = first_line(body.replace("#", "")) }
+    if about.is_empty() { about = first_line(body.replace("#", ""), 160) }
     let (_, fills) = fill_in(body, "")
     Recipe {
         name: name.clone(), about, hint: fact(facts, "argument-hint"), path: path.clone(), skill, fills
@@ -174,14 +170,15 @@ fn split_words(text: str) -> Vec<str> {
 }
 
 /// The skills as the model is told of them, or `""`.
-pub fn skill_list(all: Vec<Recipe>) -> str {
+pub fn skill_list(all: Vec<Recipe>, w: Prompts = Prompts {}) -> str {
     let lines = ""
     for r in all { if r.for_model { lines.push("\n- ${r.name} (${r.path}): ${r.about}") } }
-    if lines.is_empty() { "" } else { "$SKILLS\n$lines" }
+    if lines.is_empty() { "" } else { "${w.text("skills_intro")}\n$lines".trim().clone() }
 }
 
-/// What the model gets for a message that starts a command or a skill, and how to show that. `.None` for any other.
-pub fn meant(w: Places, text: str) -> Option<(Context, str)> needs { std.sys.Fs } {
+/// What the model gets for a message that starts a command or a skill, as the event to log, and how to show that.
+/// `.None` for any other.
+pub fn meant(w: Places, text: str, words: Prompts = Prompts {}) -> Option<(Context, Event)> needs { std.sys.Fs } {
     if !text.starts_with("/") { return .None }
     let hit: Option<Recipe> = .None
     for r in find_recipes(w) {
@@ -196,13 +193,16 @@ pub fn meant(w: Places, text: str) -> Option<(Context, str)> needs { std.sys.Fs 
     let args = text[r.name.len() + 1..text.len()].trim().clone()
     let (_, body) = front_matter(whole)
     let (full, asked) = fill_in(body, args)
-    if r.skill { full = "$USE ${r.name}. Paths in it start from ${std.path.parent(r.path) ?? "/"}.\n\n<skill>\n$full\n</skill>" }
+    if r.skill { full = words.text("skill", [("name", r.name.clone()), ("folder", std.path.parent(r.path) ?? "/"), ("text", full)]) }
     if !asked && !args.is_empty() { full.push("\n\n$args") }
-    .Some((recipe_context(Event { kind: "user", text: text.clone(), given: full.clone() }), full))
+    let e = Event { kind: "user", text: text.clone(), given: full, name: if r.skill { "skill" } else { "command" } }
+    .Some((recipe_context(e), e))
 }
 
 /// What the person sees for a message that started a command or a skill.
 pub fn recipe_context(e: Event) -> Context {
+    // Before 2026-12-28 only the text told.
+    let kind = if !e.name.is_empty() { e.name.clone() } else if e.given.starts_with("The user wants you to use the skill") { "skill" } else { "command" }
     let name = e.text.split("\n")[0].split(" ")[0].replace("/", "")
-    Context { line: "Context: ${if e.given.starts_with(USE) { "skill" } else { "command" }} ${name} (about ${tokens(e.given.len())} tokens)", text: e.given.clone() }
+    Context { line: "Context: $kind ${name} (about ${tokens(e.given.len())} tokens)", text: e.given.clone() }
 }

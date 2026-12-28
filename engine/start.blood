@@ -57,7 +57,7 @@ fn run_start(command: str, p: Place) -> Outcome needs { std.sys.Fs, std.sys.Proc
     }
     // Not aborted, because that would also stop a server it left running.
     let _ = std.sys.IoChild.wait(move child)?
-    let text = tail_text(std.sys.Fs.read(file)?).trim_end().clone()
+    let text = tail_text(std.sys.Fs.read(file)?, p.prompts.number("max_output")).trim_end().clone()
     std.sys.Fs.remove(file) catch { _ => () }
     std.sys.Fs.remove(dir) catch { _ => () }
     let ok = status is .Some(.Code { code: 0 })

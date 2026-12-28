@@ -209,6 +209,9 @@ fn look(o: Options) -> Found needs { std.sys.Fs, std.sys.Env } {
         f.env = hemo.tool_env(f.settings)
         for p in f.settings.provider { if !p.key_env.is_empty() { f.keys.push((p.name.clone(), std.sys.Env.var(p.key_env) ?? "")) } }
         if !o.folder.is_empty() { f.folder = std.sys.Fs.resolve(o.folder)? }
+        hemo.keep_prompts_file(data)?
+        // A mistake in it is said at once, not with the first message.
+        let _ = hemo.load_prompts(data)?
     } catch {
         hemo.BadSettings { why } => f.problem = move why
         std.sys.IoError { kind, path } => f.problem = "$path: $kind"

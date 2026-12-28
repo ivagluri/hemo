@@ -11,8 +11,9 @@ pub struct Call { pub id: str, pub name: str, pub args: str }
 pub struct Picture { pub file: str, pub mime: str }
 
 /// One line of the log. `kind` says which fields matter:
-/// - `chat`: `folder`, `model` and `text`, the system prompt. Always first.
-/// - `user`: `text` and `pictures`. `given` is what the model gets in place of `text` when that started a command or a skill.
+/// - `chat`: `folder`, `model` and `text`, the system prompt, with `parts`. Always first.
+/// - `user`: `text` and `pictures`. `given` is what the model gets in place of `text` when that started a command or a skill,
+///   and `name` says which of the two.
 /// - `assistant`: `text`, `reasoning`, `calls`, `finish`, `model` and the token counts.
 /// - `result`: `call`, `name`, `text`, `failed`, `took_ms` and `pictures`.
 /// - `start`: `name`, the command that was run to start the model's server, `text`, what it printed, `failed` and `took_ms`.
@@ -20,7 +21,8 @@ pub struct Picture { pub file: str, pub mime: str }
 /// - `mode`: `text`, `sandboxed` or `full`.
 /// - `folder`: `folder`, where the chat works from then on.
 /// An empty `folder`, there or in `chat`, is the chat's own directory, wherever that has been moved.
-/// - `system`: `text`, which replaces the system prompt from the next request on.
+/// - `system`: `text`, which replaces the system prompt from the next request on. `parts` is where in it the project's
+///   instructions, the skills and the facts start.
 /// - `compact`: `text`, what the model gets in place of every message before event number `from`, counted from 0,
 ///   `count`, how many of those there were, and in the token counts about how big the chat was before and after.
 /// - `tools`: `text`, the tools the model gets from the next request on, as a JSON array. `name` is `load_tools` when the model loaded some.
@@ -43,6 +45,8 @@ pub struct Event {
     @std.Json(omit_empty: true)
     pub name: str = ""
     pub failed: bool = false
+    @std.Json(omit_empty: true)
+    pub parts: Vec<u64> = []
     pub from: u64 = 0
     pub count: u64 = 0
     @std.Json(omit_empty: true)
@@ -85,13 +89,13 @@ pub fn Chat.append(mut c: Chat, move e: Event) needs { std.sys.Fs, std.sys.Clock
 }
 
 /// Starts a chat in a new directory under `root`. It works there too when `folder` is `""`.
-pub fn Chat.create(root: str, id: str, folder: str, model: str, system: str) -> Chat
+pub fn Chat.create(root: str, id: str, folder: str, model: str, system: str, parts: Vec<u64> = []) -> Chat
     needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
     let c = Chat { id: id.clone(), dir: "$root/$id" }
     std.sys.Fs.make_dir_all(root)?
     // Fails if the id is taken, so two chats can never share a log.
     std.sys.Fs.create_dir(c.dir)?
-    c.append(Event { kind: "chat", folder: folder.clone(), model: model.clone(), text: system.clone() })?
+    c.append(Event { kind: "chat", folder: folder.clone(), model: model.clone(), text: system.clone(), parts: parts.clone() })?
     c
 }
 
@@ -113,7 +117,7 @@ pub fn parse_log(text: str) -> (Vec<Event>, u64) fails { BadLog } {
 
 /// Opens a saved chat, trimming a cut-off last line. Calls that never got a result are answered
 /// as interrupted, because every call the model made needs one.
-pub fn Chat.open(root: str, id: str) -> Chat
+pub fn Chat.open(root: str, id: str, w: Prompts = Prompts {}) -> Chat
     needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, std.Malformed, BadLog } {
     let c = Chat { id: id.clone(), dir: "$root/$id" }
     let bytes = std.sys.Fs.read(c.log_path())?
@@ -131,7 +135,7 @@ pub fn Chat.open(root: str, id: str) -> Chat
     for call in c.unanswered() {
         c.append(Event {
             kind: "result", call: call.id.clone(), name: call.name.clone(), failed: true
-            text: "Interrupted: the app stopped before this finished. It may have partly run."
+            text: w.text("call_interrupted")
         })?
     }
     c
@@ -177,12 +181,9 @@ pub fn Chat.system(c: Chat) -> str {
 }
 
 /// Switches the chat to `prompt`, its folder's instructions and `skills`, if it was started or last used with others.
-pub fn Chat.use_prompt(mut c: Chat, prompt: str, skills: str = "") needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
-    let rules = find_instructions(c.folder())
-    let whole = prompt.trim().clone()
-    for part in [rules, skills.clone()] { if !part.is_empty() { whole.push("\n\n$part") } }
-    let text = system_prompt(whole, c.folder(), c.events[0].at[0..10], c.folder() == c.dir)
-    if text != c.system() { c.append(Event { kind: "system", text })? }
+pub fn Chat.use_prompt(mut c: Chat, prompt: str, skills: str = "", w: Prompts = Prompts {}) needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    let now = system_message(w, prompt, find_instructions(c.folder(), w), skills, c.folder(), c.events[0].at[0..10], c.folder() == c.dir)
+    if now.text != c.system() { c.append(Event { kind: "system", text: now.text.clone(), parts: now.parts.clone() })? }
 }
 
 /// Whether the chat may run commands without the sandbox. The last `mode` event wins.

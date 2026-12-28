@@ -1,7 +1,7 @@
 """Compaction: by itself, by hand, when it fails, its slider and its setting. usage: compact.py PATH_TO_APP [KEEP_DIR]"""
 import json, os
 
-from harness import ROOT, SHOTS, T, asked, done, dump, play, settings
+from harness import SHOTS, T, asked, done, dump, play, settings, texts
 
 WORK = ("--folder", T + "/work")
 MARK = "This chat is about to be shortened"
@@ -66,8 +66,8 @@ try:
     d = play(["type /autocompact", "key enter", "sleep 50", dump("own"), "key home", "key enter", "sleep 50", "type run seq 1 5000", "key enter", "wait", dump("off"), "type /server", "key enter", "sleep 100", dump("server")], *WORK)
     assert "/ 72% /" in d["own"][0]["picker"] and saved()["compact_at"] == 0 and len(asked()) == n + 2 and "summary" not in d["off"][1], d["off"][1]
     assert "All settings" in d["server"][0]["prefs"] and d["server"][0]["prefs"].endswith("typing: "), d["server"][0]
-    # PROMPTS.md has everything that Hemo itself tells a model, as it was really sent.
-    doc = open(ROOT + "/PROMPTS.md").read()
+    # Prompts.toml has everything that Hemo itself tells a model, as it was really sent.
+    doc = "\n".join(str(x) for x in texts().values())
     sent = [json.loads(x)["body"] for x in open(T + "/requests").read().strip().split("\n")]
     system = [m["content"] for b in sent for m in b["messages"] if m["role"] == "system"][-1]
     facts = system[system.rindex("Working folder: "):].split("\n")

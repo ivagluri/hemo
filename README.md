@@ -8,7 +8,7 @@ A native chat and coding agent for local models, on macOS and Linux, written in 
 
 It streams chats with any OpenAI-compatible server, runs sandboxed tools, shows pictures and videos in place, and takes MCP tool servers, Markdown commands and skills.
 
-[PROMPTS.md](PROMPTS.md) has every text that Hemo itself gives a model, word for word.
+Nothing it tells a model is hidden: `~/Hemo/Prompts.toml` lists every text of Hemo's own, and the limits on what a model gets, each with what it is for, and you can change them. The defaults are in [engine/prompts.blood](engine/prompts.blood).
 
 | Folder | What it is |
 |---|---|
@@ -25,6 +25,8 @@ open build/Hemo.app                 # on Linux: build/Hemo
 ```
 
 Everything is in `~/Hemo` (`$HEMO_HOME` overrides it): `Settings.json`, `System prompt.md`, and a folder for each chat with its record, `chat.jsonl`, and whatever it made. Cmd-comma, or Ctrl-comma on Linux, opens the settings: add a server by its address, and its models are read from it. An API key typed there goes to the Keychain, or to the desktop's keyring on Linux. `Commands` and `Skills` there hold Markdown files that `/name` starts. `/mcp` adds tool servers (MCP over stdio), by the command that starts them.
+
+`Prompts.toml` is there too, written by Hemo with everything commented out; `/prompts` shows it. Take the `#` off a text or a number to change it, and it counts from your next message on. If Hemo can't use what you wrote, it says why and sends nothing. What you leave alone follows Hemo's defaults, also after an update. The system prompt has a file of its own, `System prompt.md`, which `/prompt` edits.
 
 A model server can have a start command, on its page in the settings or with `/start-command`, such as `ssh -o BatchMode=yes my-server ./start-llm.sh`. It runs when a message, or `/compact`, can't connect to the server: once for each message, one at a time, and never just because Hemo was opened. The chat shows the command and what it printed, and then your message is sent. The model gets none of that. It runs as you, outside the sandbox and without a time limit; Esc stops it. It should end once the server is ready, because Hemo tries for only about 17 seconds after that. If it leaves a server running on this computer, send that server's output to a file or `/dev/null`.
 
@@ -46,6 +48,7 @@ python3 app/tests/present.py build/Hemo.app/Contents/MacOS/Hemo DIR  # files giv
 python3 app/tests/recipes.py build/Hemo.app/Contents/MacOS/Hemo DIR  # commands and skills; the same way
 python3 app/tests/settings.py build/Hemo.app/Contents/MacOS/Hemo DIR # the settings screen; the same way
 python3 app/tests/starting.py build/Hemo.app/Contents/MacOS/Hemo DIR # the command that starts a model server; the same way
+python3 app/tests/prompts.py build/Hemo.app/Contents/MacOS/Hemo DIR  # changing Hemo's own texts; the same way
 python3 app/tests/on_screen.py build/Hemo.app/Contents/MacOS/Hemo   # shows a panel for a few seconds, on a Mac only; needs ffmpeg
 ```
 

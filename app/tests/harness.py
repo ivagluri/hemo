@@ -1,5 +1,5 @@
 """Drives the real app against the fake model server, off screen. usage: SCRIPT PATH_TO_APP [KEEP_DIR]"""
-import difflib, json, os, shutil, subprocess, sys, tempfile
+import difflib, json, os, re, shutil, subprocess, sys, tempfile, tomllib
 
 MAC = sys.platform == "darwin"
 # What the app calls the program that shows files.
@@ -56,6 +56,17 @@ def play(steps, *args, shell="shell"):
             fields = dict(x.split("=", 1) for x in head.split("\n") if "=" in x)
             out[os.path.basename(s[5:])] = (fields, rows.replace("Band.", ""))
     return out
+
+
+def texts():
+    """The defaults in the Prompts.toml that the app wrote, by key."""
+    lines, on = [], False
+    for l in open(T + "/data/Prompts.toml").read().split("\n"):
+        starts = re.match(r"#[a-z_]+ = ", l)
+        if starts or on:
+            lines.append(l[1:])
+            on = l.count("'''") == 1 if starts else not l.endswith("'''")
+    return tomllib.loads("\n".join(lines))
 
 
 def dump(name):
