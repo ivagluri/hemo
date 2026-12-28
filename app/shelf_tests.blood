@@ -76,3 +76,9 @@ test "chats are found by their record, whatever their folder is called" {
         assert again.chats[to].title == "Greeting" && again.chats[to].folder == "" && again.home_of(again.chats[to].id) == "/d/My greeting"
     }
 }
+
+test "a long path is cut in the middle, to no more than its columns" {
+    assert app.cut_middle("~/code/hemo", 11) == "~/code/hemo"
+    assert app.cut_middle("/one/two/three/four", 11) == "/one…e/four"
+    for n in 1..24u64 { for t in ["/one/two/three/four/five", "/日本/語日本/語日本語/日本"] { assert app.text_cols(app.cut_middle(t, n)) <= n } }
+}

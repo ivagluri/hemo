@@ -44,6 +44,23 @@ pub fn cut(text: str, cols: u64) -> str {
     "${text[0..at]}…"
 }
 
+/// Cut in the middle, for paths, where both ends say something.
+pub fn cut_middle(text: str, cols: u64) -> str {
+    let all = text_cols(text)
+    if all <= cols { return text.clone() }
+    if cols < 3 { return cut(text, cols) }
+    let from: u64 = 0
+    let left = all
+    // The end gets what the start and the "…" leave.
+    let tail = cols - cols / 2
+    while left > tail {
+        let g = glyph_at(text, from)
+        left -= g.cols
+        from = g.end
+    }
+    "${cut(text, cols / 2)}${text[from..text.len()]}"
+}
+
 /// What a chat is doing: asking, working, or finished without being looked at.
 fn State.mark(s: State, id: str) -> (str, Tone) {
     if s.page.id == id { return if s.page.asking is .Some(_) { ("?", .Warn) } else if s.page.running { ("●", .Title) } else { ("", .Dim) } }
