@@ -223,5 +223,5 @@ pub fn save_prompt(data: str, text: str) needs { std.sys.Fs } fails { std.sys.Io
 /// chat's own, which also holds its record.
 pub fn system_prompt(prompt: str, folder: str, date: str, own: bool) -> str {
     let record = if own { "\nIn it, chat.jsonl, card.json, images and command-output are Hemo's record of this chat, not the user's files." } else { "" }
-    "${prompt.trim()}\n\nWorking folder: $folder\nCommands already run in the working folder, so use relative paths there.$record\nDate: $date".trim().clone()
+    "${prompt.trim()}\n\nWorking folder: $folder\nCommands already run in the working folder, so use relative paths there.$record\nTo give the user a file you made, link it on a line of its own, by its full path: [what it is](</absolute/path>). They can open it from there.\nDate: $date".trim().clone()
 }

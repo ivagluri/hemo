@@ -27,6 +27,7 @@ python3 app/tests/chats.py build/Hemo.app/Contents/MacOS/Hemo DIR    # many chat
 python3 app/tests/steering.py build/Hemo.app/Contents/MacOS/Hemo DIR # messages while the model works; the same way
 python3 app/tests/compact.py build/Hemo.app/Contents/MacOS/Hemo DIR  # compaction; the same way
 python3 app/tests/servers.py build/Hemo.app/Contents/MacOS/Hemo DIR  # tool servers (MCP); the same way
+python3 app/tests/present.py build/Hemo.app/Contents/MacOS/Hemo DIR  # files given by linking them; the same way
 python3 app/tests/settings.py build/Hemo.app/Contents/MacOS/Hemo DIR # the settings screen; the same way
 python3 app/tests/on_screen.py build/Hemo.app/Contents/MacOS/Hemo   # shows a panel for a few seconds; needs ffmpeg
 ```

@@ -94,6 +94,8 @@ class H(BaseHTTPRequestHandler):
                 for part in SHOWCASE.replace("DIR", ask[5:]).splitlines(True):
                     self.event({"content": part})
                 self.event({}, "stop")
+            elif ask.startswith("answer "):
+                self.event({"content": ask[7:]}, "stop")
             elif ask.startswith("free ") and not answered:
                 args = {"command": ask[5:], "unsandboxed": True, "reason": "The test needs it."}
                 self.event({"tool_calls": [{"index": 0, "id": "c1", "function": {"name": "bash", "arguments": json.dumps(args)}}]}, "tool_calls")

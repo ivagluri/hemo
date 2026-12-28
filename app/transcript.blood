@@ -7,7 +7,7 @@ pub enum Join { Newline, Space, Nothing }
 
 /// What clicking a row does.
 @derive(Copy, Eq, Show)
-pub enum Action { None, Toggle(u64), Media(u64), Answer }
+pub enum Action { None, Toggle(u64), Media(u64), Answer, File(u64) }
 
 pub struct Row {
     pub text: str = ""
@@ -48,9 +48,9 @@ pub struct Block {
 }
 
 @derive(Copy, Eq)
-pub enum MediaKind { Picture, Video, Missing }
+pub enum MediaKind { Picture, Video, File, Missing }
 
-/// A picture or video, and its size once known.
+/// A picture, a video or another file, and the size to show it at once known.
 pub struct Media { pub path: str, pub kind: MediaKind, pub w: f32 = 16.0, pub h: f32 = 9.0 }
 
 pub struct Transcript {
@@ -257,7 +257,7 @@ fn Transcript.lay_changes(mut t: Transcript, text: str, band: Band, most: u64, i
 /// lines of answer `i` that repeat a line of the result its picture came from: each with the picture's line first.
 fn Transcript.tool_words(t: Transcript, i: u64, text: str) -> Vec<(u64, u64)> {
     let out: Vec<(u64, u64)> = []
-    if !text.contains("![") { return out }
+    if !text.contains("](") { return out }
     let lines = plain(text).split("\n")
     // The tool block each picture came from. The words go under the last picture of a block.
     let from: Vec<(u64, u64)> = []
@@ -299,26 +299,78 @@ fn Transcript.lay_markdown(mut t: Transcript, text: str, base: Tone, band: Band,
     for at in 0..end {
         if words.any({ x => x.1 == at }) { continue }
         let raw = lines[at].clone()
+        // A line that is only a link to a file on this computer is how the model gives the person that file.
+        if !m.fenced && link_line(raw) is .Some(l) && !is_video(l.url) {
+            let path = t.local(l.url)
+            // A link to a file counts as the file.
+            let real = if path.is_empty() { "" } else { std.sys.Fs.resolve(path) catch { std.sys.IoError { .. } => "" } }
+            let st: Option<std.sys.Stat> = if real.is_empty() { .None } else { try std.sys.Fs.stat(real) }
+            if st is .Some(x) && x.kind is .File {
+                t.lay_file(path, l.label, x.len, band)
+                continue
+            }
+        }
         let .Some(p) = m.line(raw) else { continue }
         if p.media.is_empty() {
             t.wrap(p.text, p.spans, p.hang, if p.code && band is .None { .Code } else { band }, .None)
             continue
         }
         t.lay_media(p.media, band)
-        // The caption goes below, lined up with the picture. Without one, the file's name does.
-        let from = t.rows.len()
-        let cols = t.cols
-        t.cols = std.num.max(cols, MEDIA_INDENT + 8) - MEDIA_INDENT
-        let caption = if p.text.trim().is_empty() { file_name(p.media) } else { p.text.clone() }
-        t.wrap(caption, [Span { start: 0, end: caption.len(), tone: .Dim }], 0, band, .None)
-        for (k, n) in words {
-            if k != at { continue }
-            let said = bare(lines[n])
-            t.wrap(said, [Span { start: 0, end: said.len(), tone: .Dim }], 0, band, .None)
-        }
-        t.cols = cols
-        for k in from..t.rows.len() { t.rows[k].indent = MEDIA_INDENT }
+        t.lay_caption(if p.text.trim().is_empty() { file_name(p.media) } else { p.text.clone() }, band)
+        for (k, n) in words { if k == at { t.lay_caption(bare(lines[n]), band) } }
     }
+}
+
+/// A file the model gave the person, as a line that opens it, with what the model called it below.
+fn Transcript.lay_file(mut t: Transcript, path: str, label: str, size: u64, band: Band) {
+    let id = t.media.len()
+    for n in 0..t.media.len() { if t.media[n].path == path { id = n } }
+    if id == t.media.len() { t.media.push(Media { path: path.clone(), kind: .File }) }
+    let name = file_name(path)
+    let line = "$name  ${file_size(size)}"
+    t.push_row(Row { text: line.clone(), spans: [Span { start: 0, end: name.len(), tone: .Link }, Span { start: name.len(), end: line.len(), tone: .Dim }], indent: MEDIA_INDENT, band, action: .File(id) })
+    // Often it is only the name again.
+    if !label.trim().is_empty() && label != name && label != path { t.lay_caption(label, band) }
+}
+
+/// Words below a picture or a file, lined up with it.
+fn Transcript.lay_caption(mut t: Transcript, words: str, band: Band) {
+    let from = t.rows.len()
+    let cols = t.cols
+    t.cols = std.num.max(cols, MEDIA_INDENT + 8) - MEDIA_INDENT
+    t.wrap(words, [Span { start: 0, end: words.len(), tone: .Dim }], 0, band, .None)
+    t.cols = cols
+    for k in from..t.rows.len() { t.rows[k].indent = MEDIA_INDENT }
+}
+
+/// The path that `url` leads to on this computer. `""` when it leads elsewhere.
+fn Transcript.local(t: Transcript, url: str) -> str {
+    let clean = if url.starts_with("file://") { url[7..url.len()].clone() } else { url.clone() }
+    if clean.is_empty() || clean.contains("://") || clean.starts_with("#") || clean.starts_with("mailto:") { return "" }
+    if clean.starts_with("/") { clean } else { std.path.join(t.folder, clean) }
+}
+
+pub fn file_size(n: u64) -> str {
+    if n == 1 { "1 byte" } else if n < 1000 { "$n bytes" } else if n < 1000000 { "${n / 1000} KB" } else if n < 1000000000 { "${n / 1000000}.${n / 100000 % 10} MB" } else { "${n / 1000000000}.${n / 100000000 % 10} GB" }
+}
+
+/// The end of a file's name after its last dot, in small letters.
+fn ending(path: str) -> str {
+    let parts = file_name(path).split(".")
+    if parts.len() < 2 { "" } else { parts[parts.len() - 1].lower() }
+}
+
+/// Whether opening the file only shows it. Anything else might run, outside the sandbox, so a click shows it in the Finder.
+pub fn opens_safely(path: str) -> bool needs { std.sys.Fs } {
+    let real = std.sys.Fs.resolve(path) catch { std.sys.IoError { .. } => return false }
+    let st = std.sys.Fs.stat(real) catch { std.sys.IoError { .. } => return false }
+    // Terminal runs any file that is marked as a program.
+    if !(st.kind is .File) || st.mode & 0o111 != 0 { return false }
+    let shown: Vec<str> = [
+        "pdf", "txt", "md", "rtf", "csv", "tsv", "json", "xml", "yaml", "yml", "toml", "log", "html", "htm", "svg", "docx", "xlsx", "pptx", "odt", "ods", "odp", "pages", "numbers", "key", "epub",
+        "png", "jpg", "jpeg", "gif", "webp", "bmp", "tif", "tiff", "heic", "mp4", "m4v", "mov", "mp3", "m4a", "wav", "flac", "aiff"
+    ]
+    shown.contains(ending(real))
 }
 
 fn Transcript.lay_pictures(mut t: Transcript, paths: [str], band: Band) needs { std.sys.Fs } {

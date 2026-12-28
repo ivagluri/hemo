@@ -1,0 +1,44 @@
+"""Files the model gives by linking them: as lines that open them, videos in place. usage: present.py PATH_TO_APP [KEEP_DIR]"""
+import os, shutil
+
+from harness import SHOTS, T, asked, done, dump, play
+
+WORK = T + "/work"
+
+
+def answer(*lines):
+    return "type answer " + "\\n".join(lines)
+
+
+try:
+    for name, text in {"Report 2026.pdf": "x" * 2_400_000, "run me.command": "touch ran", "tool.txt": "#!/bin/sh"}.items():
+        with open(f"{WORK}/{name}", "w") as f:
+            f.write(text)
+    os.chmod(f"{WORK}/tool.txt", 0o755)
+    os.symlink(f"{WORK}/run me.command", f"{WORK}/safe.pdf")
+    shutil.copy(f"{T}/assets/clip.mp4", WORK)
+    d = play([
+        answer("Here you go:", "", f"[Sales by month, with a chart](<{WORK}/Report 2026.pdf>)", "", "- [run me.command](<run me.command>)", "- [tool.txt](tool.txt)", "- [safe.pdf](safe.pdf)", "", "Enjoy."), "key enter", "wait", dump("files"), f"shot {SHOTS}/p1-files.png",
+        "find Report 2026.pdf  ", "sleep 50", dump("pdf"), "find tool.txt  ", "sleep 50", dump("tool"), "find run me.command  ", "sleep 50", dump("command"), "find safe.pdf  ", "sleep 50", dump("safe"),
+        "menuon Report 2026.pdf  ", "sleep 50", dump("menu"), "choose Copy Path", "sleep 50", dump("path"),
+        answer(f"[A clip](<{WORK}/clip.mp4>)"), "key enter", "wait", dump("video"), f"shot {SHOTS}/p2-video.png",
+    ], "--folder", WORK)
+    rows = d["files"][1].split("None|Here you go:")[1]
+    assert "None|Report 2026.pdf  2.4 MB\nNone|Sales by month, with a chart\n" in rows and "None|run me.command  9 bytes\nNone|tool.txt  9 bytes" in rows, rows
+    N = {k: v[0]["notice"] for k, v in d.items()}
+    assert N["pdf"] == "Would open Report 2026.pdf", N
+    # Programs, whatever they are called, are never started by a click.
+    assert N["tool"] == "Would show tool.txt" and N["command"] == "Would show run me.command" and N["safe"] == "Would show safe.pdf", N
+    menu = d["menu"][0]["popup"]
+    assert "Open" in menu and "Show in Finder" in menu and d["path"][0]["clip"] == WORK + "/Report 2026.pdf", (menu, d["path"][0])
+    assert d["video"][1].split("User|answer")[-1].endswith("None|A clip\n") and "Can't show" not in d["video"][1], d["video"][1]
+    assert "link it on a line of its own" in asked()[-1][0]["content"]
+
+    # Reopened after the file has gone, it is a plain link again.
+    chat = [x for x in os.listdir(T + "/data") if os.path.exists(f"{T}/data/{x}/chat.jsonl")][0]
+    os.remove(WORK + "/Report 2026.pdf")
+    e = play([dump("gone")], "--resume", chat)
+    assert "Sales by month, with a chart (" in e["gone"][1] and "None|run me.command  9 bytes" in e["gone"][1], e["gone"][1]
+    print("ok: present")
+finally:
+    done()

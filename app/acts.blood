@@ -245,6 +245,11 @@ fn State.act(mut s: State, move a: Act, reach: Reach, flags: Vec<std.sync.Atomic
         .PopEffort => s.menu = .Some(s.effort_menu())
         .Reveal(path) => if !reach.scripted && Shim.reveal(path) == 0 { s.say = .Some("Nothing is saved in ${s.short_path(path)} yet") }
         .OpenFile(path) => if !reach.scripted { Shim.open_file(path) }
+        .OpenGiven(path) => {
+            let there = std.sys.Fs.exists(path) catch { std.sys.IoError { .. } => false }
+            let safe = opens_safely(path)
+            if !there { s.say = .Some("${s.short_path(path)} is no longer there") } else if reach.scripted { s.say = .Some("${if safe { "Would open" } else { "Would show" }} ${file_name(path)}") } else if safe { Shim.open_file(path) } else { let _ = Shim.reveal(path) }
+        }
         .CopyPicture(path) => {
             let ok = reach.scripted || Shim.copy_picture(path) == 1
             s.say = .Some(if ok { "Copied the picture" } else { "Could not copy the picture" })

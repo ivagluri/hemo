@@ -125,6 +125,14 @@ fn State.place_menu(s: State, x: f32, y: f32) -> Menu {
         if s.page.log.media[id].kind == .Picture { m.add("Copy Picture", .CopyPicture(path)) }
         return m
     }
+    if s.page.log.rows[row].action is .File(id) {
+        let path = s.page.log.media[id].path.clone()
+        m.gap(0)
+        m.add("Open", .OpenGiven(path.clone()))
+        m.add("Show in Finder", .Reveal(path.clone()))
+        m.add("Copy Path", .CopyText(path))
+        return m
+    }
     let (what, text) = match b.kind {
         .User => ("Copy Message", b.text.clone())
         .Answer => ("Copy Answer", b.text.clone())

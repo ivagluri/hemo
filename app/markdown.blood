@@ -49,6 +49,12 @@ pub fn Markdown.line(mut m: Markdown, raw: str) -> Option<Piece> {
             return .Some(move p)
         }
     }
+    // A link to a video on this computer, alone on its line, is the video: some tools ask for one.
+    if picture_line(body) is .Some(url) {
+        p.media = url.clone()
+        if link_parts(body) is .Some(l) { p.add(l.label, .Dim) }
+        return .Some(move p)
+    }
     let hashes: u64 = 0
     while hashes < body.len() && body.byte(hashes) == '#' { hashes += 1 }
     if hashes > 0 && hashes <= 6 && hashes < body.len() && body.byte(hashes) == 32 {
@@ -80,8 +86,22 @@ pub fn Markdown.line(mut m: Markdown, raw: str) -> Option<Piece> {
 /// The address of the picture or video that a line shows, if that is all there is on it.
 fn picture_line(line: str) -> Option<str> {
     let body = line.trim().clone()
-    if !body.starts_with("![") || !body.ends_with(")") { return .None }
+    if !body.ends_with(")") { return .None }
+    if body.starts_with("[") {
+        let .Some(l) = link_line(body) else { return .None }
+        return if is_video(l.url) && (l.url.starts_with("/") || l.url.starts_with("file:///")) { .Some(l.url.clone()) } else { .None }
+    }
+    if !body.starts_with("![") { return .None }
     match link_parts(body[1..body.len()]) { .Some(l) if l.end + 1 == body.len() && !l.url.is_empty() => .Some(l.url.clone()), _ => .None }
+}
+
+/// The link that is all there is on a line, but for a list marker.
+fn link_line(line: str) -> Option<LinkParts> {
+    let body = line.trim().clone()
+    body = body[marker_len(body)..body.len()].clone()
+    if !body.starts_with("[") { return .None }
+    let .Some(l) = link_parts(body) else { return .None }
+    if l.end == body.len() { .Some(l) } else { .None }
 }
 
 /// The length of a list marker with its space, such as `- ` or `12. `, or 0.

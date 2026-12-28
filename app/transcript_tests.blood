@@ -153,3 +153,27 @@ test "a saved chat becomes blocks with results in place" {
     assert b[2].failed && b[2].title == "$$ a" && b[2].text.contains("Exit status 1")
     assert b[3].detail == "- x\n+ y" && b[3].text == "" && !b[3].running
 }
+
+test "a line that only links to a file on this computer gives the file" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/w/sub")?
+        std.sys.write_text("/w/a b.pdf", "x")?
+        let t = app.Transcript { folder: "/w" }
+        t.push(app.Block { kind: .Answer, text: "[The report](</w/a b.pdf>)\n- [a b.pdf](<a b.pdf>)\n[Docs](https://x.test/a.pdf)\n[Gone](/w/b.pdf)\n[Folder](/w/sub)\nSee [it](</w/a b.pdf>).\n```\n[In code](</w/a b.pdf>)\n```" })
+        assert dump(t) == "4|a b.pdf  1 byte\n4|The report\n4|a b.pdf  1 byte\n0|Docs (https://x.test/a.pdf)\n0|Gone (/w/b.pdf)\n0|Folder (/w/sub)\n0|See it (/w/a b.pdf).\n0|[In code](</w/a b.pdf>)\n"
+        assert t.rows[0].action == .File(0) && t.rows[2].action == .File(0) && t.rows[3].action == .None
+        // Only what a click can't run is opened.
+        std.sys.write_text("/w/x.command", "x")?
+        assert app.opens_safely("/w/a b.pdf") && !app.opens_safely("/w/x.command") && !app.opens_safely("/w/none.pdf")
+    }
+}
+
+test "a line that only links to a video on this computer is the video" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/w")?
+        std.sys.write_text("/w/a.mp4", "x")?
+        let t = of(.Answer, "[A corgi](</w/a.mp4>)\n[A corgi](https://x.test/a.mp4)\nSee [it](/w/a.mp4)", 80)
+        assert t.rows[0].action == .Media(0) && t.rows[1].text == "A corgi" && t.media.len() == 1
+        assert dump(t).ends_with("0|A corgi (https://x.test/a.mp4)\n0|See it (/w/a.mp4)\n")
+    }
+}
