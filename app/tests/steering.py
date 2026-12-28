@@ -21,6 +21,8 @@ try:
         "sleep 100", dump("waiting"), f"shot {SHOTS}/w1-waiting.png", "wait", "sleep 100", "wait", dump("end"), f"shot {SHOTS}/w2-end.png",
     ], *WORK)
     assert d["waiting"][0]["next"] == "steer hello / queue queued one / queue queued two / " and d["waiting"][0]["box"] == "", d["waiting"][0]
+    # The spinner also turns while a tool runs.
+    assert "Tool|Running…" in d["waiting"][1] and d["waiting"][0]["waiting"] == "true" and d["end"][0]["waiting"] == "false", d["waiting"]
     assert d["end"][0]["next"] == "" and d["end"][0]["running"] == "false", d["end"][0]
     a = asked()
     assert len(a) == 4, len(a)

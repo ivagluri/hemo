@@ -198,11 +198,12 @@ fn State.busy(s: State) -> u64 {
     n
 }
 
-/// Whether the model is at work with nothing new to read: before it answers, and while it thinks.
+/// Whether there is work with nothing new to read: before the model answers, while it thinks, and while a tool or a
+/// start command runs. Not while an answer streams, or while Hemo waits for the person to allow something.
 fn State.waiting(s: State) -> bool {
     if !s.page.running || s.page.asking is .Some(_) { return false }
     let n = s.page.log.blocks.len()
-    n == 0 || !s.page.log.blocks[n - 1].running || s.page.log.blocks[n - 1].kind is .Thinking | .Context
+    n == 0 || !s.page.log.blocks[n - 1].running || s.page.log.blocks[n - 1].kind is .Thinking | .Context | .Tool
 }
 
 fn State.editing(s: State) -> bool { s.parked is .Some(_) }
