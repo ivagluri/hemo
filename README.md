@@ -1,6 +1,6 @@
 # Hemo
 
-A native chat and coding agent written in Blood. [PLAN.md](PLAN.md) has the decisions and stages.
+A native chat and coding agent written in Blood. [PLAN.md](PLAN.md) has the decisions and stages. [PROMPTS.md](PROMPTS.md) has every text that Hemo itself gives a model, word for word.
 
 | Folder | What it is |
 |---|---|

@@ -40,7 +40,7 @@ pub fn context_changes(before: str, now: str, tools_before: str = "", tools_now:
             names.push(if i == 1 { "project instructions gone" } else { "system prompt now empty" })
             continue
         }
-        if i == 1 { for f in files_in(new[i]) { names.push(f.clone()) } } else { names.push(if i == 0 { "system prompt" } else { "folder and date" }) }
+        if i == 1 { for f in files_in(new[i]) { names.push(f.clone()) } } else { names.push(if i == 0 { "system prompt" } else { "what Hemo adds" }) }
         texts.push(new[i].clone())
     }
     let had = tools_in(tools_before)

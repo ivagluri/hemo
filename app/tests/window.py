@@ -132,7 +132,7 @@ try:
     system = asked()[-1][0]["content"]
     assert system.index("Root rules.") < system.index("Package rules.") < system.index("Working folder: "), system
     rows = d["read"][1]
-    line = "None|Context: system prompt, ../AGENTS.md, CLAUDE.md, folder and date, 5 tools (about "
+    line = "None|Context: system prompt, ../AGENTS.md, CLAUDE.md, what Hemo adds, 5 tools (about "
     assert rows.count("Context: ") == 1 and rows.index(line) < rows.index("User|hello") and "Root rules." not in rows, rows
     # Opened, it holds exactly what was sent, and the switches for thinking and output leave it alone.
     for x in (d["open"][1], d["still"][1]):

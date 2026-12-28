@@ -1,7 +1,7 @@
 """Compaction: by itself, by hand, when it fails, its slider and its setting. usage: compact.py PATH_TO_APP [KEEP_DIR]"""
 import json, os
 
-from harness import SHOTS, T, asked, done, dump, play, settings
+from harness import ROOT, SHOTS, T, asked, done, dump, play, settings
 
 WORK = ("--folder", T + "/work")
 MARK = "This chat is about to be shortened"
@@ -58,6 +58,15 @@ try:
     d = play(["type /autocompact", "key enter", "sleep 50", dump("own"), "key home", "key enter", "sleep 50", "type run seq 1 5000", "key enter", "wait", dump("off"), "type /server", "key enter", "sleep 100", dump("server")], *WORK)
     assert "/ 72% /" in d["own"][0]["picker"] and saved()["compact_at"] == 0 and len(asked()) == n + 2 and "summary" not in d["off"][1], d["off"][1]
     assert "All settings" in d["server"][0]["prefs"] and d["server"][0]["prefs"].endswith("typing: "), d["server"][0]
+    # PROMPTS.md has everything that Hemo itself tells a model, as it was really sent.
+    doc = open(ROOT + "/PROMPTS.md").read()
+    sent = [json.loads(x)["body"] for x in open(T + "/requests").read().strip().split("\n")]
+    system = [m["content"] for b in sent for m in b["messages"] if m["role"] == "system"][-1]
+    facts = system[system.rindex("Working folder: "):].split("\n")
+    title = [str(b["messages"][-1]["content"]) for b in sent if str(b["messages"][-1]["content"]).startswith("Write a title")][0]
+    summary = [b["messages"][-1]["content"] for b in sent if MARK in str(b["messages"][-1]["content"]) and "The chat:" not in b["messages"][-1]["content"]][0]
+    assert len(facts) == 4 and all(x in doc for x in facts[1:-1]) and title.split("\n")[0] in doc and summary in doc, (facts, title, summary)
+    assert all(t["function"]["description"] in doc for b in sent for t in b.get("tools", []))
     print("ok: compact")
 finally:
     done()

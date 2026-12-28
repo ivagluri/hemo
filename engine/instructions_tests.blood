@@ -50,7 +50,7 @@ test "each message says what else the model gets, only when it is new" {
         std.sys.Fs.make_dir_all("/work")?
         let c = hemo.Chat.create("/data", "one", "/work", "m", "S")?
         c.use_prompt("Be kind. Working folder: any.")?
-        assert line(c) == "Context: system prompt, folder and date"
+        assert line(c) == "Context: system prompt, what Hemo adds"
         assert c.new_context() is .Some(x) && x.text == c.system()
         c.append(hemo.Event { kind: "user", text: "hi" })?
         c.use_prompt("Be kind. Working folder: any.")?
