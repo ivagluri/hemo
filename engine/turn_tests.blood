@@ -44,7 +44,7 @@ test "a plain answer is logged, even in tiny pieces" {
         assert t.chat.events[2].text == "日本 hello" && t.chat.events[2].finish == "stop"
         let sent = http.ClientStubCtrl.requests()
         assert sent[0].headers.get("authorization") == .Some("Bearer secret-key")
-        assert !std.sys.Fs.read_text("/data/one/log.jsonl")?.contains("secret-key")
+        assert !std.sys.Fs.read_text("/data/one/chat.jsonl")?.contains("secret-key")
         assert http.ClientStubCtrl.open_body_count() == 0
     }
 }
@@ -174,6 +174,7 @@ test "a chat moved to another folder tells the model" {
 test "a model that can't see is told about pictures instead of being sent them" {
     provide { std.sys.MemFs, std.sys.Clock.Fixed } {
         let c = chat()?
+        std.sys.Fs.make_dir_all("/data/one/images")?
         std.sys.Fs.write("/data/one/images/a.png", [1, 2, 3])?
         c.append(hemo.Event { kind: "user", text: "look", pictures: [hemo.Picture { file: "images/a.png", mime: "image/png" }] })?
         assert hemo.request_body(c, "m", "", "[]", true).contains("image_url")

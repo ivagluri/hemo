@@ -51,3 +51,15 @@ test "damage before the last line is reported with its line number" {
     let bad = try hemo.parse_log("$line\n{oops}\n$line\n")
     assert bad is .Err(e) && e.line == 2
 }
+
+test "a chat that works in its own folder still does after the folder is renamed" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let c = hemo.Chat.create("/data", "one", "", "m", "S")?
+        assert c.folder() == "/data/one"
+        c.append(hemo.Event { kind: "folder", folder: "/work" })?
+        assert c.folder() == "/work"
+        c.append(hemo.Event { kind: "folder" })?
+        std.sys.Fs.rename("/data/one", "/data/two")?
+        assert hemo.Chat.open("/data", "two")?.folder() == "/data/two"
+    }
+}

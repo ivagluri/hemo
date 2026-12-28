@@ -1,0 +1,58 @@
+namespace app.moving_tests
+
+const OLD: str = "/h/Library/Application Support/Hemo"
+
+fn put(id: str, folder: str, words: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let dir = "$OLD/chats/$id"
+    std.sys.Fs.make_dir_all("$dir/images")?
+    std.sys.Fs.make_dir_all("$dir/output")?
+    let log = "${std.json.encode(hemo.Event { kind: "chat", at: "2026-12-28T01:00:0${id[id.len() - 1..id.len()]}Z", folder: folder.clone(), model: "a/m", text: "S" })}\n${std.json.encode(hemo.Event { kind: "user", at: "2026-12-28T02:00:00Z", text: words.clone() })}\n"
+    std.sys.write_text("$dir/log.jsonl", log)?
+    log
+}
+
+test "old chats, settings and choices are copied once, and the old ones left alone" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        // One with a folder that holds a file, one started elsewhere, two alike, and one that moved to a project.
+        let first = put("2026-12-28-1", "/h/Hemo/2026-12-28 hello?", "hello?")?
+        std.sys.Fs.write("$OLD/chats/2026-12-28-1/images/a.png", [1, 2, 3])?
+        std.sys.write_text("$OLD/chats/2026-12-28-1/output/4.txt", "long")?
+        std.sys.Fs.make_dir_all("/h/Hemo/2026-12-28 hello?")?
+        std.sys.write_text("/h/Hemo/2026-12-28 hello?/made.txt", "mine")?
+        let _ = put("2026-12-28-2", "/code", "fix it")?
+        let _ = put("2026-12-28-3", "/code", "fix it")?
+        let _ = put("2026-12-28-4", "/h/Hemo/2026-12-28-cap", "capital")?
+        std.sys.write_text("$OLD/chats/2026-12-28-4/card.json", "{\"id\":\"2026-12-28-4\",\"title\":\"Capitals\",\"named\":true,\"folder\":\"/sprites\",\"own_folder\":\"/h/Hemo/2026-12-28-cap\",\"project\":\"p1\",\"at\":\"2026-12-29\",\"model\":\"a/m\",\"effort\":\"low\"}")?
+        std.sys.write_text("$OLD/choices.json", "{\"model\":\"a/m\",\"projects\":[{\"id\":\"p1\",\"name\":\"Sprites\",\"folder\":\"/sprites\"}]}")?
+        std.sys.write_text("$OLD/settings.toml", "default_model = 'a/m'\n[[provider]]\nname = 'a'\nbase_url = 'http://localhost/v1'\n")?
+
+        let said = app.move_in(OLD, "/h/Hemo")
+        assert said.contains("copied 4 chats") && !said.contains("could not")
+        let (s, problem) = app.load_shelf("/h/Hemo")
+        assert problem.is_empty() && s.chats.len() == 4 && s.choices.projects[0].name == "Sprites"
+        assert hemo.load_settings("/h/Hemo")?.provider[0].name == "a"
+        let c = hemo.Chat.open_quiet("/h/Hemo", "2026-12-28 hello?")?
+        assert c.folder() == "/h/Hemo/2026-12-28 hello?" && c.events.len() == 3
+        assert std.sys.Fs.read("${c.dir}/images/a.png")? == [1, 2, 3] && std.sys.Fs.read_text("${c.dir}/command-output/4.txt")? == "long" && std.sys.Fs.read_text("${c.dir}/made.txt")? == "mine"
+        assert s.chats[s.find("2026-12-28-fix-it") ?? 9].folder == "/code" && s.find("2026-12-28-fix-it-2") is .Some(_)
+        let cap = s.chats[s.find("2026-12-28-cap") ?? 9].clone()
+        assert cap.title == "Capitals" && cap.named && cap.project == "p1" && cap.folder == "/sprites" && cap.effort == "low" && cap.at == "2026-12-29"
+        assert std.sys.Fs.read_text("$OLD/chats/2026-12-28-1/log.jsonl")? == first
+
+        // Later deletions stay deleted.
+        std.sys.Fs.remove_tree("/h/Hemo/2026-12-28-cap")?
+        assert app.move_in(OLD, "/h/Hemo") == "" && app.load_shelf("/h/Hemo").0.chats.len() == 3
+        // Cut short before the settings were written, it goes on without making doubles.
+        std.sys.Fs.remove(hemo.settings_path("/h/Hemo"))?
+        assert app.move_in(OLD, "/h/Hemo") != "" && app.load_shelf("/h/Hemo").0.chats.len() == 4
+    }
+}
+
+test "with nothing old there is nothing to say, and what fails is named" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        std.sys.Fs.make_dir_all("/h/Hemo")?
+        assert app.move_in(OLD, "/h/Hemo") == ""
+        std.sys.Fs.make_dir_all("$OLD/chats/2026-12-28-9")?
+        assert app.move_in(OLD, "/h/Hemo").contains("could not be copied:\n$OLD/chats/2026-12-28-9/log.jsonl")
+    }
+}

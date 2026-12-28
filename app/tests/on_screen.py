@@ -4,14 +4,14 @@ import json, os, shutil, subprocess, sys, tempfile
 
 APP, ROOT = os.path.abspath(sys.argv[1]), os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 T = os.path.realpath(tempfile.mkdtemp(prefix="hemo-vid-"))
-os.makedirs(T + "/data/chats/one"), os.makedirs(T + "/work")
+os.makedirs(T + "/data/one"), os.makedirs(T + "/work")
 shutil.copy(ROOT + "/spike/assets/clip.mp4", T + "/work/clip.mp4")
 base = {"at": "", "failed": False, "prompt_tokens": 0, "completion_tokens": 0, "took_ms": 0}
 events = [{"kind": "chat", "text": "s", "folder": T + "/work", "model": "m"}, {"kind": "user", "text": "play"}, {"kind": "assistant", "text": "![A clip](clip.mp4)", "finish": "stop"}]
-with open(T + "/data/chats/one/log.jsonl", "w") as f:
+with open(T + "/data/one/chat.jsonl", "w") as f:
     f.writelines(json.dumps({**base, **e}) + "\n" for e in events)
-with open(T + "/data/settings.toml", "w") as f:
-    f.write('default_model="f/m"\n[[provider]]\nname="f"\nbase_url="http://127.0.0.1:1/v1"\n[[provider.model]]\nid="m"\n')
+with open(T + "/data/Settings.json", "w") as f:
+    json.dump({"default_model": "f/m", "provider": [{"name": "f", "base_url": "http://127.0.0.1:1/v1", "model": [{"id": "m"}]}]}, f)
 shots = ["first", "still", "play1", "play2", "pause1", "pause2"]
 steps = ["sleep 700", "shot first", "sleep 300", "shot still", "click 300 250", "sleep 600", "shot play1", "sleep 300", "shot play2", "click 300 250", "sleep 300", "shot pause1", "sleep 300", "shot pause2"]
 # Fn-E, Fn-D, Control-Command-Space, then a plain E.

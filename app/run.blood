@@ -10,7 +10,7 @@ fn Page.hear(mut s: Page, move n: Said, root: str) -> Option<u64> {
             return .Some(count)
         }
         .Title { .. } | .Models { .. } => {}
-        .Chat { id, folder, .. } => {
+        .Chat { id, folder } => {
             s.chat_dir = "$root/$id"
             s.id = move id
             s.log.folder = folder.clone()
@@ -144,18 +144,20 @@ pub fn main() -> u8 {
 }
 
 /// What starting up found: what stays fixed, the settings, keys from the environment, and any problem.
-struct Found { boot: Boot, settings: hemo.Settings = hemo.Settings {}, keys: Vec<(str, str)> = [], shelf: Shelf, folder: str = "", problem: str = "" }
+struct Found { boot: Boot, settings: hemo.Settings = hemo.Settings {}, keys: Vec<(str, str)> = [], shelf: Shelf, folder: str = "", problem: str = "", moved: str = "" }
 
 /// Reads the settings and the chat list. A problem is shown in the window, not lost on a terminal nobody sees.
 fn look(o: Options) -> Found needs { std.sys.Fs, std.sys.Env } {
     let home = std.sys.Env.var("HOME") ?? "/"
     let data = hemo.data_dir(home)
     let f = Found {
-        boot: Boot { root: "$data/chats", data: data.clone(), home: home.clone(), env: [], temp: std.sys.Env.var("TMPDIR") ?? "/tmp" }
-        shelf: Shelf { data: data.clone(), home: home.clone() }
+        boot: Boot { root: data.clone(), home: home.clone(), env: [], temp: std.sys.Env.var("TMPDIR") ?? "/tmp" }
+        shelf: Shelf { data: data.clone() }
     }
     try {
         std.sys.Fs.make_dir_all(f.boot.root)?
+        // Earlier versions kept everything out of sight.
+        if std.sys.Env.var_non_empty("HEMO_HOME") is .None { f.moved = move_in("$home/Library/Application Support/Hemo", data) }
         f.settings = hemo.load_settings(data)?
         f.boot.env = hemo.tool_env(f.settings)
         for p in f.settings.provider { if !p.key_env.is_empty() { f.keys.push((p.name.clone(), std.sys.Env.var(p.key_env) ?? "")) } }
@@ -164,7 +166,7 @@ fn look(o: Options) -> Found needs { std.sys.Fs, std.sys.Env } {
         hemo.BadSettings { why } => f.problem = move why
         std.sys.IoError { kind, path } => f.problem = "$path: $kind"
     }
-    let (shelf, trouble) = load_shelf(data, home)
+    let (shelf, trouble) = load_shelf(data)
     if f.problem.is_empty() { f.problem = trouble }
     // The model last used, unless it has gone from the settings.
     let last: Option<(hemo.ProviderRow, hemo.ModelRow)> = try f.settings.find(shelf.choices.model)
@@ -202,6 +204,7 @@ fn start(o: Options) -> u8
     s.show(move first)
     s.resize(W, H)
     if !o.resume.is_empty() { s.open_chat(b.root, o.resume) }
+    if !found.moved.is_empty() { s.page.log.push(Block { kind: .Note, text: found.moved.clone() }) }
     if found.settings.provider.is_empty() && found.problem.is_empty() { s.page.log.push(Block { kind: .Note, text: NO_MODEL }) }
     if !found.problem.is_empty() { s.page.log.push(Block { kind: .Note, text: found.problem.clone(), failed: true }) }
     let script = if o.script.is_empty() { Script {} } else { Script.load(o.script) }
@@ -244,7 +247,7 @@ fn State.news(mut s: State, move n: News, reach: Reach) -> Option<u64> needs { s
         s.hear_models(provider, got)
         return .None
     }
-    let made: Option<(str, str, str)> = if what is .Chat { id, folder, own } { .Some((id.clone(), folder.clone(), own.clone())) } else { .None }
+    let made: Option<(str, str)> = if what is .Chat { id, folder } { .Some((id.clone(), folder.clone())) } else { .None }
     let ended = what is .Ended(_)
     let at: Option<u64> = .None
     let who: Option<Page> = .None
@@ -263,9 +266,9 @@ fn State.news(mut s: State, move n: News, reach: Reach) -> Option<u64> needs { s
     }
     let .Some(p) = who else { return at }
     if made is .Some(m) {
-        let (id, folder, own) = m
-        let c = s.card(id) ?? Card { id: id.clone(), own_folder: own.clone(), title: p.title.clone() }
-        c.folder = folder.clone()
+        let (id, folder) = m
+        let c = s.card(id) ?? Card { id: id.clone(), title: p.title.clone() }
+        c.folder = if folder == s.shelf.home_of(id) { "" } else { folder.clone() }
         c.project = p.project.clone()
         c.model = p.model.clone()
         c.effort = p.effort.clone()
@@ -322,11 +325,7 @@ fn State.launch(mut s: State, t: Outgoing, jobs: std.sync.Channel<Work>, ticks: 
     s.page.flag = flag
     s.page.running = true
     s.settle()
-    let own = match s.card(s.page.id) { .Some(c) => c.own_folder.clone(), .None => "" }
-    let taken: Vec<str> = []
-    for c in s.shelf.chats { if !c.own_folder.is_empty() { taken.push(c.own_folder.clone()) } }
     let _ = jobs.try_send(.Message(Job {
-        own, taken
         page: s.page.key, flag, id: s.page.id.clone(), text: t.text.clone(), pictures: t.pictures.clone(), folder: s.page.folder.clone(), full: s.page.full
         provider: provider.clone(), model: model.clone(), effort: s.page.effort.clone(), key
     }))
@@ -438,7 +437,7 @@ fn window_loop(mut sh: ui.Window, mut s: State, b: Boot, mut script: Script, job
             w.invalidate()
         }
         if wants.save_prompt is .Some(t) {
-            let saved = try hemo.save_prompt(s.home, t)
+            let saved = try hemo.save_prompt(s.shelf.data, t)
             if saved is .Err(e) { s.say = .Some("Could not save: ${e.kind}") } else {
                 s.close_prompt()
                 s.say = .Some("System prompt saved")
@@ -532,8 +531,8 @@ fn window_loop(mut sh: ui.Window, mut s: State, b: Boot, mut script: Script, job
 
 struct PromptError { why: str }
 
-fn read_prompt(home: str) -> str needs { std.sys.Fs } fails { PromptError } {
-    hemo.load_prompt(home) catch {
+fn read_prompt(data: str) -> str needs { std.sys.Fs } fails { PromptError } {
+    hemo.load_prompt(data) catch {
         std.sys.IoError { kind, .. } => fail PromptError { why: "Could not read the prompt: $kind" }
         std.Malformed { .. } => fail PromptError { why: "The prompt file is not valid text" }
     }

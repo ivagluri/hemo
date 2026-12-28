@@ -26,6 +26,7 @@ test "server errors and nonsense are reported" {
 test "a request replays the log, with pictures after all results" {
     provide { std.sys.MemFs, std.sys.Clock.Fixed } {
         let c = hemo.Chat.create("/data", "one", "/work", "m", "System.")?
+        std.sys.Fs.make_dir_all("${c.dir}/images")?
         std.sys.Fs.write("${c.dir}/images/p.png", [1, 2, 3])?
         c.append(hemo.Event { kind: "user", text: "first" })?
         c.append(hemo.Event { kind: "assistant", text: "old", reasoning: "old thought" })?

@@ -3,26 +3,32 @@ namespace hemo
 
 pub shareable service Sandbox {
     /// The command that runs `script` in bash and lets it write only under `roots`, which must
-    /// be resolved paths.
-    fn wrap(script: str, roots: [str]) -> std.sys.Command
+    /// be resolved paths. Hemo's records in `hemo`, its own folder, stay out of reach even there.
+    fn wrap(script: str, roots: [str], hemo: str) -> std.sys.Command
 }
 
 /// macOS: `sandbox-exec`. Reading and the network stay open. Starting programs through
 /// LaunchServices, Apple events or launchd is blocked, because those would run outside the
 /// sandbox, and so is signalling processes the command didn't start.
 pub layer Sandbox.Seatbelt: Sandbox {
-    fn wrap(script: str, roots: [str]) -> std.sys.Command {
+    fn wrap(script: str, roots: [str], hemo: str) -> std.sys.Command {
         let cmd = std.sys.command("/usr/bin/sandbox-exec")
-        for a in ["-p", seatbelt_profile(roots), "/bin/bash", "-c", script.clone()] { std.sys.arg(mut cmd, a) }
+        for a in ["-p", seatbelt_profile(roots, hemo), "/bin/bash", "-c", script.clone()] { std.sys.arg(mut cmd, a) }
         cmd
     }
 }
 
-pub fn seatbelt_profile(roots: [str]) -> str {
+pub fn seatbelt_profile(roots: [str], hemo: str) -> str {
     let p = "(version 1)(allow default)(deny file-write*)"
     p.push("(allow file-write* (literal \"/dev/null\") (literal \"/dev/zero\") (literal \"/dev/tty\") (literal \"/dev/dtracehelper\")")
     for r in roots { p.push(" (subpath ${sbpl_string(r)})") }
     p.push(")")
+    if !hemo.is_empty() {
+        // Later rules win. Links and moved folders would be ways round the first one.
+        let at = sbpl_regex(hemo)
+        let records = "(regex #\"^$at/(Settings[.]json|Choices[.]json|System prompt[.]md|[^/]+/(chat[.]jsonl|card[.]json))$$\")"
+        p.push("(deny file-write* $records)(deny file-link $records)(deny file-write-unlink (regex #\"^$at(/[^/]+)?$$\"))")
+    }
     p.push("(deny appleevent-send)(deny lsopen)(deny job-creation)")
     p.push("(deny process-exec (literal \"/usr/bin/open\") (literal \"/usr/bin/osascript\") (literal \"/bin/launchctl\") (literal \"/usr/bin/crontab\") (literal \"/usr/bin/at\"))")
     p.push("(deny signal)(allow signal (target same-sandbox))")
@@ -30,6 +36,28 @@ pub fn seatbelt_profile(roots: [str]) -> str {
 }
 
 fn sbpl_string(s: str) -> str { "\"${s.replace("\\", "\\\\").replace("\"", "\\\"")}\"" }
+
+/// `s` as it stands in a regex. A quote can't be written in one, so any character may take its place.
+fn sbpl_regex(s: str) -> str {
+    let out = ""
+    for c in s.chars() {
+        if c == '"' { out.push("."); continue }
+        if c < 128 && !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '/' || c == ' ' || c == '-' || c == '_') { out.push("\\") }
+        out.push_char(c)
+    }
+    out
+}
+
+/// Whether `path` is one of the files Hemo keeps about itself or a chat. Both must be resolved. Capitals
+/// don't count, because on a Mac they don't in file names either.
+pub fn is_record(path: str, hemo: str) -> bool {
+    let p = path.lower()
+    let base = "${hemo.lower()}/"
+    if hemo.is_empty() || !p.starts_with(base) { return false }
+    let parts = p[base.len()..p.len()].clone().split("/")
+    if parts.len() == 1 { return parts[0] == "settings.json" || parts[0] == "choices.json" || parts[0] == "system prompt.md" }
+    parts.len() == 2 && (parts[1] == "chat.jsonl" || parts[1] == "card.json")
+}
 
 /// Whether `path` is one of `roots` or inside one. Both must be resolved.
 pub fn is_inside(path: str, roots: [str]) -> bool {

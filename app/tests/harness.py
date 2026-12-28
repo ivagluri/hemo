@@ -17,7 +17,7 @@ URL = f"http://127.0.0.1:{port}/v1"
 
 def settings(*models):
     """Writes settings with these models on the fake server."""
-    with open(T + "/data/settings.json", "w") as f:
+    with open(T + "/data/Settings.json", "w") as f:
         json.dump({"default_model": "fake/m", "effort": "low", "provider": [{"name": "fake", "base_url": URL, "model": list(models)}]}, f)
 
 

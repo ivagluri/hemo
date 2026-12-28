@@ -9,6 +9,8 @@ pub struct Place {
     pub roots: Vec<str>
     /// Where long output and pictures are kept.
     pub chat_dir: str
+    /// Hemo's folder, resolved. Its records are never written by tools.
+    pub hemo: str = ""
     pub home: str
     /// The environment for commands, as `NAME=value`, with API keys already removed.
     pub env: Vec<str>
@@ -98,6 +100,7 @@ fn writable(p: Place, path: str, tool: str) -> Result<str, str> needs { std.sys.
     let .Some(real) = real_target(full_path(p, path)) else {
         return .Err("Can't tell where $path leads, so nothing was written. It may go through a broken link.")
     }
+    if is_record(real, p.hemo) { return .Err("$path is Hemo's own record, so it can't be changed.") }
     if p.full_access || is_inside(real, p.roots) { return .Ok(real) }
     if Front.approve(Ask { what: "$tool a file outside the chat's folder", detail: real.clone() }) { return .Ok(real) }
     .Err("The user did not allow writing to $real. The working folder is ${p.folder}.")
@@ -117,10 +120,10 @@ fn bash(p: Place, a: BashArgs) -> Outcome needs { std.sys.Fs, std.sys.Process, S
         std.sys.arg(mut c, "-c")
         std.sys.arg(mut c, a.command)
         c
-    } else { Sandbox.wrap(a.command, p.roots) }
+    } else { Sandbox.wrap(a.command, p.roots, p.hemo) }
     std.sys.in_dir(mut cmd, p.folder)
     cmd.env = .Some(p.env.clone())
-    let file = "${p.chat_dir}/output/${p.serial}.txt"
+    let file = "${p.chat_dir}/command-output/${p.serial}.txt"
     let limit = std.num.clamp(a.timeout_seconds, 1, 3600)
     let out = capture(cmd, file, limit) catch { std.sys.IoError { kind, path } => failed("Could not run the command: $kind ($path)") }
     if out.failed && out.text.contains("No such file or directory") && unquoted_path(p, a.command) is .Some(path) {
@@ -176,6 +179,8 @@ fn capture(cmd: std.sys.Command, file: str, limit_s: u64) -> Outcome
     let long = text.len() < all.len()
     if long { text = "[First ${all.len() - text.len()} bytes left out. All of it: $file]\n$text" } else {
         std.sys.Fs.remove(file) catch { _ => () }
+        // The folder goes too unless it holds earlier output.
+        std.sys.Fs.remove(std.path.parent(file) ?? file) catch { _ => () }
     }
     let ok = false
     if ended.is_empty() {
@@ -274,7 +279,7 @@ fn read_image(p: Place, a: ImageArgs) -> Outcome needs { std.sys.Fs } {
     let made = fit_picture(bytes) catch { e => return failed("$path is not a picture this app can read: $e") }
     let (data, mime, w, h) = move made
     let file = "images/${p.serial}.${if mime == "image/png" { "png" } else { "jpg" }}"
-    let saved = try std.sys.Fs.write("${p.chat_dir}/$file", data)
+    let saved = save_picture("${p.chat_dir}/$file", data)
     if saved is .Err(e) { return failed("Could not keep a copy of the picture: ${e.kind}") }
     Outcome { text: "$path, $w by $h pixels.", pictures: [Picture { file, mime }] }
 }
@@ -285,9 +290,16 @@ pub fn attach_picture(chat_dir: str, name: str, path: str) -> Result<Picture, st
     let made = fit_picture(bytes) catch { e => return .Err("$path is not a picture this app can read: $e") }
     let (data, mime, _, _) = move made
     let file = "images/$name.${if mime == "image/png" { "png" } else { "jpg" }}"
-    let saved = try std.sys.Fs.write("$chat_dir/$file", data)
+    let saved = save_picture("$chat_dir/$file", data)
     if saved is .Err(e) { return .Err("Could not keep a copy of the picture: ${e.kind}") }
     .Ok(Picture { file, mime })
+}
+
+fn save_picture(path: str, data: Vec<u8>) -> Result<(), std.sys.IoError> needs { std.sys.Fs } {
+    try {
+        std.sys.Fs.make_dir_all(std.path.parent(path) ?? "/")?
+        std.sys.Fs.write(path, data)?
+    }
 }
 
 /// Decodes a picture and makes it small enough for a model. PNG and JPEG that already fit are

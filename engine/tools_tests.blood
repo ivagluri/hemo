@@ -11,7 +11,7 @@ layer Answer(yes: bool): hemo.Front {
 /// `base/work` is the chat's folder. Nothing else under `base` may be written.
 fn place(base: str) -> hemo.Place needs { std.sys.Fs } fails { std.sys.IoError } {
     let real = std.sys.Fs.resolve(base)?
-    for d in ["work", "chat/images", "outside"] { std.sys.Fs.make_dir_all("$real/$d")? }
+    for d in ["work", "chat", "outside"] { std.sys.Fs.make_dir_all("$real/$d")? }
     hemo.Place { folder: "$real/work", roots: ["$real/work"], chat_dir: "$real/chat", home: "$real/outside", env: ["PATH=/usr/bin:/bin"] }
 }
 
@@ -109,7 +109,7 @@ test "long output keeps its end and the whole is saved" {
         let r = hemo.run_tool(p, sh("seq 1 30000; printf '\\377\\n'"))
         assert r.text.len() < 41000
         assert r.text.ends_with("30000\n?\n[Exit status 0]")
-        assert std.sys.Fs.stat("${p.chat_dir}/output/0.txt")?.len > 100000
+        assert std.sys.Fs.stat("${p.chat_dir}/command-output/0.txt")?.len > 100000
     }
 }
 
@@ -167,5 +167,32 @@ test "read_image keeps a copy, shrinking big pictures" {
         assert kept.w == 1568 && kept.h == 392
         std.sys.write_text("${p.folder}/fake.png", "not a picture")?
         assert hemo.run_tool(p, call("read_image", "{\"path\":\"fake.png\"}")).failed
+    }
+}
+
+test "Hemo's own records can't be changed, however it is tried" {
+    provide { std.sys.Host, hemo.Sandbox.Seatbelt, Answer(true) } {
+        let t = std.r#test.TempDir.with_prefix("he(m).o")?
+        defer std.r#test.TempDir.close(move t)?
+        let p = place(t.path())?
+        // The chat works in its own folder, inside Hemo's.
+        p.hemo = std.path.parent(p.folder)?
+        let kept = ["${p.folder}/chat.jsonl", "${p.folder}/card.json", "${p.hemo}/Settings.json", "${p.hemo}/Choices.json", "${p.hemo}/System prompt.md"]
+        for f in kept { std.sys.write_text(f, "as it was")? }
+        // Even a project that holds all of Hemo's folder.
+        p.roots = [std.path.parent(p.hemo)?]
+        for c in [
+            "echo x >> chat.jsonl", "echo x > CHAT.JSONL", "rm -f chat.jsonl", "mv chat.jsonl z", "echo n > n; mv -f n card.json", "ln chat.jsonl hard && echo x >> hard"
+            "ln -s chat.jsonl soft && echo x >> soft", "mv '${p.folder}' '${p.hemo}/other'", "mv '${p.hemo}' '${p.hemo}2'", "rm -rf '${p.hemo}'", "echo x > ../Settings.json", "echo x > ../Choices.json", "echo x > '../System prompt.md'"
+        ] {
+            assert hemo.run_tool(p, sh(c)).failed
+            for f in kept { assert std.sys.Fs.read_text(f)? == "as it was" }
+        }
+        std.sys.Fs.make_dir_all(p.folder)?
+        assert !hemo.run_tool(p, sh("echo x > mine.txt && mkdir -p sub && echo y > sub/chat.jsonl")).failed
+        // The file tools refuse even with full access.
+        p.full_access = true
+        for f in ["chat.jsonl", "Card.JSON", "../settings.json"] { assert hemo.run_tool(p, call("write", "{\"path\":\"$f\",\"content\":\"x\"}")).text.contains("Hemo's own record") }
+        for f in kept { assert std.sys.Fs.read_text(f)? == "as it was" }
     }
 }

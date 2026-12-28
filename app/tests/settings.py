@@ -3,7 +3,7 @@ import json, os
 
 from harness import SHOTS, T, URL, asked, done, dump, play
 
-FILE = T + "/data/settings.json"
+FILE = T + "/data/Settings.json"
 
 
 def saved():

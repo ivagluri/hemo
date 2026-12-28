@@ -130,12 +130,17 @@ fn complain(why: str) -> u8 needs { std.sys.Stdio } {
     1
 }
 
-/// Saved chat ids, oldest first. Ids start with their date.
+/// Saved chat ids, the last one used at the end.
 fn chat_ids(root: str) -> Vec<str> needs { std.sys.Fs } {
     let ids: Vec<str> = []
     let found = std.sys.Fs.list(root) catch { std.sys.IoError { .. } => return ids }
-    for d in found { if d.kind is .Dir { ids.push(d.name.clone()) } }
-    ids.sort()
+    let all: Vec<(i64, str)> = []
+    for d in found {
+        let log: Option<std.sys.Stat> = try std.sys.Fs.stat("$root/${d.name}/chat.jsonl")
+        if log is .Some(st) { all.push((st.modified.ns, d.name.clone())) }
+    }
+    all.sort()
+    for (_, id) in all { ids.push(id.clone()) }
     ids
 }
 
@@ -152,7 +157,7 @@ fn go(args: Vec<str>) -> u8
     let o = parse(args)?
     let home = std.sys.Env.var("HOME") ?? "/"
     let data = hemo.data_dir(home)
-    let root = "$data/chats"
+    let root = data.clone()
     std.sys.Fs.make_dir_all(root)?
 
     if o.chats {
@@ -188,11 +193,10 @@ fn go(args: Vec<str>) -> u8
         .None => {
             let now = std.sys.Clock.wall()
             let date = std.time.format_rfc3339(now)
-            // Milliseconds keep ids in the order the chats were made, which "last" relies on.
             let ms = std.text.show((now.ns / 1000000 % 1000).to_u64() + 1000)
             let stamp = "${date[0..19].clone().replace(":", "").replace("T", "-")}-${ms[1..4]}"
             let fresh = "$stamp-${random_tag()?}"
-            hemo.Chat.create(root, fresh, folder, name, hemo.system_prompt(hemo.load_prompt(home)?, folder, date[0..10]))?
+            hemo.Chat.create(root, fresh, folder, name, hemo.system_prompt(hemo.load_prompt(data)?, folder, date[0..10], false))?
         }
     }
     if o.full && !chat.is_full_access() { chat.append(hemo.Event { kind: "mode", text: "full" })? }
@@ -221,7 +225,7 @@ fn go(args: Vec<str>) -> u8
             model: hemo.Model { id: row.id.clone(), context: row.context, images: row.images }
             effort: if o.effort.is_empty() { settings.effort.clone() } else { o.effort.clone() }
             place: hemo.Place {
-                folder: folder.clone(), roots: hemo.writable_roots(folder), chat_dir: chat.dir.clone(), home: home.clone()
+                folder: folder.clone(), roots: hemo.writable_roots(folder), chat_dir: chat.dir.clone(), hemo: std.sys.Fs.resolve(data)?, home: home.clone()
                 env: hemo.tool_env(settings)
             }
         }

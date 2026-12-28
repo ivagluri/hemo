@@ -8,8 +8,8 @@ T = os.path.realpath(tmp.name)
 os.makedirs(T + "/work"), os.makedirs(T + "/home")
 server = subprocess.Popen([sys.executable, HERE + "/fake_model.py", T + "/requests"], stdout=subprocess.PIPE, text=True)
 port = server.stdout.readline().strip()
-with open(T + "/home/settings.toml", "w") as f:
-    f.write(f'default_model = "fake/m"\n[[provider]]\nname = "fake"\nbase_url = "http://127.0.0.1:{port}/v1"\nkey_env = "FAKE_KEY"\n[[provider.model]]\nid = "m"\n')
+with open(T + "/home/Settings.json", "w") as f:
+    json.dump({"default_model": "fake/m", "provider": [{"name": "fake", "base_url": f"http://127.0.0.1:{port}/v1", "key_env": "FAKE_KEY", "model": [{"id": "m"}]}]}, f)
 env = dict(os.environ, HEMO_HOME=T + "/home", FAKE_KEY="sesame")
 
 
@@ -24,8 +24,9 @@ def run(*args, text=""):
 
 
 def last_log():
-    d = T + "/home/chats/"
-    with open(d + sorted(os.listdir(d))[-1] + "/log.jsonl") as f:
+    d = T + "/home/"
+    logs = [d + x + "/chat.jsonl" for x in os.listdir(d) if os.path.exists(d + x + "/chat.jsonl")]
+    with open(max(logs, key=os.path.getmtime)) as f:
         return [json.loads(x) for x in f]
 
 

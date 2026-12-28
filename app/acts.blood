@@ -265,7 +265,7 @@ fn State.act(mut s: State, move a: Act, reach: Reach, flags: Vec<std.sync.Atomic
         .BoxAll => s.page.composer.select_all()
         .Prompt => {
             if s.page.running { s.say = .Some("Wait for the reply, or stop it, to edit the prompt") } else {
-                match try read_prompt(s.home) { .Ok(t) => s.open_prompt(move t), .Err(e) => s.say = .Some(e.why) }
+                match try read_prompt(s.shelf.data) { .Ok(t) => s.open_prompt(move t), .Err(e) => s.say = .Some(e.why) }
             }
         }
     }
@@ -324,17 +324,15 @@ fn State.move_chat(mut s: State, root: str, id: str, project: str) needs { std.s
         return
     }
     let .Some(c) = s.card(id) else { return }
-    let folder = if !to.is_empty() { to } else if !c.own_folder.is_empty() { c.own_folder.clone() } else { c.folder.clone() }
-    if folder != c.folder && !log_event(root, id, hemo.Event { kind: "folder", folder: folder.clone() }) {
+    let own = s.shelf.home_of(id)
+    if to != c.folder && !log_event(root, id, hemo.Event { kind: "folder", folder: to.clone() }) {
         s.say = .Some("Could not move the chat")
         return
     }
-    if folder != c.folder && !c.own_folder.is_empty() && c.folder == c.own_folder {
-        tidy(c.own_folder, s.home)
-        // Files are not moved, because the chat, or the person, may point to them where they are.
-        if std.sys.Fs.exists(c.own_folder) catch { std.sys.IoError { .. } => false } { s.say = .Some("Its files so far stay in ${s.short_path(c.own_folder)}") }
-    }
-    c.folder = folder.clone()
+    // Files are not moved, because the chat, or the person, may point to them where they are.
+    if c.folder.is_empty() && !to.is_empty() && made_files(own) { s.say = .Some("Its files so far stay in ${s.short_path(own)}") }
+    c.folder = to.clone()
+    let folder = if to.is_empty() { own } else { to }
     c.project = project.clone()
     s.keep_card(c)
     s.each_page(id) { mut p =>
@@ -342,6 +340,14 @@ fn State.move_chat(mut s: State, root: str, id: str, project: str) needs { std.s
         p.log.folder = folder.clone()
         p.project = project.clone()
     }
+}
+
+/// Whether a chat's own folder holds more than Hemo's record of it.
+fn made_files(dir: str) -> bool needs { std.sys.Fs } {
+    let all = std.sys.Fs.list(dir) catch { std.sys.IoError { .. } => return false }
+    let own: Vec<str> = ["chat.jsonl", "card.json", "images", "command-output", ".DS_Store"]
+    for d in all { if !own.contains(d.name) { return true } }
+    false
 }
 
 fn State.add_project(mut s: State, folder: str) needs { std.sys.Fs, std.sys.Clock } {
@@ -373,6 +379,11 @@ fn State.delete(mut s: State, id: str, reach: Reach, flags: Vec<std.sync.Atomic<
         }
         return
     }
+    let why = s.shelf.keeps(id)
+    if !why.is_empty() {
+        s.say = .Some(why)
+        return
+    }
     let running = false
     for p in mut s.away {
         if p.id == id && p.running {
@@ -392,12 +403,12 @@ fn State.delete(mut s: State, id: str, reach: Reach, flags: Vec<std.sync.Atomic<
 }
 
 fn State.trash(mut s: State, id: str, reach: Reach) needs { std.sys.Fs, Shim } {
-    for path in s.shelf.belongings(id) {
-        let there = std.sys.Fs.exists(path) catch { std.sys.IoError { .. } => true }
-        if there && !to_trash(path, s.shelf.data, reach.scripted) {
-            s.say = .Some("Could not move ${s.short_path(path)} to the Trash")
-            return
-        }
+    // The one folder is all there is of a chat.
+    let path = s.shelf.home_of(id)
+    let there = std.sys.Fs.exists(path) catch { std.sys.IoError { .. } => true }
+    if there && !to_trash(path, s.shelf.data, reach.scripted) {
+        s.say = .Some("Could not move ${s.short_path(path)} to the Trash")
+        return
     }
     if s.shelf.find(id) is .Some(i) { let _: Option<Card> = try s.shelf.chats.remove(i) }
     for i in 0..s.away.len() {

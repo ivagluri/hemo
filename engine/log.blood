@@ -17,6 +17,7 @@ pub struct Picture { pub file: str, pub mime: str }
 /// - `result`: `call`, `name`, `text`, `failed`, `took_ms` and `pictures`.
 /// - `mode`: `text`, `sandboxed` or `full`.
 /// - `folder`: `folder`, where the chat works from then on.
+/// An empty `folder`, there or in `chat`, is the chat's own directory, wherever that has been moved.
 /// - `system`: `text`, which replaces the system prompt from the next request on.
 @derive(std.Json, std.Eq)
 pub struct Event {
@@ -53,12 +54,12 @@ pub struct BadLog { pub line: u64, pub why: str }
 
 pub struct Chat {
     pub id: str
-    /// The chat's own directory in the app's data folder.
+    /// The chat's own directory, named after it. Holds this log, and what the chat makes.
     pub dir: str
     pub events: Vec<Event> = []
 }
 
-pub fn Chat.log_path(c: Chat) -> str { "${c.dir}/log.jsonl" }
+pub fn Chat.log_path(c: Chat) -> str { "${c.dir}/chat.jsonl" }
 
 /// Writes `e` to disk, then keeps it. An event that could not be written is not kept.
 pub fn Chat.append(mut c: Chat, move e: Event) needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
@@ -71,14 +72,13 @@ pub fn Chat.append(mut c: Chat, move e: Event) needs { std.sys.Fs, std.sys.Clock
     c.events.push(move e)
 }
 
-/// Starts a chat in a new directory under `root`.
+/// Starts a chat in a new directory under `root`. It works there too when `folder` is `""`.
 pub fn Chat.create(root: str, id: str, folder: str, model: str, system: str) -> Chat
     needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
     let c = Chat { id: id.clone(), dir: "$root/$id" }
     std.sys.Fs.make_dir_all(root)?
     // Fails if the id is taken, so two chats can never share a log.
     std.sys.Fs.create_dir(c.dir)?
-    std.sys.Fs.create_dir("${c.dir}/images")?
     c.append(Event { kind: "chat", folder: folder.clone(), model: model.clone(), text: system.clone() })?
     c
 }
@@ -154,7 +154,7 @@ pub fn Chat.unanswered(c: Chat) -> Vec<Call> {
 pub fn Chat.folder(c: Chat) -> str {
     let folder = ""
     for e in c.events { if e.kind == "chat" || e.kind == "folder" { folder = e.folder.clone() } }
-    folder
+    if folder.is_empty() { c.dir.clone() } else { folder }
 }
 
 /// The system prompt in force.
@@ -166,7 +166,7 @@ pub fn Chat.system(c: Chat) -> str {
 
 /// Switches the chat to `prompt` if it was started, or last used, with another.
 pub fn Chat.use_prompt(mut c: Chat, prompt: str) needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
-    let text = system_prompt(prompt, c.folder(), c.events[0].at[0..10])
+    let text = system_prompt(prompt, c.folder(), c.events[0].at[0..10], c.folder() == c.dir)
     if text != c.system() { c.append(Event { kind: "system", text })? }
 }
 

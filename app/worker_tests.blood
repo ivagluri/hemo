@@ -11,28 +11,16 @@ test "folder names come from the message, without anything unsafe" {
     assert app.folder_words("日本語 🔑 key") == "日本語 🔑 key"
 }
 
-test "a taken folder name gets a number" {
-    provide { std.sys.MemFs } {
-        assert app.new_folder("/h/Hemo", "2026-12-28", "hi", [])? == "/h/Hemo/2026-12-28-hi"
-        assert app.new_folder("/h/Hemo", "2026-12-28", "hi", [])? == "/h/Hemo/2026-12-28-hi-2"
-        assert app.new_folder("/h/Hemo", "2026-12-28", "//", [])? == "/h/Hemo/2026-12-28"
-        assert app.new_folder("/h/Hemo", "2026-12-28", "hello? (a & b); 日本", [])? == "/h/Hemo/2026-12-28-hello-a-b-日本"
-    }
-}
-
-test "an empty folder goes, but its name stays taken and one with a file is kept" {
-    provide { std.sys.MemFs } {
-        let a = app.new_folder("/h/Hemo", "2026-12-28", "hi", [])?
-        app.tidy(a, "/h")
-        assert !std.sys.Fs.exists(a)?
-        let b = app.new_folder("/h/Hemo", "2026-12-28", "hi", [a.clone()])?
-        assert b == "$a-2"
-        std.sys.write_text("$b/made.txt", "x")?
-        app.tidy(b, "/h")
-        assert std.sys.Fs.exists("$b/made.txt")?
-        std.sys.Fs.make_dir_all("/h/code")?
-        app.tidy("/h/code", "/h")
-        app.tidy("", "/h")
-        assert std.sys.Fs.exists("/h/code")?
+test "a chat is named after its first words, and never shares a folder" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let a = app.new_chat("/h/Hemo", "hi", "", "m")?
+        let date = a.id[0..10].clone()
+        assert a.id == "$date-hi" && a.folder() == "/h/Hemo/$date-hi"
+        // Whatever holds the name, even a folder that is not a chat.
+        std.sys.Fs.make_dir_all("/h/Hemo/$date-hi-2")?
+        let b = app.new_chat("/h/Hemo", "hi", "/work", "m")?
+        assert b.id == "$date-hi-3" && b.folder() == "/work"
+        assert app.new_chat("/h/Hemo", "//", "", "m")?.id == date
+        assert app.new_chat("/h/Hemo", "hello? (a & b); 日本", "", "m")?.id == "$date-hello-a-b-日本"
     }
 }

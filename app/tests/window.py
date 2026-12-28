@@ -13,7 +13,7 @@ try:
     f, rows = d["a"]
     assert "User|show " in rows and "None|Thinking…" in rows and "how everything looks" not in rows, rows
     assert "None|Folder overview" in rows and "Code|def total(sizes):" in rows and "```" not in rows, rows
-    assert f["stick"] == "true" and f["folder"].startswith(T + "/home/Hemo/20") and not os.path.exists(f["folder"]), f  # nothing was made in it
+    assert f["stick"] == "true" and f["folder"].startswith(T + "/data/20") and sorted(os.listdir(f["folder"])) == ["card.json", "chat.jsonl"], f
     f, rows = d["b"]
     assert "Thinking|how everything looks." in rows and f["stick"] == "false", (f, rows)
 
@@ -39,7 +39,7 @@ try:
     assert d["stopped"][0]["running"] == "false" and "None|Stopped." in d["stopped"][1]
 
     # The same chat, opened again, looks the same.
-    chat = sorted(os.listdir(T + "/data/chats"))[-1]
+    chat = [x for x in os.listdir(T + "/data") if "run-seq" in x][0]
     d2 = play([dump("again")], "--resume", chat)
     want = [r for r in d["stopped"][1].split("\n") if r.startswith(("User", "Tool", "Failed"))]
     got = [r for r in d2["again"][1].split("\n") if r.startswith(("User", "Tool", "Failed"))]
@@ -68,7 +68,7 @@ try:
     assert d["full"][0]["full"] == "true" and d["full"][0]["box"] == ""
 
     # Editing the system prompt.
-    saved = T + "/home/Hemo/System prompt.md"
+    saved = T + "/data/System prompt.md"
     assert not os.path.exists(saved)
     d = play([
         "type half a message", "key , cmd", "sleep 50", "key down", "key down", "key enter", "sleep 200", dump("edit"), f"shot {SHOTS}/7-prompt.png", "type EXTRA", "key escape", "sleep 50", dump("warn"),

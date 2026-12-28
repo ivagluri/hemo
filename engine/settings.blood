@@ -1,4 +1,4 @@
-/// The providers and their models, kept in `settings.json`.
+/// The providers and their models, kept in `Settings.json`.
 namespace hemo
 
 @derive(std.Json)
@@ -31,31 +31,27 @@ pub struct Settings {
 @derive(std.Show)
 pub struct BadSettings { pub why: str }
 
-/// Reads the settings. Until the app has saved its own, they come from the `settings.toml` that
-/// earlier versions used, which is then left as it is.
+/// Reads the settings, which are blank until the app has saved some.
 pub fn load_settings(data: str) -> Settings needs { std.sys.Fs } fails { BadSettings } {
-    let file = "$data/settings.json"
+    let file = settings_path(data)
     try {
-        if std.sys.Fs.exists(file)? {
-            let text = std.sys.Fs.read_text(file)?
-            return std.json.decode<Settings>(text) catch { b => fail BadSettings { why: "settings.json: ${b.format()}" } }
-        }
-        let old = "$data/settings.toml"
-        if !std.sys.Fs.exists(old)? { return Settings {} }
-        let s = parse_toml(std.sys.Fs.read_text(old)?)?
-        save_settings(data, s)?
-        s
+        if !std.sys.Fs.exists(file)? { return Settings {} }
+        let text = std.sys.Fs.read_text(file)?
+        std.json.decode<Settings>(text) catch { b => fail BadSettings { why: "Settings.json: ${b.format()}" } }
     } catch {
         BadSettings { why } => fail BadSettings { why }
         std.sys.IoError { kind, path } => fail BadSettings { why: "$path: $kind" }
-        std.Malformed { .. } => fail BadSettings { why: "The settings file is not valid text." }
+        std.Malformed { .. } => fail BadSettings { why: "Settings.json is not valid text." }
     }
 }
 
+pub fn settings_path(data: str) -> str { "$data/Settings.json" }
+
 pub fn save_settings(data: str, s: Settings) needs { std.sys.Fs } fails { std.sys.IoError } {
-    std.sys.write_text("$data/settings.json", std.json.format_pretty(std.json.encode(s)) catch { _ => std.json.encode(s) })?
+    std.sys.write_text(settings_path(data), std.json.format_pretty(std.json.encode(s)) catch { _ => std.json.encode(s) })?
 }
 
+/// Reads the `settings.toml` that the first versions used.
 pub fn parse_toml(text: str) -> Settings fails { BadSettings } {
     let v = toml.parse(text) catch { toml.Error { line, msg, .. } => fail BadSettings { why: "settings.toml, line $line: $msg" } }
     std.json.decode<Settings>(toml.encode_json(v, false)) catch { b => fail BadSettings { why: "settings.toml: ${b.format()}" } }
@@ -155,10 +151,10 @@ pub fn tool_env(s: Settings) -> Vec<str> needs { std.sys.Env } {
     out
 }
 
-/// The app's own folder for settings and chats.
+/// Hemo's folder, in plain sight: the settings, the system prompt and a folder for each chat.
 pub fn data_dir(home: str) -> str needs { std.sys.Env } {
     if std.sys.Env.var_non_empty("HEMO_HOME") is .Some(d) { return d }
-    if std.os.target() is .MacOs { "$home/Library/Application Support/Hemo" } else { "$home/.local/share/hemo" }
+    "$home/Hemo"
 }
 
 /// The working folder and the system's temporary folders, resolved: where tools may write.
@@ -176,22 +172,24 @@ pub fn default_prompt() -> str {
     "You are Hemo, an assistant on the user's own computer. You can chat, and you can use tools to work with files and run commands.\n\n- Use tools when the task needs them. For ordinary questions, just answer.\n- Look before you change: read a file before editing it, and check that a change worked.\n- Do what was asked, no more. Say so if something failed or you are unsure.\n- Keep answers short. Write Markdown. To show a picture or video, write ![description](</absolute/path>) on its own line."
 }
 
-/// Where the person's own prompt is kept: in plain sight, as Markdown.
-pub fn prompt_path(home: str) -> str { "$home/Hemo/System prompt.md" }
+/// Where the person's own prompt is kept, as Markdown.
+pub fn prompt_path(data: str) -> str { "$data/System prompt.md" }
 
 /// The person's prompt, or the default when they have not written one.
-pub fn load_prompt(home: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
-    let path = prompt_path(home)
+pub fn load_prompt(data: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let path = prompt_path(data)
     if !std.sys.Fs.exists(path)? { return default_prompt() }
     std.sys.Fs.read_text(path)?
 }
 
-pub fn save_prompt(home: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
-    std.sys.Fs.make_dir_all("$home/Hemo")?
-    std.sys.write_text(prompt_path(home), text)?
+pub fn save_prompt(data: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(data)?
+    std.sys.write_text(prompt_path(data), text)?
 }
 
-/// The whole system message: the prompt, then the facts every chat needs.
-pub fn system_prompt(prompt: str, folder: str, date: str) -> str {
-    "${prompt.trim()}\n\nWorking folder: $folder\nCommands already run in the working folder, so use relative paths there.\nDate: $date".trim().clone()
+/// The whole system message: the prompt, then the facts every chat needs. `own` is whether the folder is the
+/// chat's own, which also holds its record.
+pub fn system_prompt(prompt: str, folder: str, date: str, own: bool) -> str {
+    let record = if own { "\nIn it, chat.jsonl, card.json, images and command-output are Hemo's record of this chat, not the user's files." } else { "" }
+    "${prompt.trim()}\n\nWorking folder: $folder\nCommands already run in the working folder, so use relative paths there.$record\nDate: $date".trim().clone()
 }

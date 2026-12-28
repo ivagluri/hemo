@@ -44,7 +44,8 @@ fn State.chat_menu(s: State, id: str) -> Menu {
         m.gap(1)
         m.choice(1, "No Project", loose, .MoveChat { id: id.clone(), project: "" })
     }
-    m.add("Show Folder in Finder", .Reveal(c.folder.clone()))
+    m.add("Show in Finder", .Reveal(s.shelf.home_of(id)))
+    if !c.folder.is_empty() { m.add(if s.shelf.project(c.project) is .Some(_) { "Show Project in Finder" } else { "Show Working Folder in Finder" }, .Reveal(c.folder.clone())) }
     m.gap(0)
     m.add("Move to Trash", .Delete(id.clone()))
     m

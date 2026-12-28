@@ -1,20 +1,15 @@
 namespace hemo.settings_tests
 
-const OLD: str = "default_model = 'local/org/m'\n# a note\n[[provider]]\nname = 'local'\nbase_url = 'http://127.0.0.1:8000/v1'\nkey_command = 'echo k'\n[[provider.model]]\nid = 'org/m'\ncontext = 32768\n"
-
-test "settings.toml is read once, then the app's own file counts" {
+test "settings are blank at first, then come back as saved" {
     provide { std.sys.MemFs } {
         std.sys.Fs.make_dir_all("/d")?
         assert hemo.load_settings("/d")?.provider.is_empty()
-        std.sys.write_text("/d/settings.toml", OLD)?
-        let s = hemo.load_settings("/d")?
-        let (p, m) = s.find(s.default_model)?
-        assert p.name == "local" && p.key_command == "echo k" && m.context == 32768 && !m.images
-        s.provider[0].name = "mine"
+        let s = hemo.parse_toml("default_model = 'local/org/m'\n# a note\n[[provider]]\nname = 'local'\nbase_url = 'http://127.0.0.1:8000/v1'\nkey_command = 'echo k'\n[[provider.model]]\nid = 'org/m'\ncontext = 32768\n")?
         hemo.save_settings("/d", s)?
-        std.sys.write_text("/d/settings.toml", "a = ")?
-        assert hemo.load_settings("/d")?.provider[0].name == "mine"
-        assert (try s.find("mine/none")).is_err() && (try s.find("bare")).is_err()
+        let again = hemo.load_settings("/d")?
+        let (p, m) = again.find(again.default_model)?
+        assert p.name == "local" && p.key_command == "echo k" && m.context == 32768 && !m.images
+        assert (try again.find("local/none")).is_err() && (try again.find("bare")).is_err()
     }
 }
 
@@ -23,8 +18,8 @@ test "mistakes name the problem" {
     assert (try hemo.parse_toml("[[provider]]\nname = 'x'\n")).is_err()
     provide { std.sys.MemFs } {
         std.sys.Fs.make_dir_all("/d")?
-        std.sys.write_text("/d/settings.json", "{")?
-        assert (try hemo.load_settings("/d")) is .Err(e) && e.why.contains("settings.json")
+        std.sys.write_text("/d/Settings.json", "{")?
+        assert (try hemo.load_settings("/d")) is .Err(e) && e.why.contains("Settings.json")
     }
 }
 
