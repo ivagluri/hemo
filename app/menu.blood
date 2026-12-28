@@ -120,7 +120,7 @@ fn State.place_menu(s: State, x: f32, y: f32) -> Menu {
     if s.page.log.rows[row].action is .Media(id) && s.page.log.media[id].kind != .Missing {
         let path = s.page.log.media[id].path.clone()
         m.gap(0)
-        m.add("Open", .OpenFile(path.clone()))
+        m.add("Open", .OpenGiven(path.clone()))
         m.add("Show in Finder", .Reveal(path.clone()))
         if s.page.log.media[id].kind == .Picture { m.add("Copy Picture", .CopyPicture(path)) }
         return m

@@ -364,14 +364,9 @@ fn State.pref_flush(mut s: State) needs { std.sys.Fs, std.sys.Clock, hemo.Keyrin
 /// Forgets servers that were added and never filled in.
 fn State.drop_blank(mut s: State) needs { std.sys.Fs, hemo.Keyring } {
     let i = s.settings.provider.len()
-    let some = false
-    for k in 0..s.settings.tool_server.len() {
-        let at = s.settings.tool_server.len() - 1 - k
-        if !s.settings.tool_server[at].command.is_empty() { continue }
-        let _: Option<hemo.ToolServer> = try s.settings.tool_server.remove(at)
-        some = true
-        break
-    }
+    let had = s.settings.tool_server.len()
+    s.settings.tool_server.retain { x => !x.command.is_empty() }
+    let some = s.settings.tool_server.len() < had
     while i > 0 {
         i -= 1
         if !s.settings.provider[i].base_url.is_empty() || !s.settings.provider[i].model.is_empty() { continue }

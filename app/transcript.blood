@@ -397,8 +397,11 @@ fn Transcript.lay_media(mut t: Transcript, url: str, band: Band) needs { std.sys
         t.lay_plain("[Not loaded from the web: $url]", .Dim, band, .None, 1)
         return
     }
-    let clean = if url.starts_with("file://") { url[7..url.len()].clone() } else { url.clone() }
-    let path = if clean.starts_with("/") { clean.clone() } else { std.path.join(t.folder, clean) }
+    let path = t.local(url)
+    if path.is_empty() {
+        t.lay_plain("[Can't show $url]", .Removed, band, .None, 1)
+        return
+    }
     let id = t.media.len()
     for k in 0..t.media.len() { if t.media[k].path == path { id = k } }
     if id == t.media.len() { t.media.push(measure(path)) }
@@ -547,7 +550,7 @@ pub fn tool_block(call: hemo.Call, line: str) -> Block {
         for l in content.split("\n") { detail.push("+ $l\n") }
     }
     if !detail.is_empty() { detail = detail[0..detail.len() - 1].clone() }
-    Block { kind: .Tool, title, detail, running: true, tucked: call.name.starts_with("mcp__") }
+    Block { kind: .Tool, title, detail, running: true, tucked: hemo.is_server_tool(call.name) }
 }
 
 fn field(v: std.json.Value, key: str) -> str {

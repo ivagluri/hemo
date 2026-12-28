@@ -1,6 +1,6 @@
 # What Hemo tells the model
 
-Everything built into Hemo that a model gets and you did not write, word for word. `<…>` stands for what differs. None of it can be changed in the app; the system prompt can, with `/prompt`. `app/tests/compact.py` checks this file against what is really sent, so change both together.
+Everything built into Hemo that a model gets and you did not write, word for word. `<…>` stands for what differs. None of it can be changed in the app; the system prompt can, with `/prompt`. The suites `compact.py`, `servers.py` and `window.py` in `app/tests` check this file against what is really sent, so change both together.
 
 ## With every message
 

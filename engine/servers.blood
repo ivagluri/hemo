@@ -54,8 +54,11 @@ pub fn tool_name(server: str, tool: str) -> str {
     "${name[0..std.num.min(name.len(), 55)]}_${std.text.fmt_hex_u64(h.finish() & 0xffffffff, 8)}"
 }
 
+/// Whether a tool comes from a server.
+pub fn is_server_tool(name: str) -> bool { name.starts_with(MARK) }
+
 /// A tool's name for a person: a server's tool without the marks, such as `art draw`.
-pub fn shown_name(name: str) -> str { if name.starts_with(MARK) { name[MARK.len()..name.len()].clone().replace("__", " ") } else { name.clone() } }
+pub fn shown_name(name: str) -> str { if is_server_tool(name) { name[MARK.len()..name.len()].clone().replace("__", " ") } else { name.clone() } }
 
 /// The server and the tool that the model's `name` stands for, among servers that are on.
 pub fn find_tool(servers: Vec<ToolServer>, name: str) -> Option<(u64, u64)> {
@@ -120,7 +123,7 @@ pub fn tools_in(text: str) -> Vec<(str, str)> {
 /// The tools from servers among them.
 pub fn loaded_in(text: str) -> Vec<str> {
     let out: Vec<str> = []
-    for (name, _) in tools_in(text) { if name.starts_with(MARK) { out.push(name.clone()) } }
+    for (name, _) in tools_in(text) { if is_server_tool(name) { out.push(name.clone()) } }
     out
 }
 

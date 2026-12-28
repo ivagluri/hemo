@@ -43,8 +43,7 @@ pub enum Act {
     PopModel
     PopEffort
     Reveal(str)
-    OpenFile(str)
-    /// Opens a file the model gave, or shows it in the Finder if opening might run it.
+    /// Opens a file from the chat, or shows it in the Finder if opening might run it.
     OpenGiven(str)
     CopyPicture(str)
     CopyText(str)

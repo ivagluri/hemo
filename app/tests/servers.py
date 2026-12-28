@@ -66,6 +66,12 @@ try:
     assert "Tool|load_tools count, paint\n" in rows and "Tool|art count\n" in rows and "count is 1" in rows and "Tool|1 picture, click" in rows and "painted in 3 steps" in rows and "count is 2" in d["two"][1], rows
     assert "1 picture" not in d["open"][1], d["open"][1]
     assert tools()[-3:] == ["load_tools", "mcp__art__count", "mcp__art__paint"], tools()
+    # What Hemo says itself is in PROMPTS.md, word for word.
+    bodies = [json.loads(x)["body"] for x in open(T + "/requests").read().strip().split("\n")]
+    loader = [t["function"]["description"] for b in bodies for t in b.get("tools", []) if t["function"]["name"] == "load_tools"][-1].split("\n")[0]
+    notes = [p["text"] for m in asked()[-1] if m["role"] == "user" and isinstance(m["content"], list) for p in m["content"]]
+    doc = open(ROOT + "/PROMPTS.md").read()
+    assert loader in doc and len(notes) == 2 and all(x in doc for x in notes), (loader, notes)
     l = log()
     assert len({p for p, _ in l}) == 1 and [x for _, x in l if x.startswith("start")] == [f"start {T}/work secret="] and l[-1][1] == "end" and not alive(), l
     assert any("answer" in x and "-32601" in x for _, x in l), l

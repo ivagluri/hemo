@@ -14,7 +14,7 @@ A native chat and coding agent written in Blood. [PLAN.md](PLAN.md) has the deci
 open build/Hemo.app
 ```
 
-Everything is in `~/Hemo` (`$HEMO_HOME` overrides it): `Settings.json`, `System prompt.md`, and a folder for each chat with its record, `chat.jsonl`, and whatever it made. Cmd-comma opens the settings: add a server by its address, and its models are read from it. An API key typed there goes to the Keychain.
+Everything is in `~/Hemo` (`$HEMO_HOME` overrides it): `Settings.json`, `System prompt.md`, and a folder for each chat with its record, `chat.jsonl`, and whatever it made. Cmd-comma opens the settings: add a server by its address, and its models are read from it. An API key typed there goes to the Keychain. `/mcp` adds tool servers (MCP over stdio), by the command that starts them.
 
 ## Tests
 

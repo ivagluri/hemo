@@ -1,7 +1,7 @@
 """One chat: replies, tools, asking, stopping, the message box, files. usage: window.py PATH_TO_APP [KEEP_DIR]"""
 import difflib, json, os
 
-from harness import SHOTS, T, asked, done, dump, play, settings
+from harness import ROOT, SHOTS, T, asked, done, dump, play, settings
 
 
 try:
@@ -133,6 +133,8 @@ try:
     assert system.index("Root rules.") < system.index("Package rules.") < system.index("Working folder: "), system
     rows = d["read"][1]
     line = "None|Context: system prompt, ../AGENTS.md, CLAUDE.md, what Hemo adds, 5 tools (about "
+    intro = [x for x in asked()[-1][0]["content"].split("\n") if x.startswith("The project's instructions")][0]
+    assert intro in open(ROOT + "/PROMPTS.md").read(), intro
     assert rows.count("Context: ") == 1 and rows.index(line) < rows.index("User|hello") and "Root rules." not in rows, rows
     # Opened, it holds exactly what was sent, and the switches for thinking and output leave it alone.
     for x in (d["open"][1], d["still"][1]):
