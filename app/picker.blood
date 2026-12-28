@@ -49,6 +49,9 @@ pub enum Act {
     /// The slider for when that happens by itself, and what it sets, in percent.
     PickAutoCompact
     SetAutoCompact(u64)
+    /// The slider for how large text is, and what it sets, in percent.
+    PickTextSize
+    SetTextSize(u64)
     /// Edits a name in the chat list.
     RenameHere { chat: bool, id: str }
     /// The model and thinking menus of the status line.
@@ -166,6 +169,7 @@ pub fn commands() -> Picker {
         ("/other-agents", "Use commands and skills from .claude and .agents folders too, or not", Act.ToggleOthers)
         ("/permission", "Let the model's commands write anywhere, or only in the sandbox", Act.Permission)
         ("/settings", "Open the settings: model servers, tool servers and the rest  ⌘,", Act.Settings)
+        ("/text-size", "Make everything in the window larger or smaller  ⌘+  ⌘-  ⌘0", Act.PickTextSize)
         ("/sidebar", "Show or hide the chat list  ⌘B", Act.ToggleSide)
     ] { p.items.push(Item { label: label.clone(), detail: keys(detail), act: act.clone() }) }
     p

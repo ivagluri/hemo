@@ -251,7 +251,7 @@ fn start(o: Options) -> u8
         let _ = sh.font(WIDE_BOLD, family(), 3)
     }
     Shim.keys_install()
-    let char_w = sh.measure_text("MMMMMMMMMMMMMMMMMMMM", PT, MONO, "") / 20.0
+    let char_w = char_width(mut sh)
     let found = look(o)
     let b = found.boot.clone()
     // Last of all, when no chat and no tool server is left that could write there.
@@ -442,6 +442,19 @@ fn State.launch_page(mut s: State, mut p: Page, jobs: std.sync.Channel<Work>, ti
     let _ = ticks.try_send(1)
 }
 
+fn char_width(mut sh: ui.Window) -> f32 needs { ui.WindowHost } { sh.measure_text("MMMMMMMMMMMMMMMMMMMM", PT, MONO, "") / 20.0 }
+
+/// Draws everything at the size in the settings. The window stays as large as it is, so less or more fits in it.
+fn State.rescale(mut s: State, mut sh: ui.Window) needs { std.sys.Fs, ui.WindowHost, Shim } {
+    s.zoom = std.num.clamp(s.settings.text_size, hemo.TEXT_MIN, hemo.TEXT_MAX)
+    Shim.size_hold()
+    let _ = sh.set_ui_scale(s.zoom * 10)
+    Shim.size_keep()
+    s.char_w = char_width(mut sh)
+    s.log_stale = true
+    s.resize(s.win_w, s.view_h)
+}
+
 fn State.resize(mut s: State, w: f32, h: f32) needs { std.sys.Fs } {
     s.win_w = w
     s.view_w = w - s.side_w()
@@ -477,6 +490,12 @@ fn window_loop(mut sh: ui.Window, mut s: State, b: Boot, mut script: Script, job
             return 0
         }
         let now = std.perf.now_ns()
+        if s.zoom != std.num.clamp(s.settings.text_size, hemo.TEXT_MIN, hemo.TEXT_MAX) {
+            s.rescale(mut sh)
+            // Told again where it is, since the place on the screen has changed.
+            ime = ui.Rect { x: -1.0, y: -1.0, w: 0.0, h: 0.0 }
+            w.invalidate()
+        }
         let vp = w.vp()
         if vp.w != s.win_w || vp.h != s.view_h {
             s.resize(vp.w, vp.h)

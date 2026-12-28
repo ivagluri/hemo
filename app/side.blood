@@ -10,24 +10,43 @@ pub const PICK_PAD: f32 = 8.0
 
 fn State.side_w(s: State) -> f32 { if s.shelf.choices.side && s.win_w >= SIDE_MIN { SIDE_W } else { 0.0 } }
 
-/// The width of the title strip's left end, which holds the button for the chat list: right of the window's own buttons on a Mac.
-pub fn strip_w() -> f32 { fold_x() + FOLD_W + 8.0 }
-priv const FOLD_W: f32 = 32.0
-priv fn fold_x() -> f32 { if std.os.target() is .Linux { 8.0 } else { 74.0 } }
+/// The room each button in the title strip takes.
+pub const TOP_BUTTON: f32 = 32.0
+/// The width of the title strip's left end, which holds the button for the chat list.
+fn State.strip_w(s: State) -> f32 { s.fold_x() + TOP_BUTTON + 8.0 }
+/// Right of the window's own buttons on a Mac, which don't grow with the text.
+fn State.fold_x(s: State) -> f32 { if std.os.target() is .Linux { 8.0 } else { 7400.0 / s.zoom.to_f32() } }
 
 /// A narrow window has no room for the chat list, so it has no button for it either.
 fn State.can_fold(s: State) -> bool { s.win_w >= SIDE_MIN }
-fn State.on_fold(s: State, x: f32, y: f32) -> bool { s.can_fold() && y >= 0.0 && y < TOP && x >= fold_x() && x < fold_x() + FOLD_W }
+fn State.on_fold(s: State, x: f32, y: f32) -> bool { s.can_fold() && y >= 0.0 && y < TOP && x >= s.fold_x() && x < s.fold_x() + TOP_BUTTON }
+/// The gear at the right end of the title strip.
+fn State.on_gear(s: State, x: f32, y: f32) -> bool { y >= 0.0 && y < TOP && x >= s.win_w - TOP_BUTTON - 8.0 && x < s.win_w - 8.0 }
 
 /// The button that shows or hides the chat list: a small window with its left part marked.
 fn draw_fold(s: State, mut v: ui.View<Msg>) {
-    v.row("strip", ui.Box { w: .Fixed(strip_w()), h: .Fixed(TOP), align: .Center }) { mut v =>
+    v.row("strip", ui.Box { w: .Fixed(s.strip_w()), h: .Fixed(TOP), align: .Center }) { mut v =>
         if s.can_fold() {
-            v.spacer("before", .Fixed(fold_x() + 7.0), .Fixed(1.0))
+            v.spacer("before", .Fixed(s.fold_x() + 7.0), .Fixed(1.0))
             v.row("fold", ui.Box { w: .Fixed(18.0), h: .Fixed(14.0), style: v.style(ui.Style { radius: 3.0, border_w: 1.0, border: .Some(ink(.Dim)), clip_children: true }) }) { mut v =>
                 v.spacer("edge", .Fixed(6.0), .Fill)
                 v.col("line", ui.Box { w: .Fixed(1.0), h: .Fill, style: v.style(ui.Style { bg: .Some(ink(.Dim)) }) }) { mut v => v.spacer("fill", .Fill, .Fill) }
             }
+        }
+    }
+}
+
+/// The button that opens and closes the settings.
+fn draw_gear(mut v: ui.View<Msg>) {
+    v.canvas_static("gear", ui.Size { w: 18.0, h: 18.0 }) { mut c =>
+        let mid = ui.canvas.Pt.new(9.0, 9.0)
+        let ring = ui.canvas.StrokeStyle { width: 1.4, ink: ink(.Dim) }
+        let tooth = ui.canvas.StrokeStyle { width: 2.6, ink: ink(.Dim) }
+        c.arc(mid, 5.0, 0.0, 6.2832, ring)
+        c.arc(mid, 2.0, 0.0, 6.2832, ui.canvas.StrokeStyle { width: 1.0, ink: ink(.Dim) })
+        let teeth: Vec<(f32, f32)> = [(1.0, 0.0), (0.7071, 0.7071), (0.0, 1.0), (-0.7071, 0.7071), (-1.0, 0.0), (-0.7071, -0.7071), (0.0, -1.0), (0.7071, -0.7071)]
+        for (x, y) in teeth {
+            c.line(ui.canvas.Pt.new(9.0 + x * 5.4, 9.0 + y * 5.4), ui.canvas.Pt.new(9.0 + x * 7.6, 9.0 + y * 7.6), tooth)
         }
     }
 }

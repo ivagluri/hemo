@@ -18,6 +18,8 @@ extern service Shim {
     fn copy_picture(path: [u8]) -> u32 = "hemo_copy_picture"
     fn trash(path: [u8]) -> u32 = "hemo_trash"
     fn pick_folder(mut out: [u8]) -> u32 = "hemo_pick_folder"
+    fn size_hold() = "hemo_size_hold"
+    fn size_keep() = "hemo_size_keep"
     fn keys_install() = "hemo_keys_install"
     fn keys_post(ch: u32, mods: u32) = "hemo_keys_post"
     fn keys_ran(mut out: [u8]) -> u32 = "hemo_keys_ran"
@@ -157,6 +159,8 @@ pub struct State {
     view_w: f32 = W
     view_h: f32 = H
     char_w: f32
+    /// The size the window is drawn at now, in percent.
+    zoom: u64 = 100
     drag: Drag = .None
     wants: Wants = Wants {}
     images: Map<u64, ui.ImageId>
@@ -345,6 +349,7 @@ fn draw(s: State, mut v: ui.View<Msg>) {
         let x = ev.x - side
         match ev.kind {
             .Down { button, .. } if button == ui.Button.Left && s.on_fold(ev.x, ev.y) => .Send(.Do(.ToggleSide))
+            .Down { button, .. } if button == ui.Button.Left && s.on_gear(ev.x, ev.y) => .Send(.Do(.Settings))
             .Down { button, clicks } if in_side && (button == ui.Button.Left || button == ui.Button.Right) => .Send(.SidePress { x: ev.x, y: ev.y - TOP, clicks, menu: button == ui.Button.Right })
             .Down { button, clicks } if button == ui.Button.Left => .Send(.Press { x, y: ev.y - TOP, clicks, shift: ev.mods.shift })
             .Down { button, .. } if button == ui.Button.Right => .Send(.MenuAt { x, y: ev.y - TOP })
@@ -370,13 +375,17 @@ fn draw_main(s: State, mut v: ui.View<Msg>) {
     let log_h = s.log_h()
     v.col("main", ui.Box { w: .Fixed(s.view_w), h: .Fill }) { mut v =>
         v.row("top", ui.Box { h: .Fixed(TOP), align: .Center }) { mut v =>
-            // As much room on the right, so the title stays in the middle.
             let alone = s.side_w() == 0.0 && s.can_fold()
-            if alone { draw_fold(s, mut v) }
+            // As much room on both sides, so the title stays in the middle.
+            let ends = if alone { s.strip_w() } else { TOP_BUTTON + 8.0 }
+            if alone { draw_fold(s, mut v) } else { v.spacer("before", .Fixed(ends), .Fixed(1.0)) }
             v.row("middle", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
                 s.label(mut v, "title", if s.prefs is .Some(_) { "Settings" } else if s.editing() { "System prompt" } else { s.page.title.clone() }, 11.5, .Dim)
             }
-            if alone { v.spacer("after", .Fixed(strip_w()), .Fixed(1.0)) }
+            v.row("after", ui.Box { w: .Fixed(ends), h: .Fill, align: .Center, justify: .End }) { mut v =>
+                draw_gear(mut v)
+                v.spacer("edge", .Fixed(15.0), .Fixed(1.0))
+            }
         }
         if s.prefs is .Some(p) {
             draw_prefs(s, p, mut v)
@@ -553,7 +562,7 @@ fn native_mods(key: ui.KeyIn, m: ui.Mods) -> ui.Mods {
 /// Whether the window acts on a key. Others go on to the system, such as Cmd-H.
 fn handles(key: ui.KeyIn, m: ui.Mods) -> bool {
     match key {
-        .Char { ch } => if m.cmd { "acvxzyqts,nb".contains(letter(ch)) } else { m.ctrl && "aekuwotc".contains(letter(ch)) }
+        .Char { ch } => if m.cmd { "acvxzyqts,nb+=-0".contains(letter(ch)) } else { m.ctrl && "aekuwotc".contains(letter(ch)) }
         .F { .. } | .Hotkey { .. } | .Insert => false
         _ => true
     }
@@ -748,6 +757,12 @@ fn edit_key(mut c: Composer, key: ui.KeyIn, m: ui.Mods) -> bool {
 
 /// Acts on a key. True means quit.
 fn State.key(mut s: State, key: ui.KeyIn, m: ui.Mods) -> bool {
+    if m.cmd && key is .Char { ch } && "+=-0".contains(letter(ch)) {
+        let now = s.settings.text_size
+        let to = match letter(ch) { "0" => 100, "-" => next_size(now, false), _ => next_size(now, true) }
+        if to != now { s.wants.acts.push(.SetTextSize(to)) }
+        return false
+    }
     if s.renaming is .Some(_) && !(m.cmd && key is .Char { ch } && letter(ch) == "q") {
         s.rename_key(key, m)
         return false

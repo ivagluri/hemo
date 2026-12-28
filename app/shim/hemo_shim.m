@@ -103,6 +103,10 @@ static bool run_system_key(NSEvent *e) {
     return true;
 }
 
+// A Mac window keeps its size when its text grows.
+void hemo_size_hold(void) {}
+void hemo_size_keep(void) {}
+
 void hemo_keys_install(void) {
     static bool done;
     if (done) return;

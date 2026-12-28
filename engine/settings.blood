@@ -49,6 +49,8 @@ pub struct Settings {
     pub tool_server: Vec<ToolServer> = []
     /// Whether commands and skills made for other agents count too.
     pub other_agents: bool = true
+    /// How large the app draws everything, in percent.
+    pub text_size: u64 = 100
 }
 
 @derive(std.Show)
@@ -108,6 +110,18 @@ pub fn parse_percent(typed: str) -> Option<u64> {
     if t.is_empty() { return .Some(0) }
     let n = std.num.parse_u64(t) catch { _ => return .None }
     if n == 0 || (n >= 20 && n <= 95) { .Some(n) } else { .None }
+}
+
+/// The smallest and largest sizes of text, in percent, that windows on every system can draw.
+pub const TEXT_MIN: u64 = 75
+pub const TEXT_MAX: u64 = 160
+
+/// A size of text as typed, in percent, with or without the sign. Nothing typed is the normal size.
+pub fn parse_text_size(typed: str) -> Option<u64> {
+    let t = typed.replace("%", "").trim().clone()
+    if t.is_empty() { return .Some(100) }
+    let n = std.num.parse_u64(t) catch { std.Malformed { .. } => return .None, std.Overflow { .. } => return .None }
+    if n >= TEXT_MIN && n <= TEXT_MAX { .Some(n) } else { .None }
 }
 
 /// A context size as typed, such as `131072`, `128k` or `1M`. Nothing typed is 0.

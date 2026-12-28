@@ -52,6 +52,15 @@ try:
     assert URL in d["open"][0]["prefs"] and "typing: " in d["key"][0]["prefs"] and d["chat"][0]["prefs"] == "", d["key"][0]
     assert saved()[0]["model"][0]["context"] == 4096, saved()
 
+    # The gear opens and closes the settings. Text gets larger and smaller with keys, a typed size and the slider, and stays so.
+    size = lambda: json.load(open(FILE))["text_size"]
+    d = play(["click 916 15", "sleep 100", dump("gear"), f"shot {SHOTS}/s6-gear.png", "click 916 15", "sleep 100", dump("shut"), "key = cmd", "sleep 50", "key + cmd", "sleep 100", "type larger", dump("larger"), f"shot {SHOTS}/s7-larger.png"])
+    assert "Text size" in d["gear"][0]["prefs"] and d["shut"][0]["prefs"] == "" and d["larger"][0]["box"] == "larger" and size() == 125, (d["gear"][0]["prefs"], size())
+    d = play(["type /text-size", "key enter", "sleep 50", dump("slider"), f"shot {SHOTS}/s8-slider.png", "key right", "key enter", "sleep 100"])
+    assert "125% / 140% / " in d["slider"][0]["picker"] and size() == 140, (d["slider"][0], size())
+    d = play(["key - cmd", "sleep 50", "key 0 cmd", "sleep 50", "key , cmd", "sleep 50", "key tab shift", "sleep 50", dump("at"), "type 300", "key tab", "sleep 100", dump("bad"), "key tab shift", "key a cmd", "type 90", "key tab", "sleep 100"])
+    assert ">100" in d["at"][0]["prefs"].split("Text size")[1] and "from 75 to 160" in d["bad"][0]["prefs"].split("Text size")[1] and size() == 90, (d["at"][0], d["bad"][0], size())
+
     # The lists follow the server without opening its page: at start, and each time the settings open.
     with open(FILE) as f:
         old = json.load(f)

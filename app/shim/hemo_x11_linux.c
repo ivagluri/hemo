@@ -481,6 +481,25 @@ void hemo_drops_install(uint64_t host) {
     if (pthread_create(&t, NULL, serve, NULL) == 0) pthread_detach(t); else g_host = 0;
 }
 
+// The toolkit makes the window larger along with its text, which can push its lower end off the screen. These two put
+// back the size it had, and the toolkit takes what fits from what the window manager then reports.
+static uint32_t g_size[2];
+void hemo_size_hold(void) {
+    g_size[0] = 0;
+    if (!g_host) return;
+    xcb_get_geometry_reply_t *r = xcb_get_geometry_reply(g_link.c, xcb_get_geometry(g_link.c, g_window), NULL);
+    if (r) { g_size[0] = r->width; g_size[1] = r->height; }
+    free(r);
+}
+
+void hemo_size_keep(void) {
+    if (!g_host || !g_size[0]) return;
+    // The toolkit asked over a connection of its own, and this has to come after it.
+    usleep(20000);
+    xcb_configure_window(g_link.c, g_window, XCB_CONFIG_WINDOW_WIDTH | XCB_CONFIG_WINDOW_HEIGHT, g_size);
+    xcb_flush(g_link.c);
+}
+
 // Takes files or a picture off the clipboard, to be collected like drops. Returns 0 when it holds text or nothing.
 uint32_t hemo_paste(void) {
     static Link l;

@@ -47,7 +47,7 @@ try:
     assert e["again"][1].strip() == d["path"][1].strip(), e["again"][1]
 
     # Without those for other agents, by command and in the settings.
-    d = play(["type /other-agents", "key enter", "sleep 100", dump("off"), "type /", "sleep 100", dump("list"), "key escape", "type hello", "key enter", "wait", dump("told"), "key , cmd", "sleep 50", dump("prefs"), f"shot {SHOTS}/r3-settings.png", "key tab shift", "key space", "sleep 100", dump("on")], "--folder", WORK)
+    d = play(["type /other-agents", "key enter", "sleep 100", dump("off"), "type /", "sleep 100", dump("list"), "key escape", "type hello", "key enter", "wait", dump("told"), "key , cmd", "sleep 50", dump("prefs"), f"shot {SHOTS}/r3-settings.png", "key tab shift", "key tab shift", "key space", "sleep 100", dump("on")], "--folder", WORK)
     assert "Only your own" in d["off"][0]["notice"] and "/far" not in d["list"][0]["picker"] and "/sprites" in d["list"][0]["picker"], d["list"][0]
     assert "- far (" not in asked()[-1][0]["content"] and "[ ]" in d["prefs"][0]["prefs"] and "[x]" in d["on"][0]["prefs"], d["on"][0]["prefs"]
     assert json.load(open(T + "/data/Settings.json"))["other_agents"] is True

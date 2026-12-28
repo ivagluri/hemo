@@ -333,6 +333,13 @@ fn State.act(mut s: State, move a: Act, reach: Reach, flags: Vec<std.sync.Atomic
             s.keep_settings()
             s.say = .Some(if n == 0 { "Chats are compacted only with /compact" } else { "Chats are compacted at $n%" })
         }
+        .PickTextSize => s.picker = .Some(text_sizes(s.settings.text_size))
+        // The window loop draws at the new size.
+        .SetTextSize(n) => {
+            s.settings.text_size = n
+            s.keep_settings()
+            s.say = .Some("Text is at $n%")
+        }
         .BoxCut if s.prefs is .Some(_) => s.pref_key(.Char { ch: 'x' }, ui.Mods { cmd: true })
         .BoxCopy if s.prefs is .Some(_) => s.pref_key(.Char { ch: 'c' }, ui.Mods { cmd: true })
         .BoxAll if s.prefs is .Some(_) => s.pref_key(.Char { ch: 'a' }, ui.Mods { cmd: true })
@@ -363,6 +370,34 @@ pub fn auto_compact(now: u64, m: hemo.ModelRow) -> Picker {
         if n == now { p.at = p.items.len() }
         let what = if n == 0 { "Off: only when you type /compact" } else if m.size() == 0 { "At $n%. How much ${m.id} holds is not known, so it waits for /compact." } else { "At $n%: ${short_count(m.size() * n / 100)} of the ${short_count(m.size())} tokens ${m.id} holds" }
         p.items.push(Item { label: if n == 0 { "off" } else { "$n%" }, detail: what, act: .SetAutoCompact(n) })
+    }
+    p
+}
+
+/// The sizes of text to step through. One typed in the settings gets a stop of its own.
+fn size_stops(now: u64) -> Vec<u64> {
+    let stops: Vec<u64> = [hemo.TEXT_MIN, 80, 90, 100, 110, 125, 140, 150, hemo.TEXT_MAX]
+    if !stops.contains(now) {
+        stops.push(now)
+        stops.sort()
+    }
+    stops
+}
+
+/// The next size up or down, or the same one at the end.
+pub fn next_size(now: u64, larger: bool) -> u64 {
+    let stops = size_stops(now)
+    for i in 0..stops.len() {
+        if stops[i] == now { return if larger { stops[std.num.min(i + 1, stops.len() - 1)] } else if i > 0 { stops[i - 1] } else { now } }
+    }
+    now
+}
+
+pub fn text_sizes(now: u64) -> Picker {
+    let p = Picker { title: "Text size", text: "Makes everything in the window larger or smaller, on this computer.", slide: true }
+    for n in size_stops(now) {
+        if n == now { p.at = p.items.len() }
+        p.items.push(Item { label: "$n%", detail: if n == 100 { "The normal size" } else { "$n% of the normal size" }, act: .SetTextSize(n) })
     }
     p
 }

@@ -170,4 +170,6 @@ fn thinks(log: std.sync.Mutex<Vec<str>>) fails { std.sys.IoError } {
 test "percentages are read as people write them" {
     assert hemo.parse_percent("85 %") == .Some(85) && hemo.parse_percent("") == .Some(0) && hemo.parse_percent("0") == .Some(0)
     for bad in ["5", "99", "lots", "-3"] { assert hemo.parse_percent(bad) is .None }
+    assert hemo.parse_text_size("125 %") == .Some(125) && hemo.parse_text_size("") == .Some(100) && hemo.parse_text_size("75") == .Some(75)
+    for bad in ["74", "161", "0", "big"] { assert hemo.parse_text_size(bad) is .None }
 }

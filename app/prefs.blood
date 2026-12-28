@@ -4,7 +4,7 @@ namespace app
 
 /// Something the keyboard can stop at. Models are counted within the provider shown.
 @derive(Copy, Eq, Show)
-pub enum Stop { Back, Provider(u64), Add, Prompt, Percent, Url, Key, Start, Context(u64), Sees(u64), Remove, Tool(u64), AddTool, Command, Name, Folder, On, Others }
+pub enum Stop { Back, Provider(u64), Add, Prompt, Percent, Url, Key, Start, Context(u64), Sees(u64), Remove, Tool(u64), AddTool, Command, Name, Folder, On, Others, Size }
 
 pub struct Cell { pub col: u64, pub text: str, pub tone: Tone = .Text, pub stop: Option<Stop> = .None, pub cols: u64 = 0 }
 
@@ -42,7 +42,9 @@ priv const FIELD: u64 = 15
 priv const TOOL_FIELD: u64 = 19
 priv const SIZE_COLS: u64 = 10
 
-fn is_field(s: Stop) -> bool { s is .Percent | .Url | .Key | .Start | .Context(_) | .Command | .Name | .Folder }
+fn is_field(s: Stop) -> bool { s is .Percent | .Size | .Url | .Key | .Start | .Context(_) | .Command | .Name | .Folder }
+/// A field of the first screen, which belongs to no server.
+fn is_own_field(s: Stop) -> bool { s is .Percent | .Size }
 fn is_tool_field(s: Stop) -> bool { s is .Command | .Name | .Folder }
 
 fn field_text(s: hemo.Settings, p: Prefs, stop: Stop) -> str {
@@ -54,6 +56,7 @@ fn field_text(s: hemo.Settings, p: Prefs, stop: Stop) -> str {
         return match stop { .Command => x.command.clone(), .Name => x.name.clone(), _ => x.folder.clone() }
     }
     if stop == .Percent { return if s.compact_at > 0 { "${s.compact_at}" } else { "" } }
+    if stop == .Size { return "${s.text_size}" }
     let .Some(i) = at else { return "" }
     if i >= s.provider.len() { return "" }
     match stop {
@@ -102,10 +105,20 @@ pub fn Prefs.rows(p: Prefs, s: hemo.Settings, cols: u64) -> Vec<Vec<Cell>> {
             Cell { col: 6, text: if on { "${s.compact_at}" } else { "off" }, tone: if on { .Text } else { .Dim }, stop: .Some(.Percent), cols: 5 }
             Cell { col: 13, text: cut("% of the model's context. 0 is only with /compact.", cols - std.num.min(cols, 14)), tone: .Dim }
         ])
-        out.push([Cell { col: 2, text: p.why.clone(), tone: .Warn }])
+        // What is wrong shows under the field it is about.
+        let wrong_size = p.refused is .Some(r) && r.0 == .Size
+        out.push([Cell { col: 2, text: if wrong_size { "" } else { p.why.clone() }, tone: .Warn }])
         out.push([Cell { col: 0, text: "Commands and skills", tone: .Head }])
         out.push([Cell { col: 2, text: cut("Yours are Markdown files in the Commands and Skills folders, next to your chats.", cols - 3), tone: .Dim }])
         out.push([Cell { col: 2, text: if s.other_agents { "[x]" } else { "[ ]" }, stop: .Some(.Others), cols: 3 }, Cell { col: 7, text: cut("Also those made for other agents, in .claude and .agents folders", cols - std.num.min(cols, 8)), tone: .Text }])
+        out.push([])
+        out.push([Cell { col: 0, text: "Text size", tone: .Head }])
+        out.push([
+            Cell { col: 2, text: "At", tone: .Dim }
+            Cell { col: 6, text: "${s.text_size}", stop: .Some(.Size), cols: 5 }
+            Cell { col: 13, text: cut(keys("% of the normal size. Also ⌘+, ⌘- and ⌘0."), cols - std.num.min(cols, 14)), tone: .Dim }
+        ])
+        out.push([Cell { col: 2, text: if wrong_size { p.why.clone() } else { "" }, tone: .Warn }])
         return out
     }
     if i >= s.provider.len() { return out }
@@ -242,7 +255,7 @@ fn State.pref_go(mut s: State, to: Stop) {
 /// Asks the loop to save the field being edited, if it was changed.
 fn State.pref_keep(mut s: State, p: Prefs) {
     if !is_field(p.focus) || p.box.text == p.before { return }
-    if p.inside() || p.focus == .Percent { s.wants.acts.push(.Pref(.Text { provider: p.at ?? p.tool ?? 0, stop: p.focus, text: p.box.text.clone() })) }
+    if p.inside() || is_own_field(p.focus) { s.wants.acts.push(.Pref(.Text { provider: p.at ?? p.tool ?? 0, stop: p.focus, text: p.box.text.clone() })) }
 }
 
 fn State.pref_key(mut s: State, key: ui.KeyIn, m: ui.Mods) {
@@ -392,7 +405,7 @@ fn State.remove_provider(mut s: State, i: u64) needs { hemo.Keyring } {
 fn State.change(mut s: State, c: Change) needs { std.sys.Fs, std.sys.Clock, hemo.Keyring } {
     match c {
         .Text { provider, stop, text } => {
-            if stop != .Percent && provider >= (if is_tool_field(stop) { s.settings.tool_server.len() } else { s.settings.provider.len() }) { return }
+            if !is_own_field(stop) && provider >= (if is_tool_field(stop) { s.settings.tool_server.len() } else { s.settings.provider.len() }) { return }
             let why = s.set_field(provider, stop, text.trim().clone())
             if s.prefs is .Some(p) {
                 let q = p.clone()
@@ -416,6 +429,10 @@ fn State.set_field(mut s: State, i: u64, stop: Stop, text: str) -> str needs { s
         .Percent => {
             let .Some(n) = hemo.parse_percent(text) else { return "Write a number from 20 to 95, or 0 for off." }
             s.settings.compact_at = n
+        }
+        .Size => {
+            let .Some(n) = hemo.parse_text_size(text) else { return "Write a number from ${hemo.TEXT_MIN} to ${hemo.TEXT_MAX}." }
+            s.settings.text_size = n
         }
         .Url => {
             let url = hemo.clean_url(text)

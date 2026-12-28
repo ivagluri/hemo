@@ -30,6 +30,8 @@ Everything is in `~/Hemo` (`$HEMO_HOME` overrides it): `Settings.json`, `System 
 
 `/private` is for a chat that is not saved. The conversation stays in memory, and what has to be a file, such as pictures and long output, goes in a temporary folder that is deleted with the chat or when Hemo quits; after a crash, at the next start. What the model writes in a project or elsewhere stays, and the model server and tool servers see the chat as always and may keep records of their own.
 
+`⌘+`, `⌘-` and `⌘0` (Ctrl on Linux), `/text-size` or the settings make everything in the window larger or smaller, from 75% to 160%.
+
 A model server can have a start command, on its page in the settings or with `/start-command`, such as `ssh -o BatchMode=yes my-server ./start-llm.sh`. It runs when a message, or `/compact`, can't connect to the server: once for each message, one at a time, and never just because Hemo was opened. The chat shows the command and what it printed, and then your message is sent. The model gets none of that. It runs as you, outside the sandbox and without a time limit; Esc stops it. It should end once the server is ready, because Hemo tries for only about 17 seconds after that. If it leaves a server running on this computer, send that server's output to a file or `/dev/null`.
 
 ## Tests
