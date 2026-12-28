@@ -8,7 +8,7 @@ A native macOS chat and coding agent for local models, written in [Blood](https:
 
 It streams chats with any OpenAI-compatible server, runs sandboxed tools, shows pictures and videos in place, and takes MCP tool servers, Markdown commands and skills.
 
-[PLAN.md](PLAN.md) has the decisions and stages. [PROMPTS.md](PROMPTS.md) has every text that Hemo itself gives a model, word for word.
+[PROMPTS.md](PROMPTS.md) has every text that Hemo itself gives a model, word for word.
 
 | Folder | What it is |
 |---|---|
