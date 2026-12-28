@@ -4,7 +4,7 @@ import glob, os, shutil, subprocess
 from harness import SHOTS, T, asked, done, dump, play, settings
 
 settings({"id": "m", "context": 131072, "images": True, "images_set": True})
-TEMP = os.path.realpath(os.environ.get("TMPDIR", "/tmp"))
+TEMP = T
 WORK = ("--folder", T + "/work")
 
 

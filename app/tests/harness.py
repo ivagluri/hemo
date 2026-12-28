@@ -37,7 +37,7 @@ def play(steps, *args, shell="shell"):
     """Runs a script and returns its dumps, by name."""
     with open(T + "/script", "w") as f:
         f.write("\n".join(steps + ["quit"]) + "\n")
-    env = dict(os.environ, HEMO_HOME=T + "/data", HOME=T + "/home", SHELL=f"{T}/bin/{shell}", PATH="/usr/bin:/bin")
+    env = dict(os.environ, HEMO_HOME=T + "/data", HOME=T + "/home", SHELL=f"{T}/bin/{shell}", PATH="/usr/bin:/bin", TMPDIR=T)
     with open(T + "/trace", "w+") as trace:
         p = subprocess.Popen([APP, "--script", T + "/script", *args], env=env, stdout=trace, stderr=trace)
         try:

@@ -169,7 +169,9 @@ static bool queue_files(NSPasteboard *p, NSString *verb) {
             NSData *tiff = [[NSImage alloc] initWithPasteboard:p].TIFFRepresentation;
             png = tiff ? [[NSBitmapImageRep imageRepWithData:tiff] representationUsingType:NSBitmapImageFileTypePNG properties:@{}] : nil;
         }
-        NSString *path = [NSTemporaryDirectory() stringByAppendingPathComponent:
+        // The folder the rest of the app uses, which a test can set.
+        const char *temp = getenv("TMPDIR");
+        NSString *path = [(temp && *temp ? @(temp) : NSTemporaryDirectory()) stringByAppendingPathComponent:
             [NSString stringWithFormat:@"%@-%@.png", verb, [NSUUID.UUID.UUIDString substringToIndex:8]]];
         if (png && [png writeToFile:path atomically:YES]) [g_drops addObject:path];
     }
