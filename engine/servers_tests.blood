@@ -9,6 +9,11 @@ layer Quiet: hemo.Front {
     fn steered() -> Option<hemo.Message> { .None }
 }
 
+/// For tests that start nothing.
+pub layer Off: hemo.Servers {
+    fn call(server: hemo.ToolServer, _tool: str, _args: str, _place: hemo.Place) -> Result<str, str> { .Err("${server.name} is not running.") }
+}
+
 /// Says what it was asked.
 layer Echo: hemo.Servers {
     fn call(server: hemo.ToolServer, tool: str, args: str, _place: hemo.Place) -> Result<str, str> {

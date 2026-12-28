@@ -48,7 +48,7 @@ test "the older part gives way to a summary, and the log keeps it all" {
 }
 
 fn compacts(log: std.sync.Mutex<Vec<str>>) fails { std.sys.IoError, std.Malformed, hemo.BadLog } {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Process.Test, hemo.Sandbox.Seatbelt, hemo.Servers.Off, Watch(log), http.Client.Stub(http.ClientStubConfig.empty()) } {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Process.Test, hemo.Sandbox.Seatbelt, hemo.servers_tests.Off, Watch(log), http.Client.Stub(http.ClientStubConfig.empty()) } {
         http.ClientStubCtrl.on_post(URL, 200, says("SUMMARY"))
         let c = chat(8100)?
         let before = c.events.clone()
@@ -86,7 +86,7 @@ test "in the middle of a turn the person's message is kept word for word" {
 }
 
 fn midway(log: std.sync.Mutex<Vec<str>>) fails { std.sys.IoError, std.Malformed, hemo.BadLog } {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Process.Test, hemo.Sandbox.Seatbelt, hemo.Servers.Off, Watch(log), http.Client.Stub(http.ClientStubConfig.empty()) } {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Process.Test, hemo.Sandbox.Seatbelt, hemo.servers_tests.Off, Watch(log), http.Client.Stub(http.ClientStubConfig.empty()) } {
         http.ClientStubCtrl.on_post(URL, 200, says("SUMMARY"))
         std.sys.Fs.make_dir_all("/work")?
         let c = hemo.Chat.create("/data", "one", "/work", "m", "System.")?
@@ -108,7 +108,7 @@ test "when the whole chat no longer fits, a trimmed one is summarized, and failu
 }
 
 fn overfull(log: std.sync.Mutex<Vec<str>>) fails { std.sys.IoError, std.Malformed, hemo.BadLog } {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Process.Test, hemo.Sandbox.Seatbelt, hemo.Servers.Off, Watch(log), http.Client.Stub(http.ClientStubConfig.empty()) } {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Process.Test, hemo.Sandbox.Seatbelt, hemo.servers_tests.Off, Watch(log), http.Client.Stub(http.ClientStubConfig.empty()) } {
         let c = chat(9900)?
         let n = c.events.len()
         http.ClientStubCtrl.on_post(URL, 400, "{\"error\":{\"message\":\"no\"}}")

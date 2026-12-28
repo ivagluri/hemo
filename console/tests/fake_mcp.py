@@ -1,4 +1,4 @@
-"""A fake tool server. usage: fake_mcp.py LOG_FILE [MODE]. MODE is `dies` or `mute`. It logs each start, call and end."""
+"""A fake tool server. usage: fake_mcp.py LOG_FILE [MODE]. MODE is `dies`, `mute`, or `falls`, which dies when asked for its tools. It logs each start, call and end."""
 import base64, json, os, sys, time
 
 log, mode = sys.argv[1], (sys.argv[2:] or [""])[0]
@@ -29,6 +29,8 @@ for line in sys.stdin:
     if m["method"] == "initialize":
         send({"jsonrpc": "2.0", "id": "s1", "method": "roots/list"})
         r = {"protocolVersion": p["protocolVersion"], "capabilities": {"tools": {}}, "serverInfo": {"name": "fake", "version": "1"}, "instructions": "Show each picture in the answer."}
+    elif m["method"] == "tools/list" and mode == "falls":
+        sys.exit("tripped over the list")
     elif m["method"] == "tools/list" and "cursor" not in p:
         r = {"tools": [{"name": "count", "description": "Counts its calls.\nThe long part.", "inputSchema": {"type": "object"}},
                        {"name": "paint", "description": "Paints a picture.", "inputSchema": {"type": "object", "properties": {"path": {"type": "string"}}}}], "nextCursor": "2"}

@@ -111,7 +111,7 @@ fn first_line(text: str) -> str {
 /// The names in a list of tools, each with its description as sent.
 pub fn tools_in(text: str) -> Vec<(str, str)> {
     let out: Vec<(str, str)> = []
-    let v = std.json.Value.parse(text) catch { _ => return out }
+    let v = std.json.Value.parse(text) catch { std.json.Bad { .. } => return out }
     let i: u64 = 0
     while v.at_view(i) is .Some(t) {
         i += 1
@@ -148,7 +148,7 @@ pub fn Chat.use_tools(mut c: Chat, servers: Vec<ToolServer>, images: bool) needs
 /// Picks out what `load_tools` was asked for. Names go into `fresh`, unless the chat has them already.
 pub fn choose_tools(servers: Vec<ToolServer>, have: Vec<str>, args: str, mut fresh: Vec<str>) -> Outcome {
     let asked: Vec<str> = []
-    let v = std.json.Value.parse(args) catch { _ => .Null }
+    let v = std.json.Value.parse(args) catch { std.json.Bad { .. } => .Null }
     if v.get_view("names") is .Some(n) {
         if n.as_str() is .Some(text) { for x in text.split(",") { asked.push(x.trim().clone()) } }
         let i: u64 = 0
@@ -188,7 +188,7 @@ fn whole_name(servers: Vec<ToolServer>, asked: str) -> str {
 
 /// A server's result as the model and the person get it.
 pub fn server_outcome(p: Place, raw: str) -> Outcome needs { std.sys.Fs } {
-    let v = std.json.Value.parse(raw) catch { _ => .Null }
+    let v = std.json.Value.parse(raw) catch { std.json.Bad { .. } => .Null }
     let out = Outcome { text: "", failed: v.get_view("isError") is .Some(e) && e.as_bool() == .Some(true) }
     let parts: Vec<str> = []
     if v.get_view("content") is .Some(all) {
@@ -226,7 +226,7 @@ pub fn server_outcome(p: Place, raw: str) -> Outcome needs { std.sys.Fs } {
 }
 
 fn keep_picture(p: Place, n: u64, data: str) -> Result<Picture, str> needs { std.sys.Fs } {
-    let bytes = std.enc.base64_decode_vec(std.bytes.of_str(data), .Standard) catch { _ => return .Err("its data is damaged") }
+    let bytes = std.enc.base64_decode_vec(std.bytes.of_str(data), .Standard) catch { std.Malformed { .. } => return .Err("its data is damaged") }
     let made = fit_picture(bytes) catch { e => return .Err("$e") }
     let (small, mime, _, _) = move made
     let file = "images/${p.serial}-$n.${if mime == "image/png" { "png" } else { "jpg" }}"
@@ -240,11 +240,6 @@ pub shareable service Servers {
     /// Calls a server's tool for a chat, starting the server if it is not running. Gives the result as JSON, or
     /// why there is none.
     fn call(server: ToolServer, tool: str, args: str, place: Place) -> Result<str, str>
-}
-
-/// For when nothing may be started.
-pub layer Servers.Off: Servers {
-    fn call(server: ToolServer, _tool: str, _args: str, _place: Place) -> Result<str, str> { .Err("${server.name} is not running.") }
 }
 
 /// Servers that wait in `pool` between calls.
@@ -274,6 +269,8 @@ pub enum Trouble {
     Gone
     Stopped
     Slow
+    /// It wrote more than fits in one answer.
+    Flood
     /// It answered with an error.
     Refused { why: str }
     /// It could not be started.
@@ -311,7 +308,7 @@ fn with_server(pool: std.sync.Mutex<Vec<Running>>, s: ToolServer, tool: str, arg
         }
     }
     let got = try r.ask("tools/call", "{\"name\":${q(tool)},\"arguments\":$args}", 0)
-    if got is .Err(e) && e is .Gone {
+    if got is .Err(e) && e is .Gone | .Flood {
         let why = with_last_words(e, r)
         end_server(move r)
         fail why
@@ -326,7 +323,7 @@ fn take_waiting(pool: std.sync.Mutex<Vec<Running>>, s: ToolServer, p: Place) -> 
         match all.find_index({ x => x.chat == p.chat_dir && x.server == s.name }) { .Some(i) => all.try_remove(i), .None => Option<Running>.None }
     }
     let .Some(r) = move found else { return .None }
-    let over = r.child.try_wait() catch { _ => .Some(.Code { code: 0 }) }
+    let over = r.child.try_wait() catch { std.sys.IoError { .. } => .Some(.Code { code: 0 }) }
     if over is .None && r.terms == terms_of(s, p) { return .Some(move r) }
     end_server(move r)
     .None
@@ -358,12 +355,12 @@ fn end_server(move r: Running) needs { std.sys.Fs, std.sys.Process } {
     let Running { child, errors, .. } = move r
     // A server ends when its input does.
     child.close_stdin()
-    let _ = child.wait_within(500000000) catch { _ => .None }
+    let _ = child.wait_within(500000000) catch { std.sys.IoError { .. } => .None }
     // Also stops anything it left running.
     std.sys.IoChild.abort(move child)
-    std.sys.Fs.remove(errors) catch { _ => () }
+    std.sys.Fs.remove(errors) catch { std.sys.IoError { .. } => () }
     // The folder goes too unless it holds something else.
-    std.sys.Fs.remove(std.path.parent(errors) ?? errors) catch { _ => () }
+    std.sys.Fs.remove(std.path.parent(errors) ?? errors) catch { std.sys.IoError { .. } => () }
 }
 
 /// Starts a server only to learn what it offers.
@@ -419,14 +416,17 @@ pub fn without_secrets(env: Vec<str>) -> Vec<str> {
 
 /// Greets a server that has just started, and asks for its tools.
 fn Running.learn(mut r: Running, s: ToolServer) -> ToolServer needs { Front } fails { Trouble } {
-    let hello = std.json.Value.parse(r.ask("initialize", "{\"protocolVersion\":\"$VERSION\",\"capabilities\":{},\"clientInfo\":{\"name\":\"hemo\",\"version\":\"0.1\"}}", START_MS)?) catch { _ => .Null }
+    // Asked and read apart, so that only an answer that can't be read is let go, never a server that has failed.
+    let said = r.ask("initialize", "{\"protocolVersion\":\"$VERSION\",\"capabilities\":{},\"clientInfo\":{\"name\":\"hemo\",\"version\":\"0.1\"}}", START_MS)?
+    let hello = std.json.Value.parse(said) catch { std.json.Bad { .. } => .Null }
     r.send("{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}", START_MS)?
     let out = s.clone()
     out.about = text_at(hello, "instructions").trim().clone()
     out.tool = []
     let page = ""
     loop {
-        let v = std.json.Value.parse(r.ask("tools/list", if page.is_empty() { "{}" } else { "{\"cursor\":${q(page)}}" }, START_MS)?) catch { _ => .Null }
+        let listed = r.ask("tools/list", if page.is_empty() { "{}" } else { "{\"cursor\":${q(page)}}" }, START_MS)?
+        let v = std.json.Value.parse(listed) catch { std.json.Bad { .. } => .Null }
         if v.get_view("tools") is .Some(all) {
             let i: u64 = 0
             while all.at_view(i) is .Some(t) {
@@ -463,7 +463,7 @@ fn Running.ask(mut r: Running, method: str, params: str, limit_ms: u64) -> str n
     loop {
         while r.line() is .Some(line) {
             // Some servers print other things too.
-            let v = std.json.Value.parse(line) catch { _ => continue }
+            let v = std.json.Value.parse(line) catch { std.json.Bad { .. } => continue }
             if v.get_view("method") is .Some(_) {
                 r.answer(v)?
                 continue
@@ -486,6 +486,8 @@ fn Running.ask(mut r: Running, method: str, params: str, limit_ms: u64) -> str n
             }
         }
         if n == 0 { fail .Gone }
+        // As much as a command may write. A line that never ends must not fill the memory.
+        if r.held.len() > MAX_CAPTURE { fail .Flood }
     }
 }
 
@@ -507,7 +509,7 @@ fn Running.send(mut r: Running, message: str, limit_ms: u64) needs { Front } fai
                 if !(kind is .WouldBlock) { fail .Gone }
                 // Half a message would spoil every later one, so this server is given up.
                 if Front.stopped() || (limit_ms > 0 && std.perf.now_ns() - started > limit_ms * 1000000) { fail .Gone }
-                let _ = r.child.wait_within(10000000) catch { _ => fail .Gone }
+                let _ = r.child.wait_within(10000000) catch { std.sys.IoError { .. } => fail .Gone }
                 0
             }
         }
@@ -545,6 +547,7 @@ fn explain(name: str, e: Trouble) -> str {
     match e {
         .Gone => "The tool server $name stopped unexpectedly. The next call starts it again."
         .Stopped => "Stopped by the user."
+        .Flood => "The tool server $name was stopped, because it sent more than 64 MB in one answer."
         .Slow => "The tool server $name did not answer in time."
         .Refused { why } => "The tool server $name refused: ${if why.is_empty() { "it gave no reason" } else { why }}"
         .Never { why } => "The tool server $name failed. $why"

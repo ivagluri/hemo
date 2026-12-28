@@ -121,6 +121,11 @@ try:
     d = play(["type /mcp", "key enter", "sleep 100", "key enter", "sleep 50", "key tab shift", "key tab shift", "key enter", "sleep 50", dump("sure"), "key enter", "sleep 50"])
     assert "Press again" in d["sure"][0]["prefs"] and saved() == [], d["sure"][0]
 
+    # One that fails while it lists its tools says so, and is not taken for one without tools.
+    settings({"id": "m"}, tool_server=[{"name": "falls", "command": FAKE + " falls"}])
+    d = play(["type /mcp", "key enter", "sleep 100", "key enter", "sleep 1200", dump("falls")])
+    assert "tripped over the list" in d["falls"][0]["prefs"] and "offers no tools" not in d["falls"][0]["prefs"], d["falls"][0]["prefs"]
+
     # Closing the app does not wait for a server that never gets ready.
     settings({"id": "m"}, tool_server=[{"name": "mute", "command": FAKE + " mute"}])
     t = time.time()

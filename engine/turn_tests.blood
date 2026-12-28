@@ -40,7 +40,7 @@ fn calls(name: str, args: str) -> str {
 const URL: str = "/v1/chat/completions"
 
 test "a plain answer is logged, even in tiny pieces" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Process.Test, hemo.Sandbox.Seatbelt, hemo.Servers.Off, Quiet, http.Client.Stub(http.ClientStubConfig.empty().with_chunk_size(3)) } {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Process.Test, hemo.Sandbox.Seatbelt, hemo.servers_tests.Off, Quiet, http.Client.Stub(http.ClientStubConfig.empty().with_chunk_size(3)) } {
         http.ClientStubCtrl.on_post(URL, 200, says("日本 hello"))
         let t = hemo.run_turn(chat()?, setup(), "hi")?
         assert t.end is .Done
@@ -54,7 +54,7 @@ test "a plain answer is logged, even in tiny pieces" {
 }
 
 test "a tool call runs and its result goes back to the model" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Process.Test, hemo.Sandbox.Seatbelt, hemo.Servers.Off, Quiet, http.Client.Stub(http.ClientStubConfig.empty()) } {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Process.Test, hemo.Sandbox.Seatbelt, hemo.servers_tests.Off, Quiet, http.Client.Stub(http.ClientStubConfig.empty()) } {
         http.ClientStubCtrl.on_post(URL, 200, calls("write", "{\"path\":\"a.txt\",\"content\":\"made\"}"))
         let s = setup()
         s.max_steps = 1
@@ -73,7 +73,7 @@ test "a tool call runs and its result goes back to the model" {
 }
 
 test "server trouble is retried, then reported; a bad key is not retried" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Process.Test, hemo.Sandbox.Seatbelt, hemo.Servers.Off, Quiet, http.Client.Stub(http.ClientStubConfig.empty()) } {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Process.Test, hemo.Sandbox.Seatbelt, hemo.servers_tests.Off, Quiet, http.Client.Stub(http.ClientStubConfig.empty()) } {
         http.ClientStubCtrl.on_post(URL, 503, "{\"error\":{\"message\":\"busy\"}}")
         let t = hemo.run_turn(chat()?, setup(), "hi")?
         assert t.end is .Failed(why) && why.contains("busy")
@@ -88,7 +88,7 @@ test "server trouble is retried, then reported; a bad key is not retried" {
 }
 
 test "a reply cut off midway keeps its text and never runs its calls" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Process.Test, hemo.Sandbox.Seatbelt, hemo.Servers.Off, Quiet, http.Client.Stub(http.ClientStubConfig.empty()) } {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Process.Test, hemo.Sandbox.Seatbelt, hemo.servers_tests.Off, Quiet, http.Client.Stub(http.ClientStubConfig.empty()) } {
         http.ClientStubCtrl.on_post(URL, 200, "data: {\"choices\":[{\"delta\":{\"content\":\"half\",\"tool_calls\":[{\"index\":0,\"id\":\"c\",\"function\":{\"name\":\"write\",\"arguments\":\"{\\\"path\\\":\\\"a\\\",\\\"content\\\":\\\"\\\"}\"}}]}}]}\n\n")
         let t = hemo.run_turn(chat()?, setup(), "hi")?
         assert t.end is .Failed(_)
@@ -98,7 +98,7 @@ test "a reply cut off midway keeps its text and never runs its calls" {
 }
 
 test "stop ends a turn before anything is sent" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Process.Test, hemo.Sandbox.Seatbelt, hemo.Servers.Off, Pressed, http.Client.Stub(http.ClientStubConfig.empty()) } {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Process.Test, hemo.Sandbox.Seatbelt, hemo.servers_tests.Off, Pressed, http.Client.Stub(http.ClientStubConfig.empty()) } {
         let t = hemo.run_turn(chat()?, setup(), "hi")?
         assert t.end is .Stopped
         assert http.ClientStubCtrl.request_count() == 0
@@ -106,7 +106,7 @@ test "stop ends a turn before anything is sent" {
 }
 
 test "a model that repeats itself is told, then stopped" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Process.Test, hemo.Sandbox.Seatbelt, hemo.Servers.Off, Quiet, http.Client.Stub(http.ClientStubConfig.empty()) } {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Process.Test, hemo.Sandbox.Seatbelt, hemo.servers_tests.Off, Quiet, http.Client.Stub(http.ClientStubConfig.empty()) } {
         http.ClientStubCtrl.on_post(URL, 200, calls("read", "{\"path\":\"missing.txt\"}"))
         let t = hemo.run_turn(chat()?, setup(), "look")?
         assert t.end is .Failed(why) && why.contains("repeating")
@@ -208,7 +208,7 @@ fn kinds(c: hemo.Chat) -> str {
 test "steering waits for the tool that runs, and the rest of its batch is not run" { steer_in_batch(std.sync.Atomic.new<u64>(0))? }
 
 fn steer_in_batch(state: std.sync.Atomic<u64>) fails { std.sys.IoError } {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Process.Test, hemo.Sandbox.Seatbelt, hemo.Servers.Off, Nudge(state, true), http.Client.Stub(http.ClientStubConfig.empty()) } {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Process.Test, hemo.Sandbox.Seatbelt, hemo.servers_tests.Off, Nudge(state, true), http.Client.Stub(http.ClientStubConfig.empty()) } {
         http.ClientStubCtrl.on_post(URL, 200, "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"a\",\"function\":{\"name\":\"write\",\"arguments\":\"{\\\"path\\\":\\\"a\\\",\\\"content\\\":\\\"\\\"}\"}},{\"index\":1,\"id\":\"b\",\"function\":{\"name\":\"write\",\"arguments\":\"{\\\"path\\\":\\\"b\\\",\\\"content\\\":\\\"\\\"}\"}}]},\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n\n")
         let s = setup()
         s.max_steps = 1
@@ -226,7 +226,7 @@ fn steer_in_batch(state: std.sync.Atomic<u64>) fails { std.sys.IoError } {
 test "steering that comes with the answer gets a reply of its own" { steer_at_end(std.sync.Atomic.new<u64>(0))? }
 
 fn steer_at_end(state: std.sync.Atomic<u64>) fails { std.sys.IoError } {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Process.Test, hemo.Sandbox.Seatbelt, hemo.Servers.Off, Nudge(state, false), http.Client.Stub(http.ClientStubConfig.empty()) } {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Process.Test, hemo.Sandbox.Seatbelt, hemo.servers_tests.Off, Nudge(state, false), http.Client.Stub(http.ClientStubConfig.empty()) } {
         http.ClientStubCtrl.on_post(URL, 200, says("ok"))
         let s = setup()
         s.max_steps = 1

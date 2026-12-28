@@ -243,12 +243,14 @@ fn lossy(bytes: [u8]) -> str {
 }
 
 fn load(path: str) -> Result<Vec<u8>, str> needs { std.sys.Fs } {
-    let st = std.sys.Fs.stat(path) catch { std.sys.IoError { kind, .. } => return .Err("Can't open $path: $kind") }
+    // `stat` looks at a link itself, not at the file it leads to.
+    let real = std.sys.Fs.resolve(path) catch { std.sys.IoError { kind, .. } => return .Err("Can't open $path: $kind") }
+    let st = std.sys.Fs.stat(real) catch { std.sys.IoError { kind, .. } => return .Err("Can't open $path: $kind") }
     if st.kind is .Dir { return .Err("$path is a folder. Use bash to list it.") }
     // Reading a pipe or device could wait for ever.
     if !(st.kind is .File) { return .Err("$path is not a regular file.") }
     if st.len > MAX_FILE { return .Err("$path is ${st.len} bytes, which is too big to open. Use bash to look at part of it.") }
-    match try std.sys.Fs.read(path) { .Ok(b) => .Ok(b), .Err(e) => .Err("Can't read $path: ${e.kind}") }
+    match try std.sys.Fs.read(real) { .Ok(b) => .Ok(b), .Err(e) => .Err("Can't read $path: ${e.kind}") }
 }
 
 fn load_text(path: str) -> Result<str, str> needs { std.sys.Fs } {

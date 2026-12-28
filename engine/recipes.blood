@@ -58,8 +58,8 @@ fn add_from(dir: str, commands: str, skills: str, mut out: Vec<Recipe>) needs { 
             let path = if file { "$dir/$name/$x" } else { "$dir/$name/$x/SKILL.md" }
             let called = if file { x[0..x.len() - 3].clone() } else { x.clone() }
             if out.any({ r => r.name == called }) { continue }
-            let text: Option<str> = try std.sys.Fs.read_text(path)
-            if text is .Some(t) { out.push(read_recipe(called, path, t, skill)) }
+            // Not read directly: a pipe among them would wait for ever.
+            if load_text(path) is .Ok(t) { out.push(read_recipe(called, path, t, skill)) }
         }
     }
 }
@@ -192,8 +192,7 @@ pub fn meant(w: Places, text: str) -> Option<(Context, str)> needs { std.sys.Fs 
         hit = .Some(r.clone())
     }
     let .Some(r) = hit else { return .None }
-    let file: Option<str> = try std.sys.Fs.read_text(r.path)
-    let .Some(whole) = file else { return .None }
+    let .Ok(whole) = load_text(r.path) else { return .None }
     let args = text[r.name.len() + 1..text.len()].trim().clone()
     let (_, body) = front_matter(whole)
     let (full, asked) = fill_in(body, args)

@@ -199,3 +199,18 @@ test "Hemo's own records can't be changed, however it is tried" {
         for f in kept { assert std.sys.Fs.read_text(f)? == "as it was" }
     }
 }
+
+test "a link to a file reads as the file, and a pipe is refused" {
+    provide { std.sys.Host, hemo.Sandbox.Seatbelt, Answer(false) } {
+        let t = std.r#test.TempDir.with_prefix("hemo")?
+        defer std.r#test.TempDir.close(move t)?
+        let p = place(t.path())?
+        assert !hemo.run_tool(p, sh("echo inside > real.txt && ln -s real.txt link.txt && mkfifo pipe && mkdir Skills && mkfifo Skills/stuck.md && echo Good > Skills/good.md")).failed
+        let r = hemo.run_tool(p, call("read", "{\"path\":\"link.txt\"}"))
+        assert !r.failed && r.text.contains("inside")
+        assert hemo.run_tool(p, call("read", "{\"path\":\"pipe\"}")).failed
+        // A pipe among the skills must not hold anything up.
+        let found = hemo.find_recipes(hemo.Places { folder: p.folder, others: false })
+        assert found.len() == 1 && found[0].name == "good"
+    }
+}
