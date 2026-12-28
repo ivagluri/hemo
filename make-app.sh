@@ -21,6 +21,6 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
 PLIST
 # A new file, because macOS caches the signature of one it has already run.
 rm -f "$app/Contents/MacOS/Hemo"
-cp build/hemo-app "$app/Contents/MacOS/Hemo"
+mv build/hemo-app "$app/Contents/MacOS/Hemo"
 codesign --force --sign - "$app"
 echo "ok: $app"

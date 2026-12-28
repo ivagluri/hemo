@@ -94,8 +94,12 @@ static bool run_system_key(NSEvent *e) {
     NSMenuItem *i = find_item(NSApp.mainMenu, key, mods);
     if (!i) return false;
     if (g_keys_test) g_keys_ran = NSStringFromSelector(i.action);
-    // After this event fetch, because dictation asks the app questions before it returns.
-    else if (!e.isARepeat) dispatch_async(dispatch_get_main_queue(), ^{ [NSApp sendAction:i.action to:i.target from:i]; });
+    // After this event fetch, because dictation asks the app questions before it returns. Not through
+    // the main queue: it would stay blocked until the action is over, and answers may need it.
+    else if (!e.isARepeat) {
+        CFRunLoopPerformBlock(CFRunLoopGetMain(), kCFRunLoopCommonModes, ^{ [NSApp sendAction:i.action to:i.target from:i]; });
+        CFRunLoopWakeUp(CFRunLoopGetMain());
+    }
     return true;
 }
 
