@@ -116,7 +116,10 @@ fn stream(s: Setup, body: str, mut r: Reply) needs { http.Client, Front } fails 
             if x.data == "[DONE]" { done = true; break }
             let d = r.take(x.data)?
             if !d.reasoning.is_empty() { Front.show(.Reasoning(d.reasoning.clone())) }
-            if !d.text.is_empty() { Front.show(.Text(d.text.clone())) }
+            if !d.text.is_empty() {
+                if r.text.len() == d.text.len() && !r.reasoning.is_empty() { Front.show(.ReasoningEnd) }
+                Front.show(.Text(d.text.clone()))
+            }
         }
         if chunk.done { break }
     }

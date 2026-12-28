@@ -33,6 +33,7 @@ layer Terminal(stop: std.sync.Shared<std.sync.Atomic<bool>>, color: bool): hemo.
         match what {
             .Text(t) => put(t)
             .Reasoning(t) => note(t, color)
+            .ReasoningEnd => put("\n\n")
             .ToolStart { name, line } => note("\n> $name  $line\n", color)
             .ToolEnd { text, failed, .. } => {
                 let lines = text.lines()

@@ -3,6 +3,8 @@ namespace hemo
 
 pub enum Show {
     Reasoning(str)
+    /// The model has finished thinking and starts to answer.
+    ReasoningEnd
     Text(str)
     /// A tool is about to run. `line` is a one-line description.
     ToolStart { name: str, line: str }

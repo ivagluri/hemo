@@ -36,7 +36,7 @@ def requests():
 
 try:
     code, out = run("hello")
-    assert code == 0 and "日本 reply to hello" in out and "\x1b" not in out, out
+    assert code == 0 and "Thinking.\n\n日本 reply to hello" in out and "\x1b" not in out, out
     assert requests()[-1]["auth"] == "Bearer sesame"
 
     code, out = run("run echo made > f; cat f; echo key=$FAKE_KEY")

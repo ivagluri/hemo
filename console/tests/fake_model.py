@@ -40,6 +40,7 @@ class H(BaseHTTPRequestHandler):
                 self.event({"reasoning_content": "Let me run that."})
                 self.event({"tool_calls": [call]}, "tool_calls")
             else:
+                self.event({"reasoning_content": "Thinking."})
                 self.event({"content": "日本 "})
                 self.event({"content": f"reply to {ask} \x1b[31m"}, "stop")
             self.chunk("data: [DONE]\n\n")
