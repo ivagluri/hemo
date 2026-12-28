@@ -9,6 +9,29 @@ priv const SIDE_GAP: f32 = 12.0
 pub const PICK_PAD: f32 = 8.0
 
 fn State.side_w(s: State) -> f32 { if s.shelf.choices.side && s.win_w >= SIDE_MIN { SIDE_W } else { 0.0 } }
+
+/// The width of the title strip's left end, which holds the button for the chat list: right of the window's own buttons on a Mac.
+pub fn strip_w() -> f32 { fold_x() + FOLD_W + 8.0 }
+priv const FOLD_W: f32 = 32.0
+priv fn fold_x() -> f32 { if std.os.target() is .Linux { 8.0 } else { 74.0 } }
+
+/// A narrow window has no room for the chat list, so it has no button for it either.
+fn State.can_fold(s: State) -> bool { s.win_w >= SIDE_MIN }
+fn State.on_fold(s: State, x: f32, y: f32) -> bool { s.can_fold() && y >= 0.0 && y < TOP && x >= fold_x() && x < fold_x() + FOLD_W }
+
+/// The button that shows or hides the chat list: a small window with its left part marked.
+fn draw_fold(s: State, mut v: ui.View<Msg>) {
+    v.row("strip", ui.Box { w: .Fixed(strip_w()), h: .Fixed(TOP), align: .Center }) { mut v =>
+        if s.can_fold() {
+            v.spacer("before", .Fixed(fold_x() + 7.0), .Fixed(1.0))
+            v.row("fold", ui.Box { w: .Fixed(18.0), h: .Fixed(14.0), style: v.style(ui.Style { radius: 3.0, border_w: 1.0, border: .Some(ink(.Dim)), clip_children: true }) }) { mut v =>
+                v.spacer("edge", .Fixed(6.0), .Fill)
+                v.col("line", ui.Box { w: .Fixed(1.0), h: .Fill, style: v.style(ui.Style { bg: .Some(ink(.Dim)) }) }) { mut v => v.spacer("fill", .Fill, .Fill) }
+            }
+        }
+    }
+}
+
 fn side_h(r: SideRow) -> f32 { if r.kind == .Gap { SIDE_GAP } else { SIDE_LINE } }
 
 fn State.side_max(s: State) -> f32 {
@@ -78,7 +101,7 @@ fn State.busy_mark(s: State, id: str) -> (str, Tone) {
 
 fn draw_side(s: State, mut v: ui.View<Msg>) {
     v.col("side", ui.Box { w: .Fixed(SIDE_W), h: .Fill, style: v.style(ui.Style { bg: .Some(side_bg()), clip_children: true }) }) { mut v =>
-        v.spacer("strip", .Fill, .Fixed(TOP))
+        draw_fold(s, mut v)
         v.col("list", ui.Box { w: .Fixed(SIDE_W), h: .Fixed(s.view_h - TOP), style: v.style(ui.Style { clip_children: true }) }) { mut v =>
             let y = 0.0 - s.side_scroll
             let marks: Vec<Mark> = []

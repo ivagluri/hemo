@@ -118,6 +118,14 @@ try:
     for name in ("Renamed", "About run pwd", "About say hi 5"):
         assert not os.path.exists(f"{T}/data/{ids[name]}") and os.path.exists(f"{T}/data/trash/{ids[name]}/chat.jsonl")
 
+    # The button in the title strip hides the chat list and brings it back, and typing goes on. Clicks count from the chat's left edge.
+    button = 90 if MAC else 24
+    side = lambda: json.load(open(f"{T}/data/Choices.json"))["side"]
+    play([f"click {button - 240} 15", "sleep 100", "type still here", dump("hid"), f"shot {SHOTS}/h-hidden.png"])
+    assert not side() and "box=still here" in open(f"{T}/hid").read()
+    play([f"click {button} 15", "sleep 100", "type and here", dump("back"), f"shot {SHOTS}/h-shown.png"])
+    assert side() and "box=and here" in open(f"{T}/back").read()
+
     # Quitting with a chat at work asks once.
     d = play(["type slow", "key enter", "sleep 300", "key q cmd", "sleep 50", dump("asked"), "key b cmd", "sleep 50", f"shot {SHOTS}/f-noside.png", "key q cmd"])
     assert "still working" in d["asked"][0]["notice"], d["asked"][0]

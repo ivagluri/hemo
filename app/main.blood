@@ -344,6 +344,7 @@ fn draw(s: State, mut v: ui.View<Msg>) {
         let in_side = ev.x < side && s.drag == .None
         let x = ev.x - side
         match ev.kind {
+            .Down { button, .. } if button == ui.Button.Left && s.on_fold(ev.x, ev.y) => .Send(.Do(.ToggleSide))
             .Down { button, clicks } if in_side && (button == ui.Button.Left || button == ui.Button.Right) => .Send(.SidePress { x: ev.x, y: ev.y - TOP, clicks, menu: button == ui.Button.Right })
             .Down { button, clicks } if button == ui.Button.Left => .Send(.Press { x, y: ev.y - TOP, clicks, shift: ev.mods.shift })
             .Down { button, .. } if button == ui.Button.Right => .Send(.MenuAt { x, y: ev.y - TOP })
@@ -368,8 +369,14 @@ fn draw(s: State, mut v: ui.View<Msg>) {
 fn draw_main(s: State, mut v: ui.View<Msg>) {
     let log_h = s.log_h()
     v.col("main", ui.Box { w: .Fixed(s.view_w), h: .Fill }) { mut v =>
-        v.row("top", ui.Box { h: .Fixed(TOP), align: .Center, justify: .Center }) { mut v =>
-            s.label(mut v, "title", if s.prefs is .Some(_) { "Settings" } else if s.editing() { "System prompt" } else { s.page.title.clone() }, 11.5, .Dim)
+        v.row("top", ui.Box { h: .Fixed(TOP), align: .Center }) { mut v =>
+            // As much room on the right, so the title stays in the middle.
+            let alone = s.side_w() == 0.0 && s.can_fold()
+            if alone { draw_fold(s, mut v) }
+            v.row("middle", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                s.label(mut v, "title", if s.prefs is .Some(_) { "Settings" } else if s.editing() { "System prompt" } else { s.page.title.clone() }, 11.5, .Dim)
+            }
+            if alone { v.spacer("after", .Fixed(strip_w()), .Fixed(1.0)) }
         }
         if s.prefs is .Some(p) {
             draw_prefs(s, p, mut v)
