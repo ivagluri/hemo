@@ -6,6 +6,7 @@
 #include <spawn.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
@@ -54,12 +55,30 @@ void hemo_open_file(const uint8_t *path, size_t len) {
     free(p);
 }
 
-// Opens a folder, or the folder a file is in: never the file, which could run. Returns 0 if it is gone.
+// Asks the file manager to show a file in its folder, selected. Returns false when it can't.
+static bool show_selected(const char *path) {
+    char *list = malloc(strlen(path) * 3 + 16);
+    if (!list) return false;
+    char *to = list + sprintf(list, "['file://");
+    // Encoded, so nothing in a name can end the text.
+    for (const char *c = path; *c; c++) {
+        if ((*c >= 'a' && *c <= 'z') || (*c >= 'A' && *c <= 'Z') || (*c >= '0' && *c <= '9') || strchr("/-_.", *c)) *to++ = *c;
+        else to += sprintf(to, "%%%02X", (unsigned char)*c);
+    }
+    strcpy(to, "']");
+    bool ok = run((char *[]){"/usr/bin/gdbus", "call", "--session", "--timeout", "4", "--dest", "org.freedesktop.FileManager1", "--object-path",
+        "/org/freedesktop/FileManager1", "--method", "org.freedesktop.FileManager1.ShowItems", list, "", NULL});
+    free(list);
+    return ok;
+}
+
+// Opens a folder, or shows a file in its folder: never opens the file, which could run. Returns 0 if it is gone.
 uint32_t hemo_reveal(const uint8_t *path, size_t len) {
     char *p = existing(path, len);
     if (!p) return 0;
     struct stat st;
     if (stat(p, &st) != 0 || !S_ISDIR(st.st_mode)) {
+        if (show_selected(p)) { free(p); return 1; }
         char *slash = strrchr(p, '/');
         slash[slash == p ? 1 : 0] = '\0';
     }

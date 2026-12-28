@@ -12,3 +12,12 @@ test "every emoji in a line is found once" {
     app.find_emoji("plain 日本 😀 and 👍🏽, 😀 ─ ✅", mut out)
     assert out == (if std.os.target() is .Linux { ["😀", "👍🏽", "✅"] } else { Vec<str>.new() })
 }
+
+test "Ctrl on Linux goes by word, and has the Mac's Ctrl shortcuts" {
+    let linux = std.os.target() is .Linux
+    let ctrl = ui.Mods { cmd: true }
+    assert app.native_mods(.Left, ctrl).opt == linux && app.native_mods(.Backspace, ctrl).cmd == !linux
+    assert app.native_mods(.Backspace, ui.Mods { cmd: true, shift: true }).cmd && app.native_mods(.Up, ctrl).cmd
+    let o = app.native_mods(.Char { ch: 'o' }, ctrl)
+    assert o.ctrl == linux && app.handles(.Char { ch: 'o' }, o) == linux && app.native_mods(.Char { ch: 'c' }, ctrl).cmd
+}

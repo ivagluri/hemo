@@ -350,7 +350,10 @@ fn draw(s: State, mut v: ui.View<Msg>) {
             }
             .Up { .. } => .Send(.Release { x, y: ev.y - TOP })
             .Wheel { dy, .. } => .Send(.Wheel { x, y: ev.y - TOP, dy })
-            .Key { key, .. } => if handles(key, ev.mods) { .Send(.Key { key, mods: ev.mods }) } else { .Pass }
+            .Key { key, .. } => {
+                let mods = native_mods(key, ev.mods)
+                if handles(key, mods) { .Send(.Key { key, mods }) } else { .Pass }
+            }
             .Text { text } => .Send(.Text(text.clone()))
             .Composing { text, .. } => .Send(.Composing(text.clone()))
             _ => .Pass
@@ -521,6 +524,18 @@ fn draw_status(s: State, mut v: ui.View<Msg>) {
 // Input.
 
 /// Whether the window acts on a key. Others go on to the system, such as Cmd-H.
+/// What the modifiers mean on this system. On Linux Ctrl arrives as the Mac's Command. With the arrows and the keys that
+/// delete, it goes by word there. The Mac's own Ctrl shortcuts are on Ctrl too, unless Command has that letter.
+fn native_mods(key: ui.KeyIn, m: ui.Mods) -> ui.Mods {
+    if !(std.os.target() is .Linux) || !m.cmd || m.opt { return m }
+    match key {
+        .Backspace if m.shift => m
+        .Left | .Right | .Backspace | .Delete => ui.Mods { opt: true, shift: m.shift }
+        .Char { ch } if "oweku".contains(letter(ch)) => ui.Mods { ctrl: true, shift: m.shift }
+        _ => m
+    }
+}
+
 fn handles(key: ui.KeyIn, m: ui.Mods) -> bool {
     match key {
         .Char { ch } => if m.cmd { "acvxzyqts,nb".contains(letter(ch)) } else { m.ctrl && "aekuwotc".contains(letter(ch)) }
@@ -778,6 +793,7 @@ fn State.key(mut s: State, key: ui.KeyIn, m: ui.Mods) -> bool {
             _ => {}
         }
     }
+    let linux = std.os.target() is .Linux
     match key {
         .Enter => if m.shift || m.opt || s.editing() { s.page.composer.insert("\n") } else { s.send(m.cmd) }
         .Escape => if s.editing() { s.leave_prompt() } else if s.page.asking is .Some(_) { s.answer(false) } else if s.page.running { s.wants.stop = true } else { s.page.composer.anchor = s.page.composer.caret }
@@ -791,8 +807,12 @@ fn State.key(mut s: State, key: ui.KeyIn, m: ui.Mods) -> bool {
         .Down => {
             if m.cmd && s.page.composer.text.is_empty() { s.scroll_to(1.0e9) } else if m.cmd { s.page.composer.move_to(.End, m.shift) } else if m.shift || !s.page.composer.recall_step(false) { s.page.composer.move_to(.Down, m.shift) }
         }
+        // Desktops on Linux keep Ctrl+Alt with the arrows for themselves.
+        .PageUp | .PageDown if m.cmd => s.wants.acts.push(.Step(key is .PageDown))
         .PageUp => s.scroll_to(s.page.scroll - s.log_h() * 0.9)
         .PageDown => s.scroll_to(s.page.scroll + s.log_h() * 0.9)
+        // As in other programs on Linux, where nothing else goes to the end of a line. With Ctrl they still scroll.
+        .Home | .End if linux && !m.cmd && !s.page.composer.text.is_empty() => { let _ = edit_key(mut s.page.composer, key, m) }
         .Home => s.scroll_to(0.0)
         .End => s.scroll_to(1.0e9)
         _ => { let _ = edit_key(mut s.page.composer, key, m) }

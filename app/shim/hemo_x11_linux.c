@@ -57,16 +57,24 @@ static struct {
     int (*gdk_pixbuf_loader_close)(void *, void **);
     void *(*gdk_pixbuf_loader_get_pixbuf)(void *);
     int (*gdk_pixbuf_save_to_bufferv)(void *, char **, size_t *, const char *, char **, char **, void **);
+    uint8_t *(*gdk_pixbuf_get_pixels)(void *);
+    int (*gdk_pixbuf_get_width)(void *);
+    int (*gdk_pixbuf_get_height)(void *);
+    int (*gdk_pixbuf_get_rowstride)(void *);
+    int (*gdk_pixbuf_get_n_channels)(void *);
+    void *(*gdk_pixbuf_new_from_file)(const char *, void **);
     void (*g_object_unref)(void *);
     void (*g_clear_error)(void **);
     void (*g_free)(void *);
 } P;
 static bool g_pixbuf;
+static pthread_once_t g_once = PTHREAD_ONCE_INIT;
 static void load_pixbuf(void) {
     void *lib = dlopen("libgdk_pixbuf-2.0.so.0", RTLD_NOW | RTLD_LOCAL);
 #define LOAD(name) if (!lib || !(P.name = dlsym(lib, #name))) return;
     LOAD(gdk_pixbuf_loader_new) LOAD(gdk_pixbuf_loader_write) LOAD(gdk_pixbuf_loader_close) LOAD(gdk_pixbuf_loader_get_pixbuf)
-    LOAD(gdk_pixbuf_save_to_bufferv) LOAD(g_object_unref) LOAD(g_clear_error) LOAD(g_free)
+    LOAD(gdk_pixbuf_get_pixels) LOAD(gdk_pixbuf_get_width) LOAD(gdk_pixbuf_get_height) LOAD(gdk_pixbuf_get_rowstride) LOAD(gdk_pixbuf_get_n_channels)
+    LOAD(gdk_pixbuf_new_from_file) LOAD(gdk_pixbuf_save_to_bufferv) LOAD(g_object_unref) LOAD(g_clear_error) LOAD(g_free)
 #undef LOAD
     g_pixbuf = true;
 }
@@ -75,8 +83,7 @@ static bool is_png(Bytes b) { return b.len > 8 && memcmp(b.at, "\x89PNG\r\n\x1a\
 
 // The picture as another kind of file. The caller frees it.
 static Bytes convert(Bytes from, const char *kind) {
-    static pthread_once_t once = PTHREAD_ONCE_INIT;
-    pthread_once(&once, load_pixbuf);
+    pthread_once(&g_once, load_pixbuf);
     Bytes to = {0};
     if (!g_pixbuf || !from.len) return to;
     void *error = NULL, *loader = P.gdk_pixbuf_loader_new();
@@ -396,9 +403,37 @@ static void take_copy(Link *l) {
     pthread_mutex_unlock(&g_lock);
 }
 
+// Gives the window the icon that make-app.sh puts beside the program.
+static void set_icon(Link *l) {
+    char path[4096];
+    ssize_t n = readlink("/proc/self/exe", path, sizeof path - 16);
+    if (n <= 0) return;
+    path[n] = 0;
+    strcpy(strrchr(path, '/'), "/hemo.png");
+    pthread_once(&g_once, load_pixbuf);
+    void *error = NULL, *p = g_pixbuf && access(path, R_OK) == 0 ? P.gdk_pixbuf_new_from_file(path, &error) : NULL;
+    if (g_pixbuf) P.g_clear_error(&error);
+    if (!p) return;
+    int w = P.gdk_pixbuf_get_width(p), h = P.gdk_pixbuf_get_height(p), row = P.gdk_pixbuf_get_rowstride(p);
+    uint32_t *data = w <= 256 && h <= 256 && P.gdk_pixbuf_get_n_channels(p) == 4 ? malloc(((size_t)w * (size_t)h + 2) * 4) : NULL;
+    if (data) {
+        const uint8_t *from = P.gdk_pixbuf_get_pixels(p);
+        data[0] = (uint32_t)w;
+        data[1] = (uint32_t)h;
+        for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) {
+            const uint8_t *c = from + y * row + x * 4;
+            data[2 + y * w + x] = (uint32_t)c[3] << 24 | (uint32_t)c[0] << 16 | (uint32_t)c[1] << 8 | c[2];
+        }
+        xcb_change_property(l->c, XCB_PROP_MODE_REPLACE, g_window, atom(l, "_NET_WM_ICON"), XCB_ATOM_CARDINAL, 32, (uint32_t)(w * h + 2), data);
+    }
+    free(data);
+    P.g_object_unref(p);
+}
+
 static void *serve(void *none) {
     (void)none;
     Link *l = &g_link;
+    set_icon(l);
     while (!xcb_connection_has_error(l->c)) {
         xcb_generic_event_t *e;
         while ((e = xcb_poll_for_event(l->c))) { handle(l, e); free(e); }

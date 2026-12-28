@@ -1,5 +1,5 @@
 """Checks what only works on screen: video, and macOS's own shortcuts such as Fn-E. Briefly shows a
-panel that can't take the keyboard or mouse. usage: on_screen.py PATH_TO_APP"""
+panel that can't take the keyboard or mouse. On Linux, where video draws off screen too, nothing is shown. usage: on_screen.py PATH_TO_APP"""
 import json, os, shutil, subprocess, sys, tempfile
 
 APP, ROOT = os.path.abspath(sys.argv[1]), os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -16,7 +16,8 @@ shots = ["first", "still", "play1", "play2", "pause1", "pause2"]
 steps = ["sleep 700", "shot first", "sleep 300", "shot still", "click 300 250", "sleep 600", "shot play1", "sleep 300", "shot play2", "click 300 250", "sleep 300", "shot pause1", "sleep 300", "shot pause2"]
 # Fn-E, Fn-D, Control-Command-Space, then a plain E.
 keys = [(101, 0x800000), (100, 0x800000), (32, 0x140000), (101, 0)]
-for i, (key, flags) in enumerate(keys):
+MAC = sys.platform == "darwin"
+for i, (key, flags) in enumerate(keys if MAC else []):
     steps += [f"syskey {key} {flags}", "sleep 150", f"dump {T}/key{i}"]
 steps += [f"sysdrop {T}/work/clip.mp4", "sleep 200", f"dump {T}/drop1", f"sysdrop data:{ROOT}/spike/assets/picture.png", "sleep 300", f"dump {T}/drop2"]
 steps.append("quit")
@@ -32,10 +33,10 @@ def pixels(name):
 
 try:
     env = dict(os.environ, HEMO_HOME=T + "/data")
-    p = subprocess.run([APP, "--script", T + "/s", "--panel", "yes", "--resume", "one"], env=env, capture_output=True, text=True, timeout=25)
+    p = subprocess.run([APP, "--script", T + "/s", *(["--panel", "yes"] if MAC else []), "--resume", "one"], env=env, capture_output=True, text=True, timeout=25)
     assert p.returncode == 0, p.stderr
-    ran = [dict(x.split("=", 1) for x in open(f"{T}/key{i}").read().split("\n---")[0].split("\n"))["menu"] for i in range(4)]
-    assert ran == ["orderFrontCharacterPalette:", "startDictation:", "orderFrontCharacterPalette:", ""], ran
+    ran = [dict(x.split("=", 1) for x in open(f"{T}/key{i}").read().split("\n---")[0].split("\n"))["menu"] for i in range(4 if MAC else 0)]
+    assert not MAC or ran == ["orderFrontCharacterPalette:", "startDictation:", "orderFrontCharacterPalette:", ""], ran
     assert "attached=1\n" in open(T + "/drop1").read() and "attached=2\n" in open(T + "/drop2").read(), "drops"
     px = {n: pixels(n) for n in shots}
     assert max(px["first"]) > 200, "no first frame"
