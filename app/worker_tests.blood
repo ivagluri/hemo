@@ -5,6 +5,8 @@ test "folder names come from the message, without anything unsafe" {
     assert app.folder_words("../../etc/passwd") == "etc passwd"
     assert app.folder_words("a\nb\tc: `d` $$HOME") == "a b c d HOME"
     assert app.folder_words("...") == ""
+    assert app.folder_words("look at this\n\nAttached files:\n- /a/b.pdf") == "look at this"
+    assert app.folder_words("Attached files:\n- /a/My notes.pdf\n- /c") == "My notes.pdf" && app.folder_words("") == ""
     assert app.text_cols(app.folder_words("long word after word after word after word after word")) <= 41
     assert app.folder_words("日本語 🔑 key") == "日本語 🔑 key"
 }

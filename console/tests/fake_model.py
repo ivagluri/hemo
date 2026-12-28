@@ -45,6 +45,8 @@ class H(BaseHTTPRequestHandler):
             f.write(json.dumps({"auth": self.headers.get("Authorization"), "body": body}) + "\n")
         msgs = body["messages"]
         ask = [m for m in msgs if m["role"] == "user"][-1]["content"]
+        if isinstance(ask, list):
+            ask = " ".join(p["text"] for p in ask if p["type"] == "text") or "a picture"
         answered = msgs[-1]["role"] == "tool"
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")

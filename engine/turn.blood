@@ -8,6 +8,8 @@ pub struct Setup {
     pub model: Model
     pub effort: str = ""
     pub place: Place
+    /// Pictures to send with the message.
+    pub attached: Vec<Picture> = []
     /// Waits before each retry, in milliseconds. Its length is how many retries there are.
     pub retry_ms: Vec<u64> = [1000, 4000, 12000]
     /// Ends a turn whose model never stops calling tools.
@@ -27,7 +29,7 @@ const HOUR_MS: u64 = 3600000
 /// Runs one turn. Fails only when the chat log can't be written, because going on would lose work.
 pub fn run_turn(move c: Chat, move s: Setup, text: str) -> Turn
     needs { http.Client, std.sys.Fs, std.sys.Process, std.sys.Clock, Sandbox, Front } fails { std.sys.IoError } {
-    c.append(Event { kind: "user", text: text.clone() })?
+    c.append(Event { kind: "user", text: text.clone(), pictures: s.attached.clone() })?
     let tools = tool_list(s.model.images)
     let tries: u64 = 0
     let steps: u64 = 0

@@ -12,7 +12,7 @@ pub struct Picture { pub file: str, pub mime: str }
 
 /// One line of the log. `kind` says which fields matter:
 /// - `chat`: `folder`, `model` and `text`, the system prompt. Always first.
-/// - `user`: `text`.
+/// - `user`: `text` and `pictures`.
 /// - `assistant`: `text`, `reasoning`, `calls`, `finish`, `model` and the token counts.
 /// - `result`: `call`, `name`, `text`, `failed`, `took_ms` and `pictures`.
 /// - `mode`: `text`, `sandboxed` or `full`.

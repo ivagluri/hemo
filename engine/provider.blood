@@ -106,7 +106,17 @@ pub fn request_body(c: Chat, model: str, effort: str, tools: str) -> str needs {
         let m = ""
         match e.kind {
             "chat" => m.push("{\"role\":\"system\",\"content\":${q(c.system())}}")
-            "user" => m.push("{\"role\":\"user\",\"content\":${q(e.text)}}")
+            "user" => {
+                if e.pictures.is_empty() { m.push("{\"role\":\"user\",\"content\":${q(e.text)}}") } else {
+                    m.push("{\"role\":\"user\",\"content\":[")
+                    if !e.text.is_empty() { m.push("{\"type\":\"text\",\"text\":${q(e.text)}},") }
+                    for j in 0..e.pictures.len() {
+                        if j > 0 { m.push(",") }
+                        m.push(picture_part(c.dir, e.pictures[j]))
+                    }
+                    m.push("]}")
+                }
+            }
             "assistant" => {
                 if !e.text.is_empty() || !e.calls.is_empty() {
                     m.push("{\"role\":\"assistant\",\"content\":${q(e.text)}")
@@ -126,13 +136,7 @@ pub fn request_body(c: Chat, model: str, effort: str, tools: str) -> str needs {
                 m.push("{\"role\":\"tool\",\"tool_call_id\":${q(e.call)},\"content\":${q(e.text)}}")
                 for p in e.pictures {
                     if !pictures.is_empty() { pictures.push(",") }
-                    let bytes = std.sys.Fs.read("${c.dir}/${p.file}") catch {
-                        std.sys.IoError { .. } => {
-                            pictures.push("{\"type\":\"text\",\"text\":\"[A saved picture is missing.]\"}")
-                            continue
-                        }
-                    }
-                    pictures.push("{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:${p.mime};base64,${std.enc.base64_str(bytes, .Standard)}\"}}")
+                    pictures.push(picture_part(c.dir, p))
                 }
             }
             _ => {}
@@ -142,6 +146,12 @@ pub fn request_body(c: Chat, model: str, effort: str, tools: str) -> str needs {
     flush_pictures(mut pictures, mut out, mut first)
     out.push("]}")
     out
+}
+
+/// A saved picture as part of a message. One that has gone missing is said to be, not skipped.
+fn picture_part(dir: str, p: Picture) -> str needs { std.sys.Fs } {
+    let bytes = std.sys.Fs.read("$dir/${p.file}") catch { std.sys.IoError { .. } => return "{\"type\":\"text\",\"text\":\"[A saved picture is missing.]\"}" }
+    "{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:${p.mime};base64,${std.enc.base64_str(bytes, .Standard)}\"}}"
 }
 
 fn push_message(m: str, mut out: str, mut first: bool) {

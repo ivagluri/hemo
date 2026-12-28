@@ -146,7 +146,7 @@ fn Transcript.lay_block(mut t: Transcript, i: u64) needs { std.sys.Fs } {
     match b.kind {
         .User => {
             t.space(.User, 8.0)
-            t.lay_plain(b.text, .User, .User, .None, 100000)
+            if !b.text.is_empty() { t.lay_plain(b.text, .User, .User, .None, 100000) }
             t.lay_pictures(b.pictures, .User)
             t.space(.User, 8.0)
         }
@@ -447,7 +447,11 @@ pub fn blocks_of(c: hemo.Chat) -> Vec<Block> {
     let calls: Vec<(str, u64)> = []
     for e in c.events {
         match e.kind {
-            "user" => out.push(Block { kind: .User, text: e.text.clone() })
+            "user" => {
+                let b = Block { kind: .User, text: e.text.clone() }
+                for p in e.pictures { b.pictures.push("${c.dir}/${p.file}") }
+                out.push(move b)
+            }
             "assistant" => {
                 if !e.reasoning.trim().is_empty() { out.push(Block { kind: .Thinking, text: e.reasoning.clone() }) }
                 if !e.text.trim().is_empty() { out.push(Block { kind: .Answer, text: e.text.clone() }) }

@@ -18,6 +18,7 @@ steps = ["sleep 700", "shot first", "sleep 300", "shot still", "click 300 250", 
 keys = [(101, 0x800000), (100, 0x800000), (32, 0x140000), (101, 0)]
 for i, (key, flags) in enumerate(keys):
     steps += [f"syskey {key} {flags}", "sleep 150", f"dump {T}/key{i}"]
+steps += [f"sysdrop {T}/work/clip.mp4", "sleep 200", f"dump {T}/drop1", f"sysdrop data:{ROOT}/spike/assets/picture.png", "sleep 300", f"dump {T}/drop2"]
 steps.append("quit")
 with open(T + "/s", "w") as f:
     f.write("\n".join(s.replace("shot ", f"shot {T}/") for s in steps) + "\n")
@@ -35,6 +36,7 @@ try:
     assert p.returncode == 0, p.stderr
     ran = [dict(x.split("=", 1) for x in open(f"{T}/key{i}").read().split("\n---")[0].split("\n"))["menu"] for i in range(4)]
     assert ran == ["orderFrontCharacterPalette:", "startDictation:", "orderFrontCharacterPalette:", ""], ran
+    assert "attached=1\n" in open(T + "/drop1").read() and "attached=2\n" in open(T + "/drop2").read(), "drops"
     px = {n: pixels(n) for n in shots}
     assert max(px["first"]) > 200, "no first frame"
     assert px["first"] == px["still"], "it moves before it is clicked"

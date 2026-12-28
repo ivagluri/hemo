@@ -94,7 +94,8 @@ static bool run_system_key(NSEvent *e) {
     NSMenuItem *i = find_item(NSApp.mainMenu, key, mods);
     if (!i) return false;
     if (g_keys_test) g_keys_ran = NSStringFromSelector(i.action);
-    else if (!e.isARepeat) [NSApp sendAction:i.action to:i.target from:i];
+    // After this event fetch, because dictation asks the app questions before it returns.
+    else if (!e.isARepeat) dispatch_async(dispatch_get_main_queue(), ^{ [NSApp sendAction:i.action to:i.target from:i]; });
     return true;
 }
 
@@ -110,6 +111,8 @@ void hemo_keys_install(void) {
         NSEvent *e = next(app, sel, mask, until, mode, take);
         // To the loop, nil means that nothing came.
         if (take && e.type == NSEventTypeKeyDown && run_system_key(e)) return nil;
+        // AppKit watches these for shortcuts such as pressing Control twice. Blood keeps them to itself.
+        if (take && e.type == NSEventTypeFlagsChanged) [app sendEvent:e];
         return e;
     }));
 }
@@ -128,4 +131,95 @@ uint32_t hemo_keys_ran(uint8_t *out, size_t cap) {
     size_t n = MIN(d.length, cap);
     memcpy(out, d.bytes, n);
     return (uint32_t)n;
+}
+
+// Files dropped on the window.
+extern uint64_t blood_ui_post_event(uint64_t host, uint64_t kind, uint64_t mods, int64_t a, int64_t b);
+static uint64_t g_host;
+static NSView *g_view;
+static NSMutableArray<NSString *> *g_drops;
+
+static NSArray<NSURL *> *dropped_files(NSPasteboard *p) {
+    return [p readObjectsForClasses:@[ NSURL.class ] options:@{NSPasteboardURLReadingFileURLsOnlyKey : @YES}];
+}
+
+static NSDragOperation drag_entered(id self, SEL _cmd, id<NSDraggingInfo> info) {
+    (void)self; (void)_cmd;
+    NSPasteboard *p = info.draggingPasteboard;
+    bool ok = dropped_files(p).count > 0 || [p availableTypeFromArray:@[ NSPasteboardTypePNG, NSPasteboardTypeTIFF ]];
+    return ok ? NSDragOperationCopy : NSDragOperationNone;
+}
+
+static BOOL perform_drag(id self, SEL _cmd, id<NSDraggingInfo> info) {
+    (void)self; (void)_cmd;
+    NSPasteboard *p = info.draggingPasteboard;
+    NSUInteger before = g_drops.count;
+    for (NSURL *u in dropped_files(p)) if (u.path) [g_drops addObject:u.path];
+    if (g_drops.count == before) {
+        // A picture dragged out of a web page has no file, so give it one.
+        NSData *data = [p dataForType:NSPasteboardTypePNG] ?: [p dataForType:NSPasteboardTypeTIFF];
+        NSBitmapImageRep *rep = data ? [NSBitmapImageRep imageRepWithData:data] : nil;
+        NSData *png = [rep representationUsingType:NSBitmapImageFileTypePNG properties:@{}];
+        NSString *path = [NSTemporaryDirectory() stringByAppendingPathComponent:
+            [NSString stringWithFormat:@"dropped-%@.png", [NSUUID.UUID.UUIDString substringToIndex:8]]];
+        if (png && [png writeToFile:path atomically:YES]) [g_drops addObject:path];
+    }
+    blood_ui_post_event(g_host, 0x4002, 0, 0, 0);
+    return g_drops.count > before;
+}
+
+static NSView *metal_view(NSView *v) {
+    if ([NSStringFromClass(v.class) isEqualToString:@"UiMetalView"]) return v;
+    for (NSView *s in v.subviews) {
+        NSView *hit = metal_view(s);
+        if (hit) return hit;
+    }
+    return nil;
+}
+
+// Adds drop handlers to the toolkit's view. Off-screen windows have no view and get none.
+void hemo_drops_install(uint64_t host) {
+    g_host = host;
+    g_drops = [NSMutableArray array];
+    for (NSWindow *w in NSApp.windows) {
+        NSView *v = metal_view(w.contentView.superview ?: w.contentView);
+        if (!v) continue;
+        class_addMethod(v.class, @selector(draggingEntered:), (IMP)drag_entered, "Q@:@");
+        class_addMethod(v.class, @selector(draggingUpdated:), (IMP)drag_entered, "Q@:@");
+        class_addMethod(v.class, @selector(performDragOperation:), (IMP)perform_drag, "c@:@");
+        [v registerForDraggedTypes:@[ NSPasteboardTypeFileURL, NSPasteboardTypePNG, NSPasteboardTypeTIFF ]];
+        g_view = v;
+        return;
+    }
+}
+
+// Copies the oldest dropped path into out and returns its length, or 0.
+uint32_t hemo_drops_take(uint8_t *out, size_t cap) {
+    if (g_drops.count == 0) return 0;
+    NSData *d = [g_drops[0] dataUsingEncoding:NSUTF8StringEncoding];
+    [g_drops removeObjectAtIndex:0];
+    if (d.length > cap) return 0;
+    memcpy(out, d.bytes, d.length);
+    return (uint32_t)d.length;
+}
+
+@interface HemoFakeDrag : NSObject
+@property NSPasteboard *draggingPasteboard;
+@end
+@implementation HemoFakeDrag
+@end
+
+// For tests: a drop from a private pasteboard. A path starting with "data:" is dropped as bare
+// picture data, as a browser does.
+uint32_t hemo_drops_test(const uint8_t *path, size_t len) {
+    NSString *p = [[NSString alloc] initWithBytes:path length:len encoding:NSUTF8StringEncoding];
+    HemoFakeDrag *f = [HemoFakeDrag new];
+    f.draggingPasteboard = [NSPasteboard pasteboardWithUniqueName];
+    if ([p hasPrefix:@"data:"]) [f.draggingPasteboard setData:[NSData dataWithContentsOfFile:[p substringFromIndex:5]] forType:NSPasteboardTypePNG];
+    else [f.draggingPasteboard writeObjects:@[ [NSURL fileURLWithPath:p].absoluteURL ]];
+    id<NSDraggingInfo> info = (id)f;
+    BOOL ok = [g_view respondsToSelector:@selector(performDragOperation:)] && [(id)g_view draggingEntered:info] == NSDragOperationCopy
+        && [(id)g_view performDragOperation:info];
+    [f.draggingPasteboard releaseGlobally];
+    return ok;
 }

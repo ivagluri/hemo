@@ -10,8 +10,8 @@ A native chat and coding agent written in Blood. [PLAN.md](PLAN.md) has the deci
 | `spike/` | The stage 0 test window. Throwaway. |
 
 ```sh
-blood build app.main -o build/hemo-app
-./build/hemo-app                    # a new chat; --folder DIR, --model P/M and --resume ID also work
+./make-app.sh                       # builds build/Hemo.app
+open build/Hemo.app                 # a new chat; after --args, --folder DIR, --model P/M and --resume ID also work
 blood build console.main -o build/hemo
 ./build/hemo --help
 ```
@@ -27,8 +27,8 @@ security add-generic-password -a "$USER" -s omlx-api-key -w
 ```sh
 blood test && blood check && blood lint
 python3 console/tests/end_to_end.py build/hemo   # the built program against a fake model server
-python3 app/tests/window.py build/hemo-app DIR   # the window, off screen; screenshots go in DIR
-python3 app/tests/on_screen.py build/hemo-app    # shows a small panel for a few seconds; needs ffmpeg
+python3 app/tests/window.py build/Hemo.app/Contents/MacOS/Hemo DIR   # the window, off screen; screenshots go in DIR
+python3 app/tests/on_screen.py build/Hemo.app/Contents/MacOS/Hemo   # shows a panel for a few seconds; needs ffmpeg
 ```
 
 ## What the sandbox does and doesn't do

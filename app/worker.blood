@@ -2,7 +2,7 @@
 namespace app
 
 /// What the window asks for.
-pub enum Job { Send(str), Full(bool) }
+pub enum Job { Send { text: str, pictures: Vec<str> }, Full(bool) }
 
 /// What the engine reports back.
 pub enum News {
@@ -90,10 +90,10 @@ pub fn work(boot: Boot, jobs: std.sync.Channel<Job>, news: std.sync.Channel<News
                 }
                 tell(news, host, .Mode(on))
             }
-            .Send(text) => {
+            .Send { text, pictures } => {
                 let c = match std.mem.take(mut chat) {
                     .Some(d) => move d
-                    .None => match try begin(boot, text, full) {
+                    .None => match try begin(boot, if text.is_empty() && !pictures.is_empty() { file_name(pictures[0]) } else { text }, full) {
                         .Ok(d) => move d
                         .Err(e) => {
                             tell(news, host, .Problem("Could not start a chat: ${e.path}: ${e.kind}"))
@@ -104,7 +104,7 @@ pub fn work(boot: Boot, jobs: std.sync.Channel<Job>, news: std.sync.Channel<News
                 }
                 tell(news, host, .Chat { id: c.id.clone(), folder: c.events[0].folder.clone() })
                 let id = c.id.clone()
-                match try one_turn(boot, move c, text, news, answers, stop, host) {
+                match try one_turn(boot, move c, text, pictures, news, answers, stop, host) {
                     .Ok(t) => {
                         let hemo.Turn { chat: d, end } = move t
                         chat = .Some(move d)
@@ -127,7 +127,7 @@ fn reopen(root: str, id: str) -> Option<hemo.Chat> needs { std.sys.Fs, std.sys.C
     c
 }
 
-fn one_turn(boot: Boot, move c: hemo.Chat, text: str, news: std.sync.Channel<News>, answers: std.sync.Channel<bool>, stop: std.sync.Shared<std.sync.Atomic<bool>>, host: u64) -> hemo.Turn
+fn one_turn(boot: Boot, move c: hemo.Chat, text: str, pictures: Vec<str>, news: std.sync.Channel<News>, answers: std.sync.Channel<bool>, stop: std.sync.Shared<std.sync.Atomic<bool>>, host: u64) -> hemo.Turn
     needs { http.Client, hemo.Sandbox, std.tasks.Tasks, std.sys.Fs, std.sys.Process, std.sys.Clock, Wake } fails { TurnError } {
     if !boot.key_problem.is_empty() { fail TurnError { why: boot.key_problem.clone() } }
     // Read each time, so an edited prompt counts from the next message.
@@ -146,7 +146,16 @@ fn one_turn(boot: Boot, move c: hemo.Chat, text: str, news: std.sync.Channel<New
         let r = std.sys.Fs.resolve(d) catch { std.sys.IoError { .. } => continue }
         if r != "/" && !roots.contains(r) { roots.push(r) }
     }
+    let words = text.clone()
+    let attached: Vec<hemo.Picture> = []
+    for i in 0..pictures.len() {
+        match hemo.attach_picture(c.dir, "sent-${c.events.len()}-$i", pictures[i]) {
+            .Ok(p) => attached.push(move p)
+            .Err(why) => words.push("\n\n[Not attached: $why]")
+        }
+    }
     let setup = hemo.Setup {
+        attached
         base_url: boot.provider.base_url.clone(), key: boot.key.clone()
         model: hemo.Model { id: boot.model.id.clone(), context: boot.model.context, images: boot.model.images }
         effort: boot.effort.clone()
@@ -168,7 +177,7 @@ fn one_turn(boot: Boot, move c: hemo.Chat, text: str, news: std.sync.Channel<New
         defer std.tasks.Task.join_ok(move watch)
         defer finished.store(true, .Release)
         provide { Desk(news, answers, stop, host) } {
-            hemo.run_turn(move c, move setup, text) catch { std.sys.IoError { kind, .. } => fail TurnError { why: "Could not save the chat: $kind" } }
+            hemo.run_turn(move c, move setup, words) catch { std.sys.IoError { kind, .. } => fail TurnError { why: "Could not save the chat: $kind" } }
         }
     }
 }
@@ -215,8 +224,11 @@ fn plain_name(words: str) -> str {
     out
 }
 
-/// The first few words of a message, for a title or a folder name.
-pub fn folder_words(text: str) -> str {
+/// The first few words of a message, for a title or a folder name. With nothing but files, the first one's name.
+pub fn folder_words(message: str) -> str {
+    let text = message.clone()
+    let at = message.find("Attached files:\n- ") catch { NotFound { .. } => message.len() }
+    if at > 0 { text = message[0..at].clone() } else if !message.is_empty() { text = file_name(message.lines()[1]) }
     let out = ""
     let gap = false
     for c in text.chars() {

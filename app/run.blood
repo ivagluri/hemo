@@ -176,7 +176,7 @@ fn start(o: Options) -> u8
     // A scripted run draws off screen, so it never takes the keyboard from the person at the computer.
     // Video frames don't draw off screen, so `--panel yes` uses a panel that can't take focus or the mouse.
     let mode: ui.SurfaceMode = if o.script.is_empty() { .Standard { min_w_pt: 420.0, min_h_pt: 300.0 } } else if o.panel {
-        .FloatingPanel { focus: ui.PanelFocus.NonActivating, ignores_mouse: true }
+        .FloatingPanel { focus: ui.PanelFocus.NoKey, ignores_mouse: true }
     } else { .Headless { scale: .Retina2x } }
     let sh = ui.Window.open(W, H, "Hemo", ui.tokens.Theme.Dark, mode)
     if !sh.is_open() { return 2 }
@@ -189,7 +189,7 @@ fn start(o: Options) -> u8
     let s = State {
         log: Transcript { folder: b.folder.clone() }, composer: Composer {}, char_w, images: Map.new()
         film_image: match slot { .Some(x) => ui.ImageId.external(x), .None => ui.ImageId.none() }
-        model: b.model.id.clone(), effort: b.effort.clone(), context: b.model.context, home: b.home.clone(), folder: b.folder.clone()
+        model: b.model.id.clone(), effort: b.effort.clone(), context: b.model.context, sees: b.model.images, home: b.home.clone(), folder: b.folder.clone()
     }
     s.resize(W, H)
     if !problem.is_empty() { s.log.push(Block { kind: .Note, text: problem, failed: true }) }
@@ -221,6 +221,7 @@ fn start(o: Options) -> u8
     let stop = std.sync.Shared.new_atomic<bool>(false)
     defer std.sync.Shared.release_atomic(move stop)
     let host = sh.host_handle()
+    Shim.drops_install(host)
     scope {
         let worker = fork { work(b, jobs, news, answers, stop, host) }
         defer std.tasks.Task.join_ok(move worker)
@@ -247,6 +248,7 @@ fn window_loop(mut sh: ui.Window, mut s: State, b: Boot, mut script: Script, job
     let ev: buf<ui.engine.HostEvent> = std.buf.filled<ui.engine.HostEvent>(64, no_event)
     let text = ui.OutlineText { advance: 8.0 }
     let pixels: Vec<u8> = []
+    let path_buf: Vec<u8> = Vec.filled(4096, 0)
     let notice_until: u64 = 0
     let title = ""
     let ime = ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
@@ -289,12 +291,12 @@ fn window_loop(mut sh: ui.Window, mut s: State, b: Boot, mut script: Script, job
         }
 
         if s.sending is .Some(t) {
-            s.log.push(Block { kind: .User, text: t.clone() })
-            if s.title == "New chat" { s.title = folder_words(t) }
+            s.log.push(Block { kind: .User, text: t.text.clone(), pictures: t.pictures.clone() })
+            if s.title == "New chat" { s.title = if t.text.is_empty() { file_name(t.pictures[0]) } else { folder_words(t.text) } }
             s.running = true
             // Cleared here, not by the engine, so a stop pressed right away still counts.
             set(stop, false)
-            let _ = jobs.try_send(.Send(t.clone()))
+            let _ = jobs.try_send(.Send { text: t.text.clone(), pictures: t.pictures.clone() })
             s.sending = .None
             s.scroll_to(1.0e9)
             w.invalidate()
@@ -354,6 +356,14 @@ fn window_loop(mut sh: ui.Window, mut s: State, b: Boot, mut script: Script, job
             w.invalidate()
         }
 
+        loop {
+            let len = Shim.drops_take(mut path_buf.items.slice_mut(0, 4096)).to_u64()
+            if len == 0 { break }
+            let path = std.text.from_utf8(path_buf.slice(0, len)) catch { std.Malformed { .. } => continue }
+            s.attach(path)
+            w.invalidate()
+        }
+
         // Pictures load when they scroll into view.
         let seen = s.visible_media()
         for id in seen {
@@ -388,7 +398,7 @@ fn window_loop(mut sh: ui.Window, mut s: State, b: Boot, mut script: Script, job
         let lines = lines_of(s.shown_text(), s.composer.cols)
         let on_line = line_at(lines, s.shown_caret())
         let cx = PAD + text_cols(s.shown_text()[lines[on_line].start..s.shown_caret()]).to_f32() * s.char_w
-        let at = ui.Rect { x: cx, y: TOP + s.log_h() + BOX_PAD + (on_line.to_f32() - s.box_top.to_f32()) * LINE_H, w: 1.0, h: LINE_H }
+        let at = ui.Rect { x: cx, y: TOP + s.box_y() + BOX_PAD + (on_line.to_f32() - s.box_top.to_f32()) * LINE_H, w: 1.0, h: LINE_H }
         if at.x != ime.x || at.y != ime.y {
             ime = at
             let _ = sh.set_ime_cursor(ui.ImeCursor.at(at, 0, 0))

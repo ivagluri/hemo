@@ -258,6 +258,17 @@ fn read_image(p: Place, a: ImageArgs) -> Outcome needs { std.sys.Fs } {
     Outcome { text: "$path, $w by $h pixels.", pictures: [Picture { file, mime }] }
 }
 
+/// Keeps a copy of a picture in the chat, ready for a model. Fails with the reason, for a person to read.
+pub fn attach_picture(chat_dir: str, name: str, path: str) -> Result<Picture, str> needs { std.sys.Fs } {
+    let bytes = match load(path) { .Ok(b) => b, .Err(e) => return .Err(e) }
+    let made = fit_picture(bytes) catch { e => return .Err("$path is not a picture this app can read: $e") }
+    let (data, mime, _, _) = move made
+    let file = "images/$name.${if mime == "image/png" { "png" } else { "jpg" }}"
+    let saved = try std.sys.Fs.write("$chat_dir/$file", data)
+    if saved is .Err(e) { return .Err("Could not keep a copy of the picture: ${e.kind}") }
+    .Ok(Picture { file, mime })
+}
+
 /// Decodes a picture and makes it small enough for a model. PNG and JPEG that already fit are
 /// kept as they are. Returns the data, its type, and the original size.
 fn fit_picture(bytes: [u8]) -> (Vec<u8>, str, u32, u32) fails { image.Error } {

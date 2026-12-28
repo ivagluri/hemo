@@ -5,6 +5,9 @@ extern service Shim {
     fn video_open(path: [u8], max_w: u32, max_h: u32) -> u64 = "hemo_video_open"
     fn video_play(on: u32) = "hemo_video_play"
     fn video_frame(mut out: [u8]) -> u32 = "hemo_video_frame"
+    fn drops_install(host: u64) = "hemo_drops_install"
+    fn drops_take(mut out: [u8]) -> u32 = "hemo_drops_take"
+    fn drops_test(path: [u8]) -> u32 = "hemo_drops_test"
     fn keys_install() = "hemo_keys_install"
     fn keys_post(ch: u32, mods: u32) = "hemo_keys_post"
     fn keys_ran(mut out: [u8]) -> u32 = "hemo_keys_ran"
@@ -17,6 +20,7 @@ priv const MONO_BOLD: u8 = 17
 priv const STATUS_H: f32 = 46.0
 /// The strip at the top that holds the window's own buttons. Every other `y` here starts below it.
 pub const TOP: f32 = 30.0
+priv const FILES_H: f32 = 32.0
 /// The strip above the text while the system prompt is being edited.
 priv const EDIT_H: f32 = 78.0
 /// Space above and below the text in the message box, rules included.
@@ -38,6 +42,8 @@ pub enum Msg {
     SavePrompt
     LeavePrompt
     DefaultPrompt
+    /// Take an attached file off the message.
+    Detach(u64)
     Quit
 }
 
@@ -50,6 +56,10 @@ struct Wants { copy: Option<str> = .None, paste: bool = false, jobs: Vec<Job> = 
 
 @derive(Copy)
 struct Film { media: u64, w: u64, h: u64, playing: bool = false, shown: bool = false }
+
+pub struct Attached { pub path: str, pub picture: bool }
+
+struct Outgoing { text: str, pictures: Vec<str> }
 
 pub struct State {
     log: Transcript
@@ -88,7 +98,11 @@ pub struct State {
     log_stale: bool = false
     chat_dir: str = ""
     /// A message on its way to the engine.
-    sending: Option<str> = .None
+    sending: Option<Outgoing> = .None
+    /// Files that go with the next message.
+    attached: Vec<Attached> = []
+    /// Whether the model takes pictures.
+    sees: bool = false
     /// The message box while the system prompt is edited in its place.
     parked: Option<Composer> = .None
     /// The system prompt as last saved.
@@ -109,7 +123,11 @@ fn State.box_max(s: State) -> u64 {
 
 fn State.box_lines(s: State) -> u64 { if s.editing() { s.box_max() } else { std.num.clamp(lines_of(s.shown_text(), s.composer.cols).len(), 1, BOX_LINES) } }
 fn State.box_h(s: State) -> f32 { s.box_lines().to_f32() * LINE_H + BOX_PAD * 2.0 }
-fn State.log_h(s: State) -> f32 { std.num.max(s.view_h - TOP - s.box_h() - STATUS_H, 40.0) }
+/// The row of attached files over the message box.
+fn State.files_h(s: State) -> f32 { if s.attached.is_empty() || s.editing() { 0.0 } else { FILES_H } }
+fn State.log_h(s: State) -> f32 { std.num.max(s.view_h - TOP - s.box_h() - s.files_h() - STATUS_H, 40.0) }
+/// Where the message box starts.
+fn State.box_y(s: State) -> f32 { s.log_h() + s.files_h() }
 fn State.max_scroll(s: State) -> f32 { std.num.max(s.log.height() + 12.0 - s.log_h(), 0.0) }
 
 fn State.scroll_to(mut s: State, y: f32) {
@@ -150,7 +168,7 @@ fn State.media_x(s: State) -> f32 { PAD + MEDIA_INDENT.to_f32() * s.char_w }
 fn State.pos_at(s: State, x: f32, y: f32) -> Pos { s.log.hit((x - PAD) / s.char_w, y + s.scroll) }
 
 fn State.box_point(s: State, x: f32, y: f32) -> (f32, f32) {
-    ((x - PAD) / s.char_w, (y - s.log_h() - BOX_PAD) / LINE_H + s.box_top.to_f32())
+    ((x - PAD) / s.char_w, (y - s.box_y() - BOX_PAD) / LINE_H + s.box_top.to_f32())
 }
 
 // Drawing.
@@ -254,6 +272,7 @@ fn draw(s: State, mut v: ui.View<Msg>) {
                 }
             }
         } }
+        if s.files_h() > 0.0 { draw_files(s, mut v) }
         draw_box(s, mut v)
         draw_status(s, mut v)
     }
@@ -279,6 +298,15 @@ fn draw_prompt_bar(s: State, h: f32, mut v: ui.View<Msg>) {
             button(mut v, "save", "Save  ⌘S", ink(.Added), .SavePrompt)
             button(mut v, "leave", "Cancel  esc", ink(.Dim), .LeavePrompt)
             button(mut v, "default", "Default text", ink(.Dim), .DefaultPrompt)
+        }
+    }
+}
+
+fn draw_files(s: State, mut v: ui.View<Msg>) {
+    v.row("files", ui.Box { h: .Fixed(FILES_H), gap: 8.0, align: .Center, pad: ui.Insets.xy(PAD, 0.0) }) { mut v =>
+        for i in 0..s.attached.len() {
+            let f: view Attached = s.attached[i]
+            button(mut v, "file$i", "${if f.picture { "Picture" } else { "File" }}: ${file_name(f.path)}  ×", ink(if f.picture { .Title } else { .Text }), .Detach(i))
         }
     }
 }
@@ -399,6 +427,7 @@ fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
         .Key { key, mods } => if s.key(key, mods) { cmds.quit() }
         .Answer(yes) => s.answer(yes)
         .Latest => s.scroll_to(1.0e9)
+        .Detach(i) => if i < s.attached.len() { let _ = s.attached.remove(i) catch { NotFound { .. } => Attached { path: "", picture: false } } }
         .SavePrompt => s.wants.save_prompt = .Some(s.composer.text.clone())
         .LeavePrompt => s.leave_prompt()
         .DefaultPrompt => {
@@ -416,7 +445,8 @@ fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
 fn State.press(mut s: State, x: f32, y: f32, clicks: u32, shift: bool) {
     let log_h = s.log_h()
     if y >= log_h {
-        if y < log_h + s.box_h() {
+        let top = s.box_y()
+        if y >= top && y < top + s.box_h() {
             let (cx, cy) = s.box_point(x, y)
             s.composer.press(cx, cy, clicks, shift)
             s.drag = .Box
@@ -586,9 +616,30 @@ fn State.open_prompt(mut s: State, move text: str) {
     s.settle()
 }
 
+/// Adds a dropped file to the next message.
+fn State.attach(mut s: State, path: str) needs { std.sys.Fs } {
+    for f in s.attached { if f.path == path { return } }
+    let picture = is_picture(path)
+    if picture && !s.sees { s.say = .Some("${s.model} can't see pictures, so it gets the file's path") }
+    s.attached.push(Attached { path: path.clone(), picture: picture && s.sees })
+    s.settle()
+}
+
+/// Whether the file can be read as a picture.
+fn is_picture(path: str) -> bool needs { std.sys.Fs } {
+    let known = false
+    for e in [".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp"] { if path.ends_with(e) || path.ends_with(e.upper()) { known = true } }
+    if !known { return false }
+    let bytes = std.sys.Fs.read(path) catch { std.sys.IoError { .. } => return false }
+    let pic: Option<image.Image> = try image.decode(bytes, image.Caps.default())
+    pic is .Some(_)
+}
+
 fn State.send(mut s: State) {
     if s.running { return }
-    let .Some(text) = s.composer.take() else { return }
+    let typed = s.composer.take()
+    if typed is .None && s.attached.is_empty() { return }
+    let text = typed ?? ""
     s.box_top = 0
     if text == "/prompt" {
         s.wants.open_prompt = true
@@ -599,5 +650,9 @@ fn State.send(mut s: State) {
         return
     }
     s.stick = true
-    s.sending = .Some(move text)
+    let pictures: Vec<str> = []
+    let files = ""
+    for f in std.mem.take(mut s.attached) { if f.picture { pictures.push(f.path.clone()) } else { files.push("\n- ${f.path}") } }
+    if !files.is_empty() { text.push("${if text.is_empty() { "" } else { "\n\n" }}Attached files:$files") }
+    s.sending = .Some(Outgoing { text, pictures })
 }

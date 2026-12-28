@@ -1,7 +1,7 @@
 /// Drives the window from a file, for tests and screenshots. One step per line:
 /// `type TEXT`, `key NAME [cmd|shift|opt|ctrl]...`, `compose TEXT`, `click X Y [CLICKS]`,
 /// `drag X0 Y0 X1 Y1`, `find TEXT` (clicks the first row holding it), `wheel DY`, `wait` (for the
-/// engine), `waitask`, `sleep MS`, `size`, `shot FILE`, `dump FILE`, `syskey CODE FLAGS`, `quit`. `\n` in TEXT is a newline.
+/// engine), `waitask`, `sleep MS`, `size`, `shot FILE`, `dump FILE`, `syskey CODE FLAGS`, `drop PATH`, `sysdrop PATH`, `quit`. `\n` in TEXT is a newline.
 namespace app
 
 struct Script { steps: Vec<str> = [], at: u64 = 0, clip: str = "", until: u64 = 0, settle: u64 = 0, said: u64 = 0, since: u64 = 0, code: u8 = 0 }
@@ -80,13 +80,16 @@ fn Script.step(mut r: Script, mut s: State, mut w: ui.Scene<Msg>, sh: ui.Window,
             w.input_with(mut s, .Key { key: key_named(parts[0]), mods }, draw, on)
         }
         // The Unicode number of a key, then the flags macOS would send with it.
+        "drop" => { s.attach(rest); w.invalidate() }
+        // The same through the window's own drop handlers.
+        "sysdrop" => if Shim.drops_test(rest) == 0 { r.code = 9 }
         "syskey" => Shim.keys_post(n[0].to_u32(), n[1].to_u32())
         "shot" => if !sh.screenshot(rest) { r.code = 5 }
         "dump" => {
             let ran: Vec<u8> = Vec.filled(64, 0)
             let len = Shim.keys_ran(mut ran.items.slice_mut(0, 64)).to_u64()
             let menu = std.text.from_utf8(ran.slice(0, len)) catch { std.Malformed { .. } => "?" }
-            let out = "menu=$menu\nnotice=${s.notice}\nediting=${s.editing()}\nfolder=${s.folder}\nbox=${s.composer.text}\nselected=${s.composer.selected()}\nclip=${r.clip}\nrunning=${s.running}\nfull=${s.full}\nstick=${s.stick}\n---\n"
+            let out = "menu=$menu\nnotice=${s.notice}\nediting=${s.editing()}\nattached=${s.attached.len()}\nfolder=${s.folder}\nbox=${s.composer.text}\nselected=${s.composer.selected()}\nclip=${r.clip}\nrunning=${s.running}\nfull=${s.full}\nstick=${s.stick}\n---\n"
             for row in s.log.rows { if !row.text.is_empty() { out.push("${row.band}|${row.text}\n") } }
             std.sys.write_text(rest, out) catch { std.sys.IoError { .. } => r.code = 6 }
         }

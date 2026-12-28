@@ -125,6 +125,23 @@ try:
     system = system.get("body", system)["messages"][0]
     assert system["role"] == "system" and system["content"].startswith("Be a pirate.\nAlways.\n\nWorking folder: "), system
 
+    # Dropped files: a picture goes to the model as a picture, anything else by its path.
+    with open(T + "/data/settings.toml", "a") as f:
+        f.write("images = true\n")
+    pic, clip = T + "/assets/picture.png", T + "/assets/clip.mp4"
+    d = play([
+        f"drop {pic}", f"drop {clip}", f"drop {pic}", "sleep 100", dump("two"), "type look at these", f"shot {SHOTS}/8-files.png", "key enter", "wait", "sleep 200",
+        dump("sent"), f"shot {SHOTS}/9-sent.png", f"drop {pic}", "sleep 100", "click 60 659", "sleep 100", dump("off"), f"drop {pic}", "sleep 50", "key enter", "wait", dump("alone"),
+    ], "--folder", T + "/work")
+    assert d["two"][0]["attached"] == "2" and d["sent"][0]["attached"] == "0" and d["off"][0]["attached"] == "0", (d["two"][0], d["off"][0])
+    assert f"User|- {clip}" in d["sent"][1].replace("\nUser|", "\nUser|"), d["sent"][1]
+    assert "reply to look at these" in d["sent"][1] and "reach the model" not in d["alone"][1], d["alone"][1]
+    asked = [json.loads(x) for x in open(T + "/requests").read().strip().split("\n")[-2:]]
+    asked = [[m for m in x.get("body", x)["messages"] if m["role"] == "user"] for x in asked]
+    first, alone = asked[0][-1]["content"], asked[1][-1]["content"]
+    assert [p["type"] for p in first] == ["text", "image_url"] and clip in first[0]["text"], str(first)[:400]
+    assert first[1]["image_url"]["url"].startswith("data:image/") and [p["type"] for p in alone] == ["image_url"]
+
     # Selecting in the chat copies.
     d = play(["type hello", "key enter", "wait", "sleep 100", "drag 16 50 300 60", dump("copy")], "--folder", T + "/work")
     assert d["copy"][0]["clip"] == "hello", d["copy"]
