@@ -523,7 +523,6 @@ fn draw_status(s: State, mut v: ui.View<Msg>) {
 
 // Input.
 
-/// Whether the window acts on a key. Others go on to the system, such as Cmd-H.
 /// What the modifiers mean on this system. On Linux Ctrl arrives as the Mac's Command. With the arrows and the keys that
 /// delete, it goes by word there. The Mac's own Ctrl shortcuts are on Ctrl too, unless Command has that letter.
 fn native_mods(key: ui.KeyIn, m: ui.Mods) -> ui.Mods {
@@ -536,6 +535,7 @@ fn native_mods(key: ui.KeyIn, m: ui.Mods) -> ui.Mods {
     }
 }
 
+/// Whether the window acts on a key. Others go on to the system, such as Cmd-H.
 fn handles(key: ui.KeyIn, m: ui.Mods) -> bool {
     match key {
         .Char { ch } => if m.cmd { "acvxzyqts,nb".contains(letter(ch)) } else { m.ctrl && "aekuwotc".contains(letter(ch)) }

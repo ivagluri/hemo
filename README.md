@@ -2,7 +2,7 @@
 
 # Hemo
 
-A native macOS chat and coding agent for local models, written in [Blood](https://github.com/anomalyco/blood).
+A native chat and coding agent for local models, on macOS and Linux, written in [Blood](https://github.com/anomalyco/blood).
 
 **This is an experiment with Blood and a personal tool, not a production app.** It is entirely AI-built. Blood itself is pre-alpha, so expect rough edges, and no support.
 
@@ -17,16 +17,18 @@ It streams chats with any OpenAI-compatible server, runs sandboxed tools, shows 
 | `console/` | The engine on a command line, for testing it without the window. |
 | `spike/` | The stage 0 test window. Throwaway. |
 
-Needs an Apple silicon Mac and Blood 0.0.25, or Linux: see [below](#linux).
+Needs Blood 0.0.25, and an Apple silicon Mac or a Linux PC. Linux needs [a few more things](#linux).
 
 ```sh
-./make-app.sh                       # builds build/Hemo.app
-open build/Hemo.app
+./make-app.sh                       # builds build/Hemo.app, or build/Hemo on Linux
+open build/Hemo.app                 # on Linux: build/Hemo
 ```
 
-Everything is in `~/Hemo` (`$HEMO_HOME` overrides it): `Settings.json`, `System prompt.md`, and a folder for each chat with its record, `chat.jsonl`, and whatever it made. Cmd-comma opens the settings: add a server by its address, and its models are read from it. An API key typed there goes to the Keychain. `Commands` and `Skills` there hold Markdown files that `/name` starts. `/mcp` adds tool servers (MCP over stdio), by the command that starts them.
+Everything is in `~/Hemo` (`$HEMO_HOME` overrides it): `Settings.json`, `System prompt.md`, and a folder for each chat with its record, `chat.jsonl`, and whatever it made. Cmd-comma, or Ctrl-comma on Linux, opens the settings: add a server by its address, and its models are read from it. An API key typed there goes to the Keychain, or to the desktop's keyring on Linux. `Commands` and `Skills` there hold Markdown files that `/name` starts. `/mcp` adds tool servers (MCP over stdio), by the command that starts them.
 
 ## Tests
+
+These are the Mac's paths. On Linux the app is `build/Hemo`.
 
 ```sh
 app/tests/make-assets.sh            # once: the picture and video that the tests use; needs ffmpeg
@@ -41,15 +43,21 @@ python3 app/tests/servers.py build/Hemo.app/Contents/MacOS/Hemo DIR  # tool serv
 python3 app/tests/present.py build/Hemo.app/Contents/MacOS/Hemo DIR  # files given by linking them; the same way
 python3 app/tests/recipes.py build/Hemo.app/Contents/MacOS/Hemo DIR  # commands and skills; the same way
 python3 app/tests/settings.py build/Hemo.app/Contents/MacOS/Hemo DIR # the settings screen; the same way
-python3 app/tests/on_screen.py build/Hemo.app/Contents/MacOS/Hemo   # shows a panel for a few seconds; needs ffmpeg
+python3 app/tests/on_screen.py build/Hemo.app/Contents/MacOS/Hemo   # shows a panel for a few seconds, on a Mac only; needs ffmpeg
 ```
 
 ## What the sandbox does and doesn't do
+
+This is the Mac's, `sandbox-exec`. Linux has [its own](#linux), with nearly the same rules.
 
 Commands can write only in the working folder and the system's temporary folders. They can't start programs through LaunchServices, Apple events or launchd, or signal processes they didn't start, change Hemo's own records, or read the Keychain with `security`. They **can** read any file you can read, and use the network. Tool servers run under the same rules, plus the one folder the settings may name for each, and don't get variables that look like keys, tokens or passwords. It limits accidents; it is not a wall against a determined attacker.
 
 ## Linux
 
-Being ported, and tried only on Debian 13 under X11. Besides Blood it needs Clang 19, a Vulkan driver, `wgpu-native` v29 in `/usr/local`, `bubblewrap`, the DejaVu fonts, and `libsecret-tools`, which keeps API keys in the desktop's keyring. `./make-app.sh` builds `build/Hemo`, and the tests take that path instead of the one in `Hemo.app`. Videos play through GStreamer, with its `good`, `bad` and `libav` plugins; without a decoder, a click opens the video in your player. `fonts-noto-cjk` and `fonts-noto-color-emoji` are for Chinese, Japanese, Korean and emoji. Shortcuts with Cmd are on Ctrl; Ctrl with the arrows or Backspace goes by word, Home and End stay in the message, and Ctrl-Page Up and Ctrl-Page Down go through the chats. Under Wayland, files can't be dropped on the window and pictures can't be copied or pasted. Menus and the folder chooser come from GTK 3; without it, or under Wayland, a right-click shows a list in the window instead.
+Does what the Mac version does, but for the gaps below. Tried only on Debian 13 under X11. Besides Blood it needs Clang 19, a Vulkan driver, `wgpu-native` v29 in `/usr/local`, `bubblewrap`, the DejaVu fonts, and `libsecret-tools`, which keeps API keys in the desktop's keyring. Videos play through GStreamer, with its `good`, `bad` and `libav` plugins; without a decoder, a click opens the video in your player. `fonts-noto-cjk` and `fonts-noto-color-emoji` are for Chinese, Japanese, Korean and emoji.
+
+Shortcuts with Cmd are on Ctrl; Ctrl with the arrows or Backspace goes by word, Home and End stay in the message, and Ctrl-Page Up and Ctrl-Page Down go through the chats.
+
+Still missing: input methods, so Japanese, for example, can be pasted but not typed, and scripts that DejaVu lacks, such as Thai and Hindi. Under Wayland, files can't be dropped on the window and pictures can't be copied or pasted. Menus and the folder chooser come from GTK 3; without it, or under Wayland, a right-click shows a list in the window instead.
 
 The sandbox is [bubblewrap](https://github.com/containers/bubblewrap) at `/usr/bin/bwrap`; without it, sandboxed commands don't run. The rules are the same, except that commands see only their own processes and no graphics card, and `/run/user` is hidden, which keeps them from the desktop session, systemd and the keyring. The X11 display is out of reach too, because any program on it can type into other windows: a sandboxed command can't open windows or use the clipboard. That takes Linux 6.12 and Perl.
