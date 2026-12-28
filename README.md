@@ -1,6 +1,14 @@
+<p align="center"><img src="app/icon/hemo.png" width="160" alt="Hemo's icon: a red h with a prompt arrow"></p>
+
 # Hemo
 
-A native chat and coding agent written in Blood. [PLAN.md](PLAN.md) has the decisions and stages. [PROMPTS.md](PROMPTS.md) has every text that Hemo itself gives a model, word for word.
+A native macOS chat and coding agent for local models, written in [Blood](https://github.com/anomalyco/blood).
+
+**This is an experiment with Blood and a personal tool, not a production app.** It is entirely AI-built. Blood itself is pre-alpha, so expect rough edges, and no support.
+
+It streams chats with any OpenAI-compatible server, runs sandboxed tools, shows pictures and videos in place, and takes MCP tool servers, Markdown commands and skills.
+
+[PLAN.md](PLAN.md) has the decisions and stages. [PROMPTS.md](PROMPTS.md) has every text that Hemo itself gives a model, word for word.
 
 | Folder | What it is |
 |---|---|
@@ -8,6 +16,8 @@ A native chat and coding agent written in Blood. [PLAN.md](PLAN.md) has the deci
 | `app/` | The window: chat list, chat view, message box, and the threads that run the engine. |
 | `console/` | The engine on a command line, for testing it without the window. |
 | `spike/` | The stage 0 test window. Throwaway. |
+
+Needs an Apple silicon Mac and Blood 0.0.25.
 
 ```sh
 ./make-app.sh                       # builds build/Hemo.app
@@ -19,6 +29,7 @@ Everything is in `~/Hemo` (`$HEMO_HOME` overrides it): `Settings.json`, `System 
 ## Tests
 
 ```sh
+app/tests/make-assets.sh            # once: the picture and video that the tests use; needs ffmpeg
 blood test && blood check && blood lint
 blood build console.main -o build/hemo
 python3 console/tests/end_to_end.py build/hemo   # the built program against a fake model server

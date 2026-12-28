@@ -5,7 +5,13 @@ cd "$(dirname "$0")"
 blood build app.main -o build/hemo-app
 app=build/Hemo.app
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
-cp app/icon/hemo.icns "$app/Contents/Resources/hemo.icns"
+# The icon is made from hemo.png when that has changed.
+if [ ! -e build/hemo.icns ] || [ app/icon/hemo.png -nt build/hemo.icns ] || [ app/icon/make-icon.m -nt build/hemo.icns ]; then
+    clang -fobjc-arc -framework AppKit app/icon/make-icon.m -o build/make-icon
+    build/make-icon app/icon/hemo.png build/hemo.iconset
+    iconutil -c icns build/hemo.iconset -o build/hemo.icns
+fi
+cp build/hemo.icns "$app/Contents/Resources/hemo.icns"
 cat > "$app/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
