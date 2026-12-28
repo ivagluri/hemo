@@ -22,13 +22,19 @@ def settings(*models):
 
 
 settings({"id": "m", "context": 131072})
+# A login shell of its own, so a test does not depend on the person's.
+os.makedirs(T + "/bin")
+for name, text in {"shell": f'echo Welcome\nPATH={T}/bin:/usr/bin:/bin; export PATH\neval "$4"', "only-in-profile": "echo found it"}.items():
+    with open(f"{T}/bin/{name}", "w") as f:
+        f.write(f"#!/bin/sh\n{text}\n")
+    os.chmod(f"{T}/bin/{name}", 0o755)
 
 
-def play(steps, *args):
+def play(steps, *args, shell="shell"):
     """Runs a script and returns its dumps, by name."""
     with open(T + "/script", "w") as f:
         f.write("\n".join(steps + ["quit"]) + "\n")
-    env = dict(os.environ, HEMO_HOME=T + "/data", HOME=T + "/home")
+    env = dict(os.environ, HEMO_HOME=T + "/data", HOME=T + "/home", SHELL=f"{T}/bin/{shell}", PATH="/usr/bin:/bin")
     with open(T + "/trace", "w+") as trace:
         p = subprocess.Popen([APP, "--script", T + "/script", *args], env=env, stdout=trace, stderr=trace)
         try:

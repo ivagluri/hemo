@@ -1,0 +1,54 @@
+/// The `PATH` that commands get. An app opened from the Dock or the Finder starts with a bare one, so the
+/// person's login shell is asked for theirs.
+namespace hemo
+
+const BEFORE: str = "HEMO-PATH-IS"
+const AFTER: str = "HEMO-PATH-ENDS"
+
+/// Starts `shell` as a terminal would, reading the person's profile, and asks for its `PATH`. `.None` when it
+/// gives none within `limit_ms`. `temp` is where its answer goes meanwhile.
+pub fn login_path(shell: str, home: str, temp: str, limit_ms: u64) -> Option<str> needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    // A file, not a pipe, because a program that the profile leaves running would hold a pipe open.
+    let file = "$temp/hemo-path-${std.sys.Clock.wall().ns}"
+    let answer: Result<str, std.sys.IoError> = try { ask_shell(shell, home, file, limit_ms)? }
+    std.sys.Fs.remove(file) catch { std.sys.IoError { .. } => {} }
+    match answer { .Ok(text) => path_in(text), .Err(_) => .None }
+}
+
+fn ask_shell(shell: str, home: str, file: str, limit_ms: u64) -> str needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    let cmd = std.sys.command(shell)
+    // `printenv` joins the folders with colons in every shell, which `echo` does not in fish.
+    for a in ["-l", "-i", "-c", "echo $BEFORE; /usr/bin/printenv PATH; echo $AFTER"] { std.sys.arg(mut cmd, a) }
+    std.sys.in_dir(mut cmd, home)
+    // Away from any terminal, which an interactive shell would try to take over.
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .File { path: file.clone() }, stderr: .Null, own_group: true, reset_sigpipe: true, detached: true })?
+    let ended = child.wait_within(limit_ms * 1000000) catch { _ => .None }
+    if ended is .None {
+        std.sys.IoChild.abort(move child)
+        fail std.sys.io(.TimedOut, shell)
+    }
+    // Not aborted, because that would also stop what the profile started, such as an agent for keys.
+    let _ = std.sys.IoChild.wait(move child)?
+    lossy(std.sys.Fs.read(file)?)
+}
+
+/// The answer among whatever else the profile printed.
+pub fn path_in(text: str) -> Option<str> {
+    let lines = text.lines()
+    for i in 0..lines.len() {
+        // A profile can leave text on the line without ending it.
+        if i + 2 < lines.len() && lines[i].ends_with(BEFORE) && lines[i + 2].starts_with(AFTER) && lines[i + 1].contains("/") { return .Some(lines[i + 1].trim().clone()) }
+    }
+    .None
+}
+
+/// `env` with the folders of `path` first, then any only it had.
+pub fn with_path(env: Vec<str>, path: str) -> Vec<str> {
+    let dirs: Vec<str> = []
+    let out: Vec<str> = []
+    let all = path.split(":")
+    for e in env { if e.starts_with("PATH=") { for d in e[5..e.len()].clone().split(":") { all.push(d.clone()) } } else { out.push(e.clone()) } }
+    for d in all { if !d.is_empty() && !dirs.contains(d) { dirs.push(d.clone()) } }
+    out.push("PATH=${std.text.join(dirs, ":")}")
+    out
+}

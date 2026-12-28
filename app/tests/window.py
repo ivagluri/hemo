@@ -38,6 +38,12 @@ try:
     assert d["busy"][0]["running"] == "true" and d["busy"][0]["box"] == "typing while it works"
     assert d["stopped"][0]["running"] == "false" and "None|Stopped." in d["stopped"][1]
 
+    # Commands find what the login shell would, though the app itself was started with a bare PATH.
+    e = play(["sleep 300", "type run only-in-profile", "key enter", "wait", dump("path")], "--folder", T + "/work")
+    assert "Tool|found it" in e["path"][1] and e["path"][0]["notice"] == "", e["path"]
+    e = play(["sleep 300", dump("none"), "type run echo still works", "key enter", "wait", dump("path")], "--folder", T + "/work", shell="missing")
+    assert "gave no PATH" in e["none"][0]["notice"] and "Tool|still works" in e["path"][1], e["none"][0]
+
     # The same chat, opened again, looks the same.
     chat = [x for x in os.listdir(T + "/data") if "run-seq" in x][0]
     d2 = play([dump("again")], "--resume", chat)

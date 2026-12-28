@@ -124,6 +124,8 @@ pub struct State {
     next_key: u64 = 1
     shelf: Shelf
     settings: hemo.Settings = hemo.Settings {}
+    /// The environment for tools.
+    env: Vec<str> = []
     /// Keys that come from the environment, as (provider, key).
     keys: Vec<(str, str)> = []
     /// Where new chats without a project work. `""` gives each its own folder.

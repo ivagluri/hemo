@@ -9,7 +9,7 @@ fn Page.hear(mut s: Page, move n: Said, root: str) -> Option<u64> {
             s.log.blocks.push(Block { kind: .Note, text: move why, failed: true })
             return .Some(count)
         }
-        .Title { .. } | .Models { .. } => {}
+        .Title { .. } | .Models { .. } | .Path(_) => {}
         .Chat { id, folder } => {
             s.chat_dir = "$root/$id"
             s.id = move id
@@ -144,22 +144,20 @@ pub fn main() -> u8 {
 }
 
 /// What starting up found: what stays fixed, the settings, keys from the environment, and any problem.
-struct Found { boot: Boot, settings: hemo.Settings = hemo.Settings {}, keys: Vec<(str, str)> = [], shelf: Shelf, folder: str = "", problem: str = "", moved: str = "" }
+struct Found { boot: Boot, settings: hemo.Settings = hemo.Settings {}, keys: Vec<(str, str)> = [], shelf: Shelf, folder: str = "", problem: str = "", env: Vec<str> = [] }
 
 /// Reads the settings and the chat list. A problem is shown in the window, not lost on a terminal nobody sees.
 fn look(o: Options) -> Found needs { std.sys.Fs, std.sys.Env } {
     let home = std.sys.Env.var("HOME") ?? "/"
     let data = hemo.data_dir(home)
     let f = Found {
-        boot: Boot { root: data.clone(), home: home.clone(), env: [], temp: std.sys.Env.var("TMPDIR") ?? "/tmp" }
+        boot: Boot { root: data.clone(), home: home.clone(), shell: std.sys.Env.var_non_empty("SHELL") ?? "/bin/zsh", temp: std.sys.Env.var("TMPDIR") ?? "/tmp" }
         shelf: Shelf { data: data.clone() }
     }
     try {
         std.sys.Fs.make_dir_all(f.boot.root)?
-        // Earlier versions kept everything out of sight.
-        if std.sys.Env.var_non_empty("HEMO_HOME") is .None { f.moved = move_in("$home/Library/Application Support/Hemo", data) }
         f.settings = hemo.load_settings(data)?
-        f.boot.env = hemo.tool_env(f.settings)
+        f.env = hemo.tool_env(f.settings)
         for p in f.settings.provider { if !p.key_env.is_empty() { f.keys.push((p.name.clone(), std.sys.Env.var(p.key_env) ?? "")) } }
         if !o.folder.is_empty() { f.folder = std.sys.Fs.resolve(o.folder)? }
     } catch {
@@ -196,7 +194,7 @@ fn start(o: Options) -> u8
     let b = found.boot.clone()
     let slot = ui.ExternalSlot.new(1)
     let s = State {
-        page: Page { key: 0 }, shelf: found.shelf.clone(), settings: found.settings.clone(), keys: found.keys.clone(), start_folder: found.folder.clone()
+        page: Page { key: 0 }, shelf: found.shelf.clone(), settings: found.settings.clone(), env: found.env.clone(), keys: found.keys.clone(), start_folder: found.folder.clone()
         char_w, images: Map.new(), home: b.home.clone()
         film_image: match slot { .Some(x) => ui.ImageId.external(x), .None => ui.ImageId.none() }
     }
@@ -204,7 +202,6 @@ fn start(o: Options) -> u8
     s.show(move first)
     s.resize(W, H)
     if !o.resume.is_empty() { s.open_chat(b.root, o.resume) }
-    if !found.moved.is_empty() { s.page.log.push(Block { kind: .Note, text: found.moved.clone() }) }
     if found.settings.provider.is_empty() && found.problem.is_empty() { s.page.log.push(Block { kind: .Note, text: NO_MODEL }) }
     if !found.problem.is_empty() { s.page.log.push(Block { kind: .Note, text: found.problem.clone(), failed: true }) }
     let script = if o.script.is_empty() { Script {} } else { Script.load(o.script) }
@@ -216,6 +213,8 @@ fn start(o: Options) -> u8
     defer std.sync.Channel.release(move news)
     let flags = Vec.zeroed_atomic_u64(FLAGS)
     let host = sh.host_handle()
+    let _ = jobs.try_send(.Path)
+    let _ = ticks.try_send(1)
     Shim.drops_install(host)
     scope {
         let worker = fork { work(b, jobs, ticks, news, flags, host) }
@@ -245,6 +244,13 @@ fn State.news(mut s: State, move n: News, reach: Reach) -> Option<u64> needs { s
     }
     if what is .Models { provider, got } {
         s.hear_models(provider, got)
+        return .None
+    }
+    if what is .Path(got) {
+        match got {
+            .Some(path) => s.env = hemo.with_path(s.env, path)
+            .None => s.say = .Some("Your login shell gave no PATH, so commands may not find every program")
+        }
         return .None
     }
     let made: Option<(str, str)> = if what is .Chat { id, folder } { .Some((id.clone(), folder.clone())) } else { .None }
@@ -327,7 +333,7 @@ fn State.launch(mut s: State, t: Outgoing, jobs: std.sync.Channel<Work>, ticks: 
     s.settle()
     let _ = jobs.try_send(.Message(Job {
         page: s.page.key, flag, id: s.page.id.clone(), text: t.text.clone(), pictures: t.pictures.clone(), folder: s.page.folder.clone(), full: s.page.full
-        provider: provider.clone(), model: model.clone(), effort: s.page.effort.clone(), key
+        provider: provider.clone(), model: model.clone(), effort: s.page.effort.clone(), env: s.env.clone(), key
     }))
     let _ = ticks.try_send(1)
 }

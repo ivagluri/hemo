@@ -4,7 +4,7 @@ test "settings are blank at first, then come back as saved" {
     provide { std.sys.MemFs } {
         std.sys.Fs.make_dir_all("/d")?
         assert hemo.load_settings("/d")?.provider.is_empty()
-        let s = hemo.parse_toml("default_model = 'local/org/m'\n# a note\n[[provider]]\nname = 'local'\nbase_url = 'http://127.0.0.1:8000/v1'\nkey_command = 'echo k'\n[[provider.model]]\nid = 'org/m'\ncontext = 32768\n")?
+        let s = hemo.Settings { default_model: "local/org/m", provider: [hemo.ProviderRow { name: "local", base_url: "http://127.0.0.1:8000/v1", key_command: "echo k", model: [hemo.ModelRow { id: "org/m", context: 32768 }] }] }
         hemo.save_settings("/d", s)?
         let again = hemo.load_settings("/d")?
         let (p, m) = again.find(again.default_model)?
@@ -14,8 +14,6 @@ test "settings are blank at first, then come back as saved" {
 }
 
 test "mistakes name the problem" {
-    assert (try hemo.parse_toml("a = ")) is .Err(e) && e.why.contains("line 1")
-    assert (try hemo.parse_toml("[[provider]]\nname = 'x'\n")).is_err()
     provide { std.sys.MemFs } {
         std.sys.Fs.make_dir_all("/d")?
         std.sys.write_text("/d/Settings.json", "{")?
@@ -53,7 +51,10 @@ test "a new key is kept outside the settings, and odd ones are refused" {
 test "keys come from a command or a variable, and never reach tools" {
     let vars = std.sys.EnvMap.from([("MY_KEY", "sesame"), ("PATH", "/bin")])?
     provide { std.sys.SystemProcess, std.sys.Env.Fixed(move vars) } {
-        let s = hemo.parse_toml("[[provider]]\nname = 'a'\nbase_url = 'https://x'\nkey_env = 'MY_KEY'\n[[provider]]\nname = 'b'\nbase_url = 'https://x'\nkey_command = 'echo open'\n[[provider]]\nname = 'c'\nbase_url = 'https://x'\nkey_command = 'echo half; exit 1'\n[[provider]]\nname = 'd'\nbase_url = 'https://x'\n")?
+        let s = hemo.Settings { provider: [
+            hemo.ProviderRow { name: "a", base_url: "https://x", key_env: "MY_KEY" }, hemo.ProviderRow { name: "b", base_url: "https://x", key_command: "echo open" }
+            hemo.ProviderRow { name: "c", base_url: "https://x", key_command: "echo half; exit 1" }, hemo.ProviderRow { name: "d", base_url: "https://x" }
+        ] }
         assert hemo.read_key(s.provider[0])? == "sesame"
         assert hemo.read_key(s.provider[1])? == "open"
         assert (try hemo.read_key(s.provider[2])) is .Err(e) && !e.why.contains("half")

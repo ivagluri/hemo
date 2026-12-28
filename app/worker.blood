@@ -6,6 +6,8 @@ pub enum Work {
     Message(Job)
     /// Read a provider's models from its server. `key` is as in `Job`.
     Models { provider: hemo.ProviderRow, key: str }
+    /// Ask the login shell for its `PATH`.
+    Path
 }
 
 /// One message to answer. The chat is opened from its log each time, so nothing is shared between threads.
@@ -24,6 +26,8 @@ pub struct Job {
     pub provider: hemo.ProviderRow
     pub model: hemo.ModelRow
     pub effort: str
+    /// The environment for tools.
+    pub env: Vec<str>
     /// The API key from the environment, if that is where it comes from.
     pub key: str
 }
@@ -41,6 +45,7 @@ pub enum Said {
     Title { id: str, title: str }
     Problem(str)
     Models { provider: hemo.ProviderRow, got: Result<Vec<str>, str> }
+    Path(Option<str>)
 }
 
 /// The thread-safe part of the window: waking its event loop.
@@ -57,14 +62,17 @@ pub const STOP: u64 = 1
 pub const YES: u64 = 2
 pub const NO: u64 = 4
 
+/// How long the login shell gets. Some profiles take seconds.
+priv const SHELL_MS: u64 = 15000
+
 /// What stays the same for as long as the app runs.
 pub struct Boot {
     /// Hemo's folder, with one in it for each chat.
     pub root: str
     pub home: str
-    /// The environment for tools.
-    pub env: Vec<str>
     pub temp: str
+    /// The person's login shell.
+    pub shell: str
 }
 
 layer Desk(news: std.sync.Channel<News>, flag: std.sync.Atomic<u64>, page: u64, host: u64): hemo.Front needs { Wake, std.sys.Clock } {
@@ -115,6 +123,10 @@ fn one_job(boot: Boot, jobs: std.sync.Channel<Work>, news: std.sync.Channel<News
     let .Ok(work) = jobs.try_recv() else { return }
     let job = match move work {
         .Message(j) => move j
+        .Path => {
+            tell(news, host, 0, .Path(hemo.login_path(boot.shell, boot.home, boot.temp, SHELL_MS)))
+            return
+        }
         .Models { provider, key } => {
             tell(news, host, 0, .Models { provider: provider.clone(), got: ask_models(provider, key) })
             return
@@ -170,7 +182,7 @@ fn one_turn(boot: Boot, job: Job, news: std.sync.Channel<News>, flag: std.sync.A
         attached, base_url: job.provider.base_url.clone(), key
         model: hemo.Model { id: job.model.id.clone(), context: job.model.context, images: job.model.images }
         effort: job.effort.clone()
-        place: hemo.Place { folder: real, roots, chat_dir: c.dir.clone(), hemo: std.sys.Fs.resolve(boot.root) catch { std.sys.IoError { .. } => boot.root.clone() }, home: boot.home.clone(), env: boot.env.clone() }
+        place: hemo.Place { folder: real, roots, chat_dir: c.dir.clone(), hemo: std.sys.Fs.resolve(boot.root) catch { std.sys.IoError { .. } => boot.root.clone() }, home: boot.home.clone(), env: job.env.clone() }
     }
     let id = c.id.clone()
     let titling = setup.clone()

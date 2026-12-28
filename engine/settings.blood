@@ -51,12 +51,6 @@ pub fn save_settings(data: str, s: Settings) needs { std.sys.Fs } fails { std.sy
     std.sys.write_text(settings_path(data), std.json.format_pretty(std.json.encode(s)) catch { _ => std.json.encode(s) })?
 }
 
-/// Reads the `settings.toml` that the first versions used.
-pub fn parse_toml(text: str) -> Settings fails { BadSettings } {
-    let v = toml.parse(text) catch { toml.Error { line, msg, .. } => fail BadSettings { why: "settings.toml, line $line: $msg" } }
-    std.json.decode<Settings>(toml.encode_json(v, false)) catch { b => fail BadSettings { why: "settings.toml: ${b.format()}" } }
-}
-
 /// Adds the models a server has that the provider does not list yet.
 pub fn ProviderRow.add_models(mut p: ProviderRow, ids: Vec<str>) {
     for id in ids {

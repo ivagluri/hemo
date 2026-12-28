@@ -1,0 +1,39 @@
+namespace hemo.shell_tests
+
+test "the PATH is found among what a profile prints" {
+    assert hemo.path_in("Welcome!\nHEMO-PATH-IS\n/a:/b c\nHEMO-PATH-ENDS\nbye\n") == .Some("/a:/b c")
+    assert hemo.path_in("no newline HEMO-PATH-IS\n/a\nHEMO-PATH-ENDS") == .Some("/a")
+    assert hemo.path_in("HEMO-PATH-IS\nHEMO-PATH-ENDS\n") is .None && hemo.path_in("") is .None
+}
+
+test "the shell's folders come first and none is lost or doubled" {
+    assert hemo.with_path(["A=1", "PATH=/usr/bin:/venv/bin", "B=2"], "/opt/bin:/usr/bin::/bin") == ["A=1", "B=2", "PATH=/opt/bin:/usr/bin:/bin:/venv/bin"]
+    assert hemo.with_path([], "/bin") == ["PATH=/bin"]
+}
+
+fn shell(dir: str, body: str) -> str needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let file = "$dir/shell"
+    std.sys.write_text(file, "#!/bin/sh\n$body\n")?
+    let cmd = std.sys.command("/bin/chmod")
+    for a in ["+x", file.clone()] { std.sys.arg(mut cmd, a) }
+    let _ = std.sys.Process.run(cmd)?
+    file
+}
+
+test "a shell that hangs, fails or leaves something running does not hold things up" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("hemo")?
+        defer std.r#test.TempDir.close(move t)?
+        let d = std.sys.Fs.resolve(t.path())?
+        // Called as a terminal would, with the command last.
+        let good = shell(d, "[ \"$$1 $$2 $$3\" = \"-l -i -c\" ] || exit 1\necho hi\nsleep 20 &\nPATH=/mine:/usr/bin; export PATH\neval \"$$4\"")?
+        let from = std.perf.now_ns()
+        assert hemo.login_path(good, d, d, 5000) == .Some("/mine:/usr/bin")
+        assert std.perf.now_ns() - from < 3000000000
+        assert hemo.login_path(shell(d, "sleep 20")?, d, d, 300) is .None
+        assert hemo.login_path(shell(d, "exit 1")?, d, d, 5000) is .None && hemo.login_path("$d/none", d, d, 5000) is .None
+        assert std.perf.now_ns() - from < 6000000000
+        // Its answer is not left lying about.
+        assert std.sys.Fs.list(d)?.len() == 1
+    }
+}
