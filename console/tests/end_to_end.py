@@ -56,6 +56,18 @@ try:
     assert code == 0 and "reply to again" in out and "full access" in out, out
     assert [e["kind"] for e in last_log()][-1] == "mode"
 
+    # /permission really opens and closes the sandbox, and the choice survives a restart.
+    try:
+        code, out = run(text=f"run echo 1 >> {probe}\n/permission\nrun echo 2 >> {probe}\n/permission\nrun echo 3 >> {probe}\n/quit\n")
+        wrote = open(probe).read() if os.path.exists(probe) else ""
+        assert wrote == "2\n", (wrote, out)
+        run("--resume", "last", text="/permission\n/quit\n")
+        code, out = run("--resume", "last", f"run echo 4 >> {probe}")
+        assert "full access" in out and open(probe).read() == "2\n4\n", out
+    finally:
+        if os.path.exists(probe):
+            os.remove(probe)
+
     # Ctrl-C: before any reply, in the middle of one, and during a command.
     for ask, kinds in [("wait", ["chat", "user"]), ("slow", ["chat", "user", "assistant"]), ("run sleep 77.7", ["chat", "user", "assistant", "result"])]:
         p = start(ask)
