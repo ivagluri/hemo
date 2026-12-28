@@ -1,0 +1,158 @@
+/// Talks to OpenAI-compatible chat completion servers: oMLX, llama.cpp and Basalt.
+namespace hemo
+
+pub struct Model {
+    pub id: str
+    pub context: u64 = 0
+    pub images: bool = false
+}
+
+pub struct Provider {
+    pub name: str
+    pub base_url: str
+    /// Prints the API key, for example from the Keychain. Used before `key_env`.
+    pub key_command: str = ""
+    pub key_env: str = ""
+    pub models: Vec<Model> = []
+}
+
+/// A model request failed. `retry` is true when trying again could help.
+@derive(std.Show)
+pub struct ModelError { pub text: str, pub retry: bool = false }
+
+/// What one streamed piece adds to the reply.
+pub struct Delta { pub text: str = "", pub reasoning: str = "" }
+
+/// A reply put together from its stream.
+pub struct Reply {
+    pub text: str = ""
+    pub reasoning: str = ""
+    pub calls: Vec<Call> = []
+    pub finish: str = ""
+    pub prompt_tokens: u64 = 0
+    pub completion_tokens: u64 = 0
+}
+
+/// Adds one `data:` payload to the reply.
+pub fn Reply.take(mut r: Reply, data: str) -> Delta fails { ModelError } {
+    take_json(mut r, data) catch {
+        std.json.Bad { at, expected, .. } => fail ModelError { text: "The server sent a reply this app can't read: expected $expected at byte $at." }
+        _ => ?
+    }
+}
+
+fn take_json(mut r: Reply, data: str) -> Delta fails { ModelError, std.json.Bad } {
+    let d = Delta {}
+    let v = std.json.Value.parse(data)?
+    if v.get_view("error") is .Some(e) {
+        let why = text_at(e, "message")
+        fail ModelError { text: if why.is_empty() { "The server reported an error: ${std.json.encode(e)}" } else { why } }
+    }
+    if v.get_view("usage") is .Some(u) {
+        r.prompt_tokens = num_at(u, "prompt_tokens", r.prompt_tokens)
+        r.completion_tokens = num_at(u, "completion_tokens", r.completion_tokens)
+    }
+    let .Some(choices) = v.get_view("choices") else { return d }
+    let .Some(choice) = choices.at_view(0) else { return d }
+    let finish = text_at(choice, "finish_reason")
+    if !finish.is_empty() { r.finish = move finish }
+    let .Some(delta) = choice.get_view("delta") else { return d }
+    d.text = text_at(delta, "content")
+    d.reasoning = text_at(delta, "reasoning_content")
+    if d.reasoning.is_empty() { d.reasoning = text_at(delta, "reasoning") }
+    r.text.push(d.text)
+    r.reasoning.push(d.reasoning)
+    if delta.get_view("tool_calls") is .Some(calls) {
+        let i: u64 = 0
+        while calls.at_view(i) is .Some(c) {
+            i += 1
+            let at = num_at(c, "index", i - 1)
+            // A server that skips indexes must not make us allocate without limit.
+            if at > r.calls.len() { fail ModelError { text: "The server sent tool calls out of order." } }
+            if at == r.calls.len() { r.calls.push(Call { id: "", name: "", args: "" }) }
+            let id = text_at(c, "id")
+            if !id.is_empty() { r.calls[at].id = move id }
+            if c.get_view("function") is .Some(f) {
+                r.calls[at].name.push(text_at(f, "name"))
+                r.calls[at].args.push(text_at(f, "arguments"))
+            }
+        }
+    }
+    d
+}
+
+/// The string at `key`, or `""` when it is missing, null or another type.
+fn text_at(v: std.json.Value, key: str) -> str {
+    match v.get_view(key) { .Some(x) => match x { .Str { value } => value.clone(), _ => "" }, .None => "" }
+}
+
+fn num_at(v: std.json.Value, key: str, fallback: u64) -> u64 {
+    match v.get_view(key) { .Some(x) => std.json.decode<u64>(std.json.encode(x)) ?? fallback, .None => fallback }
+}
+
+/// Builds the request. Reasoning goes back only for the current turn, where models that think
+/// between tool calls need it.
+pub fn request_body(c: Chat, model: str, effort: str, tools: str) -> str needs { std.sys.Fs } {
+    let turn: u64 = 0
+    for i in 0..c.events.len() { if c.events[i].kind == "user" { turn = i } }
+    let out = "{\"model\":${q(model)},\"stream\":true,\"stream_options\":{\"include_usage\":true}"
+    if !effort.is_empty() { out.push(",\"reasoning_effort\":${q(effort)}") }
+    out.push(",\"tools\":$tools,\"messages\":[")
+    let first = true
+    let pictures = ""
+    for i in 0..c.events.len() {
+        let e: view Event = c.events[i]
+        if e.kind != "result" { flush_pictures(mut pictures, mut out, mut first) }
+        let m = ""
+        match e.kind {
+            "chat" => m.push("{\"role\":\"system\",\"content\":${q(e.text)}}")
+            "user" => m.push("{\"role\":\"user\",\"content\":${q(e.text)}}")
+            "assistant" => {
+                if !e.text.is_empty() || !e.calls.is_empty() {
+                    m.push("{\"role\":\"assistant\",\"content\":${q(e.text)}")
+                    if i > turn && !e.reasoning.is_empty() { m.push(",\"reasoning_content\":${q(e.reasoning)}") }
+                    if !e.calls.is_empty() {
+                        m.push(",\"tool_calls\":[")
+                        for j in 0..e.calls.len() {
+                            if j > 0 { m.push(",") }
+                            m.push("{\"id\":${q(e.calls[j].id)},\"type\":\"function\",\"function\":{\"name\":${q(e.calls[j].name)},\"arguments\":${q(e.calls[j].args)}}}")
+                        }
+                        m.push("]")
+                    }
+                    m.push("}")
+                }
+            }
+            "result" => {
+                m.push("{\"role\":\"tool\",\"tool_call_id\":${q(e.call)},\"content\":${q(e.text)}}")
+                for p in e.pictures {
+                    let bytes = std.sys.Fs.read("${c.dir}/${p.file}") catch { _ => [] }
+                    if bytes.is_empty() { continue }
+                    if !pictures.is_empty() { pictures.push(",") }
+                    pictures.push("{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:${p.mime};base64,${std.enc.base64_str(bytes, .Standard)}\"}}")
+                }
+            }
+            _ => {}
+        }
+        push_message(m, mut out, mut first)
+    }
+    flush_pictures(mut pictures, mut out, mut first)
+    out.push("]}")
+    out
+}
+
+fn push_message(m: str, mut out: str, mut first: bool) {
+    if m.is_empty() { return }
+    if !first { out.push(",") }
+    first = false
+    out.push(m)
+}
+
+/// Tool messages can't carry pictures, so they follow the results in a user message.
+fn flush_pictures(mut pictures: str, mut out: str, mut first: bool) {
+    if pictures.is_empty() { return }
+    push_message("{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"Pictures from the tool results above:\"},$pictures]}", mut out, mut first)
+    pictures = ""
+}
+
+/// `s` as a JSON string, quotes included.
+fn q(s: str) -> str { std.json.encode(s) }

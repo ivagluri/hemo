@@ -1,0 +1,53 @@
+namespace hemo.log_tests
+
+fn new_chat() -> hemo.Chat needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    let c = hemo.Chat.create("/data", "one", "/work", "m", "You are a test.")?
+    c.append(hemo.Event { kind: "user", text: "hi \"there\"\n日本" })?
+    c.append(hemo.Event { kind: "assistant", text: "ok", calls: [
+        hemo.Call { id: "a", name: "bash", args: "{}" },
+        hemo.Call { id: "b", name: "read", args: "{}" },
+    ] })?
+    c.append(hemo.Event { kind: "result", call: "a", name: "bash", text: "done" })?
+    c
+}
+
+test "a saved chat opens with the same events" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let c = new_chat()?
+        c.append(hemo.Event { kind: "result", call: "b", name: "read", text: "x" })?
+        let d = hemo.Chat.open("/data", "one")?
+        assert d.events == c.events
+    }
+}
+
+test "a call with no result is answered as interrupted, once" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let _ = new_chat()?
+        let d = hemo.Chat.open("/data", "one")?
+        assert d.events.len() == 5
+        assert d.events[4].call == "b" && d.events[4].failed
+        assert hemo.Chat.open("/data", "one")?.events.len() == 5
+    }
+}
+
+test "a line cut off by a crash is dropped and the log can grow again" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let c = new_chat()?
+        c.append(hemo.Event { kind: "result", call: "b", name: "read", text: "日本" })?
+        let bytes = std.sys.Fs.read(c.log_path())?
+        // Cut inside the last character, and just before the newline.
+        for cut in [1u64, 60] {
+            std.sys.Fs.write(c.log_path(), bytes.slice(0, bytes.len() - cut))?
+            let d = hemo.Chat.open("/data", "one")?
+            assert d.events.len() == 5
+            assert d.events[4].text.starts_with("Interrupted")
+            assert hemo.Chat.open("/data", "one")?.events == d.events
+        }
+    }
+}
+
+test "damage before the last line is reported with its line number" {
+    let line = std.json.encode(hemo.Event { kind: "user" })
+    let bad = try hemo.parse_log("$line\n{oops}\n$line\n")
+    assert bad is .Err(e) && e.line == 2
+}

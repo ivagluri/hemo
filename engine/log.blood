@@ -1,0 +1,140 @@
+/// The chat log: one JSON object per line, appended as each step finishes. Everything the model
+/// sees is rebuilt from it.
+namespace hemo
+
+/// A tool call the model asked for. `args` is the JSON text it wrote, which may be malformed.
+@derive(std.Json, std.Eq)
+pub struct Call { pub id: str, pub name: str, pub args: str }
+
+/// A picture stored in the chat's own folder under `images/`.
+@derive(std.Json, std.Eq)
+pub struct Picture { pub file: str, pub mime: str }
+
+/// One line of the log. `kind` says which fields matter:
+/// - `chat`: `folder`, `model` and `text`, the system prompt. Always first.
+/// - `user`: `text`.
+/// - `assistant`: `text`, `reasoning`, `calls`, `finish`, `model` and the token counts.
+/// - `result`: `call`, `name`, `text`, `failed` and `pictures`.
+/// - `mode`: `text`, `sandboxed` or `full`.
+@derive(std.Json, std.Eq)
+pub struct Event {
+    pub kind: str
+    pub at: str = ""
+    @std.Json(omit_empty: true)
+    pub text: str = ""
+    @std.Json(omit_empty: true)
+    pub reasoning: str = ""
+    @std.Json(omit_empty: true)
+    pub calls: Vec<Call> = []
+    @std.Json(omit_empty: true)
+    pub finish: str = ""
+    @std.Json(omit_empty: true)
+    pub call: str = ""
+    @std.Json(omit_empty: true)
+    pub name: str = ""
+    pub failed: bool = false
+    @std.Json(omit_empty: true)
+    pub pictures: Vec<Picture> = []
+    @std.Json(omit_empty: true)
+    pub folder: str = ""
+    @std.Json(omit_empty: true)
+    pub model: str = ""
+    pub prompt_tokens: u64 = 0
+    pub completion_tokens: u64 = 0
+}
+
+/// The log is unreadable at `line`.
+@derive(std.Show)
+pub struct BadLog { pub line: u64, pub why: str }
+
+pub struct Chat {
+    pub id: str
+    /// The chat's own directory in the app's data folder.
+    pub dir: str
+    pub events: Vec<Event> = []
+}
+
+pub fn Chat.log_path(c: Chat) -> str { "${c.dir}/log.jsonl" }
+
+/// Writes `e` to disk, then keeps it. An event that could not be written is not kept.
+pub fn Chat.append(mut c: Chat, move e: Event) needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    e.at = std.time.format_rfc3339(std.sys.Clock.wall())
+    let line = std.json.encode(e)
+    line.push("\n")
+    let fd = std.sys.Fs.open(c.log_path(), .Append)?
+    defer std.sys.Fs.close(move fd)?
+    std.sys.Fs.write_all(fd, line)?
+    c.events.push(move e)
+}
+
+/// Starts a chat in a new directory under `root`.
+pub fn Chat.create(root: str, id: str, folder: str, model: str, system: str) -> Chat
+    needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    let c = Chat { id: id.clone(), dir: "$root/$id" }
+    std.sys.Fs.make_dir_all("${c.dir}/images")?
+    c.append(Event { kind: "chat", folder: folder.clone(), model: model.clone(), text: system.clone() })?
+    c
+}
+
+/// Parses a log. A last line with no newline was cut off by a crash and is dropped; the second
+/// value is how many bytes of the file are good.
+pub fn parse_log(text: str) -> (Vec<Event>, u64) fails { BadLog } {
+    let events: Vec<Event> = []
+    let good: u64 = 0
+    let n: u64 = 0
+    loop {
+        let nl = text.find_from("\n", good) catch { NotFound { .. } => break }
+        n += 1
+        let e = std.json.decode<Event>(text[good..nl]) catch { b => fail BadLog { line: n, why: b.format() } }
+        events.push(move e)
+        good = nl + 1
+    }
+    (events, good)
+}
+
+/// Opens a saved chat, trimming a cut-off last line. Calls that never got a result are answered
+/// as interrupted, because every call the model made needs one.
+pub fn Chat.open(root: str, id: str) -> Chat
+    needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, std.Malformed, BadLog } {
+    let c = Chat { id: id.clone(), dir: "$root/$id" }
+    let bytes = std.sys.Fs.read(c.log_path())?
+    // A crash can also cut a character in half, so cut at the last newline before decoding.
+    let end = bytes.len()
+    while end > 0 && bytes[end - 1] != 10 { end -= 1 }
+    let whole = std.text.from_utf8(bytes.slice(0, end))?
+    let (events, good) = parse_log(whole)?
+    if good < bytes.len() {
+        let fd = std.sys.Fs.open(c.log_path(), .ReadWrite)?
+        defer std.sys.Fs.close(move fd)?
+        std.sys.Fs.truncate(fd, good)?
+    }
+    c.events = move events
+    for call in c.unanswered() {
+        c.append(Event {
+            kind: "result", call: call.id.clone(), name: call.name.clone(), failed: true
+            text: "Interrupted: the app stopped before this finished. It may have partly run."
+        })?
+    }
+    c
+}
+
+/// Calls in the last assistant message that have no result yet.
+pub fn Chat.unanswered(c: Chat) -> Vec<Call> {
+    let at = c.events.len()
+    while at > 0 && c.events[at - 1].kind == "result" { at -= 1 }
+    let out: Vec<Call> = []
+    if at == 0 || c.events[at - 1].kind != "assistant" { return out }
+    for call in c.events[at - 1].calls {
+        let found = false
+        for i in at..c.events.len() { if c.events[i].call == call.id { found = true } }
+        if !found { out.push(call.clone()) }
+    }
+    out
+}
+
+/// Whether the chat may run commands without the sandbox. The last `mode` event wins.
+pub fn Chat.is_full_access(c: Chat) -> bool {
+    let full = false
+    for e in c.events { if e.kind == "mode" { full = e.text == "full" } }
+    full
+}

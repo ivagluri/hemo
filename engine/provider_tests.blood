@@ -1,0 +1,50 @@
+namespace hemo.provider_tests
+
+test "text, reasoning, usage and split tool calls come together" {
+    let r = hemo.Reply {}
+    let _ = r.take("{\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":null}}]}")?
+    assert r.take("{\"choices\":[{\"delta\":{\"reasoning_content\":\"hmm\"}}]}")?.reasoning == "hmm"
+    assert r.take("{\"choices\":[{\"delta\":{\"content\":\"Hel\"}}]}")?.text == "Hel"
+    let _ = r.take("{\"choices\":[{\"delta\":{\"content\":\"lo\"},\"finish_reason\":null}]}")?
+    let _ = r.take("{\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"x\",\"function\":{\"name\":\"bash\",\"arguments\":\"\"}}]}}]}")?
+    let _ = r.take("{\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"{\\\"a\\\"\"}}]}}]}")?
+    let _ = r.take("{\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\":1}\"}},{\"index\":1,\"id\":\"y\",\"function\":{\"name\":\"read\",\"arguments\":\"{}\"}}]}}]}")?
+    let _ = r.take("{\"choices\":[{\"delta\":{},\"finish_reason\":\"tool_calls\"}]}")?
+    let _ = r.take("{\"choices\":[],\"usage\":{\"prompt_tokens\":12,\"completion_tokens\":5}}")?
+    assert r.text == "Hello" && r.reasoning == "hmm" && r.finish == "tool_calls"
+    assert r.prompt_tokens == 12 && r.completion_tokens == 5
+    assert r.calls == [hemo.Call { id: "x", name: "bash", args: "{\"a\":1}" }, hemo.Call { id: "y", name: "read", args: "{}" }]
+}
+
+test "server errors and nonsense are reported" {
+    for data in ["{\"error\":{\"message\":\"model not found\"}}", "not json", "{\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":9}]}}]}"] {
+        let r = hemo.Reply {}
+        assert (try r.take(data)).is_err()
+    }
+}
+
+test "a request replays the log, with pictures after all results" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let c = hemo.Chat.create("/data", "one", "/work", "m", "System.")?
+        std.sys.Fs.write("${c.dir}/images/p.png", [1, 2, 3])?
+        c.append(hemo.Event { kind: "user", text: "first" })?
+        c.append(hemo.Event { kind: "assistant", text: "old", reasoning: "old thought" })?
+        c.append(hemo.Event { kind: "user", text: "second" })?
+        c.append(hemo.Event { kind: "assistant", reasoning: "new thought", calls: [hemo.Call { id: "a", name: "read_image", args: "{}" }, hemo.Call { id: "b", name: "bash", args: "{}" }] })?
+        c.append(hemo.Event { kind: "result", call: "a", text: "a picture", pictures: [hemo.Picture { file: "images/p.png", mime: "image/png" }] })?
+        c.append(hemo.Event { kind: "result", call: "b", text: "out" })?
+        let body = std.json.Value.parse(hemo.request_body(c, "m", "low", "[]"))?
+        let roles = ""
+        let i: u64 = 0
+        let msgs = body.get("messages")?
+        while msgs.at_view(i) is .Some(m) {
+            roles.push("${std.json.encode(m.get("role")?)} ")
+            i += 1
+        }
+        assert roles == "\"system\" \"user\" \"assistant\" \"user\" \"assistant\" \"tool\" \"tool\" \"user\" "
+        let text = std.json.encode(body)
+        assert !text.contains("old thought") && text.contains("new thought")
+        assert text.contains("data:image/png;base64,AQID")
+        assert text.contains("\"reasoning_effort\":\"low\"")
+    }
+}
