@@ -43,7 +43,8 @@ pub struct Block {
     pub open: Option<bool> = .None
     /// Full paths of pictures to show.
     pub pictures: Vec<str> = []
-    /// The pictures show only when the block is open, because the answer has them at full quality.
+    /// From a tool server. What it sends is written for the model, and the answer has its pictures at full quality, so
+    /// while closed the call is one row, and so is a result that is not short.
     pub tucked: bool = false
     /// Context: drawn as a line across the chat, because it should not be missed.
     pub mark: bool = false
@@ -191,17 +192,23 @@ fn Transcript.lay_block(mut t: Transcript, i: u64) needs { std.sys.Fs } {
         .Tool => {
             let band: Band = if b.failed { .Failed } else { .Tool }
             t.space(band, 8.0)
-            t.lay_plain(b.title, .Title, band, .Toggle(i), if open { 400 } else { 4 })
+            let small = b.tucked && !open
+            if small { t.lay_plain(cut(plain(b.title).replace("\n", " "), t.cols), .Title, band, .Toggle(i), 1) } else { t.lay_plain(b.title, .Title, band, .Toggle(i), if open { 400 } else { 4 }) }
+            // An error is never folded away.
+            let fold = small && !b.failed && !t.is_short(b.text)
             if !b.detail.is_empty() {
                 t.space(band, 6.0)
                 t.lay_changes(b.detail, band, if open { OPEN_LINES } else { 14 }, i)
             }
             // Pictures first: what a tool says about one, such as how it was made, reads as its caption.
-            if open || !b.tucked { t.lay_pictures(b.pictures, band) } else if !b.pictures.is_empty() {
+            if !small { t.lay_pictures(b.pictures, band) } else if fold || !b.pictures.is_empty() {
+                let what: Vec<str> = []
+                if !b.pictures.is_empty() { what.push(if b.pictures.len() == 1 { "1 picture" } else { "${b.pictures.len()} pictures" }) }
+                if fold { what.push("the full result") }
                 t.space(band, 6.0)
-                t.lay_plain("${if b.pictures.len() == 1 { "1 picture" } else { "${b.pictures.len()} pictures" }}, click or ctrl-o to see", .Dim, band, .Toggle(i), 1)
+                t.lay_plain("${std.text.join(what, " and ")}, click or ctrl-o to see", .Dim, band, .Toggle(i), 1)
             }
-            if !b.text.is_empty() { t.lay_output(b.text, band, open, i) }
+            if !b.text.is_empty() && !fold { t.lay_output(b.text, band, open, i) }
             t.space(band, 6.0)
             t.lay_plain(if b.running { "Running…" } else { "Took ${seconds(b.took_ms)}" }, .Dim, band, .None, 1)
             t.space(band, 8.0)
@@ -232,6 +239,12 @@ fn Transcript.lay_plain(mut t: Transcript, text: str, tone: Tone, band: Band, ac
         let line = if last { "${lines[k]} …" } else { lines[k].clone() }
         t.wrap(line, [Span { start: 0, end: line.len(), tone }], 0, band, action)
     }
+}
+
+/// Whether text takes no more than three rows.
+fn Transcript.is_short(t: Transcript, text: str) -> bool {
+    let lines = plain(text.trim_end()).split("\n")
+    lines.len() <= 3 && !lines.any({ l => text_cols(l) > t.cols })
 }
 
 /// The end of a tool's output, with a line to open the rest.

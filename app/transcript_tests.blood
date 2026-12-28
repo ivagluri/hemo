@@ -177,3 +177,24 @@ test "a line that only links to a video on this computer is the video" {
         assert dump(t).ends_with("0|A corgi (https://x.test/a.mp4)\n0|See it (/w/a.mp4)\n")
     }
 }
+
+test "a tool server's call takes one row while closed, and so does a long result" {
+    provide { std.sys.MemFs } {
+        let call = hemo.Call { id: "x", name: "mcp__art__film", args: "{}" }
+        let long = "word ".repeat(60)
+        for (text, failed) in [("{\"path\": \"$long\"}\nMore", false), ("Made 1", false), ("$long", true)] {
+            let t = app.Transcript { cols: 60 }
+            let b = app.tool_block(call, "$long\nsecond")
+            b.finish("mcp__art__film", text, failed, 1000)
+            t.push(move b)
+            let shut = dump(t)
+            assert shut.lines()[0].starts_with("0|art film word") && shut.lines()[0].ends_with("…") && !shut.contains("second")
+            // A short result and an error stay in sight.
+            assert shut.contains("the full result, click or ctrl-o to see") == text.ends_with("More")
+            if text == "Made 1" { assert shut.ends_with("\n0|Made 1\n0|Took 1.0s\n") }
+            if failed { assert shut.lines().len() > 4 }
+            t.toggle(0)
+            assert dump(t).contains("second") && !dump(t).contains("click or ctrl-o")
+        }
+    }
+}
