@@ -26,10 +26,11 @@ python3 app/tests/window.py build/Hemo.app/Contents/MacOS/Hemo DIR   # the windo
 python3 app/tests/chats.py build/Hemo.app/Contents/MacOS/Hemo DIR    # many chats, projects, deleting; the same way
 python3 app/tests/steering.py build/Hemo.app/Contents/MacOS/Hemo DIR # messages while the model works; the same way
 python3 app/tests/compact.py build/Hemo.app/Contents/MacOS/Hemo DIR  # compaction; the same way
+python3 app/tests/servers.py build/Hemo.app/Contents/MacOS/Hemo DIR  # tool servers (MCP); the same way
 python3 app/tests/settings.py build/Hemo.app/Contents/MacOS/Hemo DIR # the settings screen; the same way
 python3 app/tests/on_screen.py build/Hemo.app/Contents/MacOS/Hemo   # shows a panel for a few seconds; needs ffmpeg
 ```
 
 ## What the sandbox does and doesn't do
 
-Commands can write only in the working folder and the system's temporary folders. They can't start programs through LaunchServices, Apple events or launchd, or signal processes they didn't start, change Hemo's own records, or read the Keychain with `security`. They **can** read any file you can read, and use the network. It limits accidents; it is not a wall against a determined attacker.
+Commands can write only in the working folder and the system's temporary folders. They can't start programs through LaunchServices, Apple events or launchd, or signal processes they didn't start, change Hemo's own records, or read the Keychain with `security`. They **can** read any file you can read, and use the network. Tool servers run under the same rules, plus the one folder the settings may name for each, and don't get variables that look like keys, tokens or passwords. It limits accidents; it is not a wall against a determined attacker.
