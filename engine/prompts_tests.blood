@@ -20,7 +20,7 @@ test "the file as written changes nothing, and any of it can be turned on as it 
         let item = "${p.key} = ${hemo.toml_text(p.text)}"
         assert hemo.prompts_file().contains("\n#${item.replace("\n", "\n#")}\n")
         assert hemo.read_prompts(item)?.texts.lookup(p.key) == .Some(p.text.clone())
-        assert !p.text.is_empty() && p.text.trim() == p.text
+        assert (!p.text.is_empty() || p.about.contains("says nothing")) && p.text.trim() == p.text
         for b in p.needs { assert hemo.blanks_in(p.text).contains(b) }
     }
 }
@@ -68,4 +68,23 @@ test "Hemo keeps the file up to date until the person changes it" {
         hemo.keep_prompts_file("/d")?
         assert std.sys.Fs.read_text("/d/Prompts.toml")? == mine && hemo.load_prompts("/d")?.number("max_steps") == 5
     }
+}
+
+test "tools and arguments can have other names, and what the model calls is understood" {
+    let w = hemo.read_prompts("name_bash = 'Shell'\nname_bash_command = 'cmd'\nname_edit_old_text = 'old'\nname_load_tools = 'more'")?
+    let all = hemo.tool_list(true, w)
+    assert all.contains("\"name\":\"Shell\"") && all.contains("{\"cmd\":{\"type\":\"string\"") && all.contains("\"required\":[\"cmd\"]") && !all.contains("\"command\"")
+    // Hemo's other texts follow.
+    assert w.text("file_folder", [("path", "/a")]) == "/a is a folder. Use Shell to list it." && w.text("edit_same").starts_with("old and new_text are")
+    let c = w.meant(hemo.Call { id: "1", name: "Shell", args: "{\"cmd\":\"ls\",\"reason\":\"r\"}" })
+    assert c.name == "Shell" && c.known().name == "bash" && c.known().args == "{\"command\":\"ls\",\"reason\":\"r\"}" && hemo.describe(c) == "ls"
+    // As in an older part of the chat, and one that needs nothing.
+    assert w.meant(hemo.Call { id: "1", name: "bash", args: "{\"command\":\"ls\"}" }).known().args.contains("command")
+    assert w.meant(hemo.Call { id: "1", name: "read", args: "{ }" }).own_name.is_empty() && hemo.Prompts {}.meant(hemo.Call { id: "1", name: "bash", args: "{\"command\": 1}" }).own_name.is_empty()
+    assert w.in_names("bash", "field `command`: expected") == "field `cmd`: expected"
+    // Names can change places.
+    let x = hemo.read_prompts("name_read = 'write'\nname_write = 'read'")?
+    assert x.meant(hemo.Call { id: "1", name: "write", args: "{}" }).known().name == "read"
+    assert why("name_bash = 'read'").contains("two tools are called read") && why("name_edit_old_text = 'path'").contains("two arguments of edit")
+    assert why("name_bash = 'run it'").contains("letters") && why("name_bash = 'mcp__a'").contains("mcp__") && why("name_bash = ''").contains("1 to 64")
 }

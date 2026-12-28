@@ -94,7 +94,8 @@ fn loader(servers: Vec<ToolServer>, loaded: Vec<str>, w: Prompts) -> str {
         if !lines.is_empty() { about.push("\n\n${w.text("tool_load_tools_list", [("server", s.name.clone())])}$lines") }
         if used && !s.about.is_empty() { about.push("\n\n${w.text("tool_load_tools_about", [("server", s.name.clone()), ("text", s.about.clone())])}") }
     }
-    "{\"type\":\"function\",\"function\":{\"name\":\"$LOADER\",\"description\":${q(about)},\"parameters\":{\"type\":\"object\",\"properties\":{\"names\":{\"type\":\"array\",\"items\":{\"type\":\"string\"},\"description\":${q(w.text("tool_load_tools_names"))}}},\"required\":[\"names\"]}}}"
+    let names = q(w.text("name_load_tools_names"))
+    "{\"type\":\"function\",\"function\":{\"name\":${q(w.text("name_load_tools"))},\"description\":${q(about)},\"parameters\":{\"type\":\"object\",\"properties\":{$names:{\"type\":\"array\",\"items\":{\"type\":\"string\"},\"description\":${q(w.text("tool_load_tools_names"))}}},\"required\":[$names]}}}"
 }
 
 fn first_line(text: str, most: u64) -> str {

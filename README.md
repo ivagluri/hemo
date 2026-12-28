@@ -8,7 +8,7 @@ A native chat and coding agent for local models, on macOS and Linux, written in 
 
 It streams chats with any OpenAI-compatible server, runs sandboxed tools, shows pictures and videos in place, and takes MCP tool servers, Markdown commands and skills.
 
-Nothing it tells a model is hidden: `~/Hemo/Prompts.toml` lists every text of Hemo's own, and the limits on what a model gets, each with what it is for, and you can change them. The defaults are in [engine/prompts.blood](engine/prompts.blood).
+Nothing it tells a model is hidden: `~/Hemo/Prompts.toml` lists every text of Hemo's own, the names of its tools and their arguments, and the limits on what a model gets, each with what it is for, and you can change them. The defaults are in [engine/prompts.blood](engine/prompts.blood).
 
 | Folder | What it is |
 |---|---|

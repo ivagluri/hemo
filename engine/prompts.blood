@@ -6,8 +6,9 @@
 ///
 /// A blank such as `{path}` is filled in when the text is used. Those in the default text are the ones there are.
 ///
-/// Not here, because code reads them back: the names of tools and of their arguments, `- name (file): description` for
-/// a skill, and `<instructions file="…">` around a project's instructions, with `[Hemo could not read this file: …]`.
+/// Tools and their arguments can be renamed too. `Prompts.meant` turns what a model calls them back into what the code does.
+///
+/// Not here, because code reads them back: `- name (file): description` for a skill, and `<instructions file="…">` around a project's instructions, with `[Hemo could not read this file: …]`.
 namespace hemo
 
 /// One text or number. A number has `most` above 0.
@@ -21,6 +22,8 @@ pub struct Prompt {
     pub number: u64 = 0
     pub least: u64 = 0
     pub most: u64 = 0
+    /// The name of a tool or an argument, which has only letters, digits, dashes and underscores.
+    pub name: bool = false
     /// Starts a part of the file with this heading.
     pub part: str = ""
 }
@@ -39,7 +42,7 @@ pub fn default_prompt() -> str {
 /// All of them, in the order of the file.
 pub fn prompts() -> Vec<Prompt> {
     let all: Vec<Prompt> = []
-    for part in [with_messages(), tool_descriptions(), own_requests(), answers_to_calls(), answers_of_bash(), answers_about_files(), answers_of_servers(), limits()] { for p in part { all.push(p.clone()) } }
+    for part in [with_messages(), tool_names(), tool_descriptions(), own_requests(), answers_to_calls(), answers_of_bash(), answers_about_files(), answers_of_servers(), limits()] { for p in part { all.push(p.clone()) } }
     all
 }
 
@@ -61,22 +64,53 @@ fn with_messages() -> Vec<Prompt> {
     ]
 }
 
+/// Hemo's own tools and their arguments, as the code knows them.
+fn own_tools() -> Vec<(str, Vec<str>)> {
+    [
+        ("bash", ["command", "timeout_seconds", "unsandboxed", "reason"]), ("read", ["path", "offset", "limit"]), ("read_image", ["path"])
+        ("edit", ["path", "old_text", "new_text", "replace_all"]), ("write", ["path", "content"]), ("load_tools", ["names"])
+    ]
+}
+
+/// `name_<tool>` and `name_<tool>_<argument>`.
+fn tool_names() -> Vec<Prompt> {
+    let out: Vec<Prompt> = []
+    for (tool, args) in own_tools() {
+        out.push(Prompt { key: "name_$tool", about: "What the model calls the tool $tool.", text: tool.clone(), name: true, part: if out.is_empty() { "The names of the tools and their arguments" } else { "" } })
+        for a in args { out.push(Prompt { key: "name_${tool}_$a", about: "Its argument $a.", text: a.clone(), name: true }) }
+    }
+    out
+}
+
+/// Blanks that any text can have: the names that Hemo's own texts mention, as the model knows them.
+fn name_blanks() -> Vec<(str, str)> {
+    [
+        ("bash", "name_bash"), ("read", "name_read"), ("write", "name_write"), ("unsandboxed", "name_bash_unsandboxed"), ("old_text", "name_edit_old_text")
+        ("new_text", "name_edit_new_text"), ("replace_all", "name_edit_replace_all"), ("names", "name_load_tools_names")
+    ]
+}
+
 fn tool_descriptions() -> Vec<Prompt> {
     [
         Prompt { part: "The tools, as described to the model", key: "tool_bash", about: "The tool bash.", text: "Run a bash command in the working folder and return its output and exit status. Commands can read anything but write only in the working folder and temporary folders. Each call starts a new shell, and anything left running is stopped when the command ends." }
         Prompt { key: "tool_bash_command", about: "Its argument command.", text: "The command to run." }
         Prompt { key: "tool_bash_timeout_seconds", about: "Its argument timeout_seconds. The blanks are bash_seconds and bash_most_seconds, below.", text: "Stop the command after this long. Default {default}, at most {most}." }
         Prompt { key: "tool_bash_unsandboxed", about: "Its argument unsandboxed.", text: "Ask the user to let this command write anywhere. Use only when the sandbox blocked something the task needs." }
-        Prompt { key: "tool_bash_reason", about: "Its argument reason.", text: "With unsandboxed: one sentence telling the user why." }
+        Prompt { key: "tool_bash_reason", about: "Its argument reason.", text: "With {unsandboxed}: one sentence telling the user why." }
         Prompt { key: "tool_read", about: "The tool read.", text: "Read a UTF-8 text file. Lines come back numbered." }
         Prompt { key: "tool_read_path", about: "Its argument path.", text: "Absolute, or relative to the working folder." }
         Prompt { key: "tool_read_offset", about: "Its argument offset.", text: "First line to return, counting from 1." }
         Prompt { key: "tool_read_limit", about: "Its argument limit. The blank is max_lines, below.", text: "How many lines to return. Default {most}." }
         Prompt { key: "tool_read_image", about: "The tool read_image, only for models that see pictures.", text: "Look at a PNG, JPEG, GIF or WebP picture." }
         Prompt { key: "tool_read_image_path", about: "Its argument path.", text: "Absolute, or relative to the working folder." }
-        Prompt { key: "tool_edit", about: "The tool edit.", text: "Replace exact text in a file. Leave out the line numbers that read adds." }
-        Prompt { key: "tool_edit_old_text", about: "Its argument old_text.", text: "Text to replace. It must appear exactly once unless replace_all is true." }
+        Prompt { key: "tool_edit", about: "The tool edit.", text: "Replace exact text in a file. Leave out the line numbers that {read} adds." }
+        Prompt { key: "tool_edit_path", about: "Its argument path. Hemo says nothing about it." }
+        Prompt { key: "tool_edit_old_text", about: "Its argument old_text.", text: "Text to replace. It must appear exactly once unless {replace_all} is true." }
+        Prompt { key: "tool_edit_new_text", about: "Its argument new_text. Hemo says nothing about it." }
+        Prompt { key: "tool_edit_replace_all", about: "Its argument replace_all. Hemo says nothing about it." }
         Prompt { key: "tool_write", about: "The tool write.", text: "Create a file, or replace all of its content. Missing folders are created." }
+        Prompt { key: "tool_write_path", about: "Its argument path. Hemo says nothing about it." }
+        Prompt { key: "tool_write_content", about: "Its argument content. Hemo says nothing about it." }
         Prompt { key: "tool_load_tools", about: "The tool load_tools, only with a tool server on. The next two follow it, for each server.", text: "Adds tools from the user's tool servers to this chat. A tool listed here can be called only after it is loaded. Load every tool the task needs in one call, then call the tools themselves." }
         Prompt { key: "tool_load_tools_list", about: "Before a server's tools that are not loaded, one to a line.", text: "Not loaded yet, from {server}:" }
         Prompt { key: "tool_load_tools_about", needs: ["text"], about: "What a server says about its tools, once one is loaded.", text: "{server}, whose tools you have, says about them:\n{text}" }
@@ -136,9 +170,9 @@ fn answers_about_files() -> Vec<Prompt> {
     [
         Prompt { part: "What the model gets for a tool call: files", key: "file_closed", about: "A file could not be opened.", text: "Can't open {path}: {why}" }
         Prompt { key: "file_unread", about: "A file could not be read.", text: "Can't read {path}: {why}" }
-        Prompt { key: "file_folder", about: "It is a folder.", text: "{path} is a folder. Use bash to list it." }
+        Prompt { key: "file_folder", about: "It is a folder.", text: "{path} is a folder. Use {bash} to list it." }
         Prompt { key: "file_special", about: "It is a pipe, a device or the like.", text: "{path} is not a regular file." }
-        Prompt { key: "file_big", about: "It is bigger than max_file_mb.", text: "{path} is {bytes} bytes, which is too big to open. Use bash to look at part of it." }
+        Prompt { key: "file_big", about: "It is bigger than max_file_mb.", text: "{path} is {bytes} bytes, which is too big to open. Use {bash} to look at part of it." }
         Prompt { key: "file_not_text", about: "It is not text.", text: "{path} is not UTF-8 text." }
         Prompt { key: "read_empty", about: "read: nothing is in it.", text: "(the file is empty)" }
         Prompt { key: "read_past", about: "read: it ends before the line asked for.", text: "The file has only {lines} lines." }
@@ -147,10 +181,10 @@ fn answers_about_files() -> Vec<Prompt> {
         Prompt { key: "picture_read", about: "read_image: with the picture.", text: "{path}, {width} by {height} pixels." }
         Prompt { key: "picture_bad", about: "It is not a picture, or a damaged one.", text: "{path} is not a picture this app can read: {why}" }
         Prompt { key: "picture_unsaved", about: "The chat's copy of a picture could not be written.", text: "Could not keep a copy of the picture: {why}" }
-        Prompt { key: "edit_empty", about: "edit: old_text is empty.", text: "old_text is empty. Use write to create a file." }
-        Prompt { key: "edit_same", about: "edit: nothing would change.", text: "old_text and new_text are the same." }
-        Prompt { key: "edit_missing", about: "edit: old_text is not there.", text: "old_text was not found in {path}. Read the file again and copy the text exactly, without line numbers." }
-        Prompt { key: "edit_many", about: "edit: old_text is there more than once.", text: "old_text appears {count} times in {path}. Include more of the text around it, or set replace_all." }
+        Prompt { key: "edit_empty", about: "edit: old_text is empty.", text: "{old_text} is empty. Use {write} to create a file." }
+        Prompt { key: "edit_same", about: "edit: nothing would change.", text: "{old_text} and {new_text} are the same." }
+        Prompt { key: "edit_missing", about: "edit: old_text is not there.", text: "{old_text} was not found in {path}. Read the file again and copy the text exactly, without line numbers." }
+        Prompt { key: "edit_many", about: "edit: old_text is there more than once.", text: "{old_text} appears {count} times in {path}. Include more of the text around it, or set {replace_all}." }
         Prompt { key: "edit_done", about: "edit: it worked.", text: "Edited {path}." }
         Prompt { key: "edit_done_many", about: "edit: it worked, more than once.", text: "Edited {path} in {count} places." }
         Prompt { key: "write_done", about: "write: it worked.", text: "Wrote {bytes} bytes to {path}." }
@@ -167,7 +201,7 @@ fn answers_of_servers() -> Vec<Prompt> {
         Prompt { part: "What the model gets for a tool call: tool servers", key: "load_done", about: "load_tools: one is loaded.", text: "Loaded {tools}. It is among your tools now, with a full description. Call it directly." }
         Prompt { key: "load_done_many", about: "load_tools: several are.", text: "Loaded {tools}. They are among your tools now, with a full description. Call them directly." }
         Prompt { key: "load_unknown", about: "load_tools: there are none by these names.", text: "There is no tool to load named {tools}." }
-        Prompt { key: "load_nothing", about: "load_tools: it was given no names.", text: "Pass the names of the tools to load, as {\"names\":[\"…\"]}." }
+        Prompt { key: "load_nothing", about: "load_tools: it was given no names.", text: "Pass the names of the tools to load, as {\"{names}\":[\"…\"]}." }
         Prompt { key: "server_unloaded", about: "A tool was called before it was loaded.", text: "{tool} was not loaded, so this did not run. It is loaded now: read its description, then call it again." }
         Prompt { key: "server_invalid", about: "The arguments can't be read.", text: "The arguments are not valid: {why}" }
         Prompt { key: "server_not_object", about: "The arguments are not an object.", text: "The arguments must be a JSON object." }
@@ -223,9 +257,54 @@ fn find_prompt(key: str) -> Option<Prompt> {
 
 /// The text for `key`, with its blanks filled in. `prompts.py` checks that every key and blank the code names exists.
 pub fn Prompts.text(w: Prompts, key: str, with: Vec<(str, str)> = []) -> str {
-    let own = w.texts.lookup(key)
-    if own is .Some(t) { return fill(t, with) }
-    match find_prompt(key) { .Some(p) => fill(p.text, with), .None => "" }
+    let t = w.raw(key)
+    if !t.contains("{") { return t }
+    // Its own blanks come last, and so first.
+    let all: Vec<(str, str)> = [(b.clone(), w.raw(k)) for (b, k) in name_blanks()]
+    for x in with { all.push(x.clone()) }
+    fill(t, all)
+}
+
+fn Prompts.raw(w: Prompts, key: str) -> str {
+    if w.texts.lookup(key) is .Some(t) { return t.clone() }
+    match find_prompt(key) { .Some(p) => p.text.clone(), .None => "" }
+}
+
+/// `call` with what it is in Hemo's own names, if the person's are others. Its old name still counts, because a chat can
+/// be older than the new one.
+pub fn Prompts.meant(w: Prompts, call: Call) -> Call {
+    let out = call.clone()
+    let hit = ""
+    for (tool, _) in own_tools() { if call.name == tool && hit.is_empty() { hit = tool.clone() } }
+    for (tool, _) in own_tools() { if call.name == w.raw("name_$tool") { hit = tool.clone() } }
+    if hit.is_empty() { return out }
+    let args = call.args.clone()
+    let v = std.json.Value.parse(call.args) catch { std.json.Bad { .. } => .Null }
+    if v is .Object { keys, values } {
+        let known: Vec<str> = []
+        for (tool, all) in own_tools() { if tool == hit { known = all.clone() } }
+        let parts: Vec<str> = []
+        let changed = false
+        for i in 0..keys.len() {
+            let key = keys[i].clone()
+            for a in known { if keys[i] == w.raw("name_${hit}_$a") { key = a.clone() } }
+            changed = changed || key != keys[i]
+            parts.push("${std.json.encode(key)}:${std.json.encode(values[i])}")
+        }
+        if changed { args = "{${std.text.join(parts, ",")}}" }
+    }
+    if hit != call.name || args != call.args {
+        out.own_name = hit
+        out.own_args = args
+    }
+    out
+}
+
+/// What a reader of `tool`'s arguments says is wrong, in the names the model knows.
+fn Prompts.in_names(w: Prompts, tool: str, why: str) -> str {
+    let out = why.clone()
+    for (t, args) in own_tools() { if t == tool { for a in args { out = out.replace("`$a`", "`${w.raw("name_${t}_$a")}`") } } }
+    out
 }
 
 pub fn Prompts.number(w: Prompts, key: str) -> u64 {
@@ -306,14 +385,35 @@ pub fn read_prompts(text: str) -> Prompts fails { BadSettings } {
         let t = match e.value { .Str { v } => v.clone(), _ => fail BadSettings { why: "Prompts.toml: ${e.key} must be a text, in quotes." } }
         let have = blanks_in(t)
         let known = blanks_in(p.text)
+        if p.name && !is_name(t) { fail BadSettings { why: "Prompts.toml: ${e.key} must be 1 to 64 letters, digits, dashes and underscores, and not start with mcp__." } }
+        for x in name_blanks() { known.push(x.0.clone()) }
         for b in have { if !known.contains(b) { fail BadSettings { why: "Prompts.toml: ${e.key} has {$b}, which Hemo has nothing for.${if known.is_empty() { "" } else { " It can have {${std.text.join(known, "}, {")}}." }}" } } }
         for b in p.needs { if !have.contains(b) { fail BadSettings { why: "Prompts.toml: ${e.key} must have {$b} in it." } } }
         out.texts.insert(e.key.clone(), t)
     }
+    // Two of one name could not be told apart.
+    let tools: Vec<str> = []
+    for (tool, args) in own_tools() {
+        let name = out.raw("name_$tool")
+        if tools.contains(name) { fail BadSettings { why: "Prompts.toml: two tools are called $name." } }
+        tools.push(name)
+        let mine: Vec<str> = []
+        for a in args {
+            let x = out.raw("name_${tool}_$a")
+            if mine.contains(x) { fail BadSettings { why: "Prompts.toml: two arguments of $tool are called $x." } }
+            mine.push(x)
+        }
+    }
     out
 }
 
-const HEAD: str = "# Everything Hemo itself says to a model, and the numbers that decide how much a model gets.\n#\n# To change one, take the # off the start of its lines, all of them, and edit it. It counts from your next message on.\n# What still has its # stays as Hemo has it, also after an update. If something here is wrong, Hemo says what, and sends\n# nothing until it is right. Without this file, Hemo writes a new one when it starts.\n# Once you have changed the file, Hemo no longer touches it, so what a later Hemo adds is not listed here. To see it, move\n# the file away and start Hemo.\n#\n# {words} in braces are blanks, which Hemo fills in. The ones a text can have are those it has here. A line with only a\n# blank for which there is nothing is left out.\n#\n# A change to what goes with every message, or to the tools, also reaches chats you already have: the Context line shows\n# it, and the server reads the chat from the start again.\n#\n# The system prompt is not here. It is in \"System prompt.md\", and /prompt edits it.\n#\n# These can't be changed, because Hemo reads them back: the names of tools and their arguments, the form of a line in\n# the list of skills, and <instructions file=\"...\"> around a project's instructions, in which a file that can't be read\n# is \"[Hemo could not read this file: ...]\".\n"
+fn is_name(t: str) -> bool {
+    if t.is_empty() || t.len() > 64 || is_server_tool(t) { return false }
+    for c in t.chars() { if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-') { return false } }
+    true
+}
+
+const HEAD: str = "# Everything Hemo itself says to a model, and the numbers that decide how much a model gets.\n#\n# To change one, take the # off the start of its lines, all of them, and edit it. It counts from your next message on.\n# What still has its # stays as Hemo has it, also after an update. If something here is wrong, Hemo says what, and sends\n# nothing until it is right. Without this file, Hemo writes a new one when it starts.\n# Once you have changed the file, Hemo no longer touches it, so what a later Hemo adds is not listed here. To see it, move\n# the file away and start Hemo.\n#\n# {words} in braces are blanks, which Hemo fills in. The ones a text can have are those it has here. A line with only a\n# blank for which there is nothing is left out. Any text can also have the name of a tool or an argument, as the model knows\n# it: {bash}, {read}, {write}, {unsandboxed}, {old_text}, {new_text}, {replace_all}, {names}.\n#\n# A change to what goes with every message, or to the tools, also reaches chats you already have: the Context line shows\n# it, and the server reads the chat from the start again.\n#\n# The system prompt is not here. It is in \"System prompt.md\", and /prompt edits it.\n#\n# These can't be changed, because Hemo reads them back: the form of a line in the list of skills, and\n# <instructions file=\"...\"> around a project's instructions, in which a file that can't be read is \"[Hemo could not read this file: ...]\".\n"
 
 /// The file as Hemo writes it: everything there is, commented out.
 pub fn prompts_file() -> str {

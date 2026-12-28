@@ -33,29 +33,28 @@ const MB: u64 = 1048576
 
 /// The tools as the model sees them.
 pub fn tool_list(images: bool, w: Prompts = Prompts {}) -> str {
-    let path = arg("path", "string")
+    let seconds: Vec<(str, str)> = [("default", "${w.number("bash_seconds")}"), ("most", "${w.number("bash_most_seconds")}")]
+    let lines: Vec<(str, str)> = [("most", "${w.number("max_lines")}")]
     let t: Vec<str> = [
-        tool(w, "bash", [
-            told(w, "bash", "command", "string"), arg("timeout_seconds", "integer", w.text("tool_bash_timeout_seconds", [("default", "${w.number("bash_seconds")}"), ("most", "${w.number("bash_most_seconds")}")]))
-            told(w, "bash", "unsandboxed", "boolean"), told(w, "bash", "reason", "string")
-        ], ["command"])
-        tool(w, "read", [told(w, "read", "path", "string"), told(w, "read", "offset", "integer"), arg("limit", "integer", w.text("tool_read_limit", [("most", "${w.number("max_lines")}")]))], ["path"])
+        tool(w, "bash", [arg(w, "bash_command", "string"), arg(w, "bash_timeout_seconds", "integer", seconds), arg(w, "bash_unsandboxed", "boolean"), arg(w, "bash_reason", "string")], ["command"])
+        tool(w, "read", [arg(w, "read_path", "string"), arg(w, "read_offset", "integer"), arg(w, "read_limit", "integer", lines)], ["path"])
     ]
-    if images { t.push(tool(w, "read_image", [told(w, "read_image", "path", "string")], ["path"])) }
-    t.push(tool(w, "edit", [path.clone(), told(w, "edit", "old_text", "string"), arg("new_text", "string"), arg("replace_all", "boolean")], ["path", "old_text", "new_text"]))
-    t.push(tool(w, "write", [path.clone(), arg("content", "string")], ["path", "content"]))
+    if images { t.push(tool(w, "read_image", [arg(w, "read_image_path", "string")], ["path"])) }
+    t.push(tool(w, "edit", [arg(w, "edit_path", "string"), arg(w, "edit_old_text", "string"), arg(w, "edit_new_text", "string"), arg(w, "edit_replace_all", "boolean")], ["path", "old_text", "new_text"]))
+    t.push(tool(w, "write", [arg(w, "write_path", "string"), arg(w, "write_content", "string")], ["path", "content"]))
     "[${std.text.join(t, ",")}]"
 }
 
 fn tool(w: Prompts, name: str, args: Vec<str>, needed: Vec<str>) -> str {
-    let need = [q(x) for x in needed]
-    "{\"type\":\"function\",\"function\":{\"name\":${q(name)},\"description\":${q(w.text("tool_$name"))},\"parameters\":{\"type\":\"object\",\"properties\":{${std.text.join(args, ",")}},\"required\":[${std.text.join(need, ",")}]}}}"
+    let need = [q(w.text("name_${name}_$x")) for x in needed]
+    "{\"type\":\"function\",\"function\":{\"name\":${q(w.text("name_$name"))},\"description\":${q(w.text("tool_$name"))},\"parameters\":{\"type\":\"object\",\"properties\":{${std.text.join(args, ",")}},\"required\":[${std.text.join(need, ",")}]}}}"
 }
 
-/// An argument whose description is `tool_<tool>_<argument>`.
-fn told(w: Prompts, tool: str, name: str, kind: str) -> str { arg(name, kind, w.text("tool_${tool}_$name")) }
-
-fn arg(name: str, kind: str, about: str = "") -> str { "${q(name)}:{\"type\":${q(kind)}${if about.is_empty() { "" } else { ",\"description\":${q(about)}" }}}" }
+/// An argument, by its tool's name and its own. Without a description it has none.
+fn arg(w: Prompts, key: str, kind: str, with: Vec<(str, str)> = []) -> str {
+    let about = w.text("tool_$key", with)
+    "${q(w.text("name_$key"))}:{\"type\":${q(kind)}${if about.is_empty() { "" } else { ",\"description\":${q(about)}" }}}"
+}
 
 @derive(std.Json)
 struct BashArgs { command: str, timeout_seconds: Option<u64> = .None, unsandboxed: bool = false, reason: str = "" }
@@ -70,23 +69,25 @@ struct WriteArgs { path: str, content: str }
 
 /// Runs one call. Every problem becomes an answer the model can read.
 pub fn run_tool(p: Place, call: Call) -> Outcome needs { std.sys.Fs, std.sys.Process, Sandbox, Front } {
+    let known = call.known()
     let out = try {
-        match call.name {
-            "bash" => bash(p, std.json.decode<BashArgs>(call.args)?)
-            "read" => read(p, std.json.decode<ReadArgs>(call.args)?)
-            "read_image" => read_image(p, std.json.decode<ImageArgs>(call.args)?)
-            "edit" => edit(p, std.json.decode<EditArgs>(call.args)?)
-            "write" => write(p, std.json.decode<WriteArgs>(call.args)?)
+        match known.name {
+            "bash" => bash(p, std.json.decode<BashArgs>(known.args)?)
+            "read" => read(p, std.json.decode<ReadArgs>(known.args)?)
+            "read_image" => read_image(p, std.json.decode<ImageArgs>(known.args)?)
+            "edit" => edit(p, std.json.decode<EditArgs>(known.args)?)
+            "write" => write(p, std.json.decode<WriteArgs>(known.args)?)
             _ => failed(p.prompts.text("call_unknown", [("tool", call.name.clone())]))
         }
     } catch {
-        b => failed(p.prompts.text("call_invalid", [("tool", call.name.clone()), ("why", b.format())]))
+        b => failed(p.prompts.text("call_invalid", [("tool", call.name.clone()), ("why", p.prompts.in_names(known.name, b.format()))]))
     }
     out
 }
 
 /// One line describing a call, for the person watching.
-pub fn describe(call: Call) -> str {
+pub fn describe(asked: Call) -> str {
+    let call = asked.known()
     let v = std.json.Value.parse(call.args) catch { _ => return "" }
     if call.name == LOADER || is_server_tool(call.name) {
         // Whatever comes first says the most: a prompt, a name, a query.

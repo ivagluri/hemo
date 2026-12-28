@@ -93,6 +93,7 @@ pub fn run_turn(move c: Chat, move s: Setup, text: str) -> Turn
         tries = 0
         steps += 1
         for i in 0..r.calls.len() { if r.calls[i].id.is_empty() { r.calls[i].id = "call_${c.events.len()}_$i" } }
+        for i in 0..r.calls.len() { r.calls[i] = w.meant(r.calls[i]) }
         let calls = r.calls.clone()
         c.append(Event {
             kind: "assistant", text: r.text.clone(), reasoning: r.reasoning.clone(), calls: calls.clone()
@@ -128,7 +129,7 @@ pub fn run_turn(move c: Chat, move s: Setup, text: str) -> Turn
             }
             let took_ms = (std.perf.now_ns() - from) / 1000000
             Front.show(.ToolEnd {
-                name: call.name.clone(), text: out.text.clone(), failed: out.failed, took_ms, pictures: out.pictures.clone()
+                name: call.known().name, text: out.text.clone(), failed: out.failed, took_ms, pictures: out.pictures.clone()
             })
             c.append(Event {
                 kind: "result", call: call.id.clone(), name: call.name.clone()
@@ -154,7 +155,8 @@ pub fn run_turn(move c: Chat, move s: Setup, text: str) -> Turn
 
 /// Runs one call: loading tools, a server's tool, or one of Hemo's own.
 fn run_call(s: Setup, call: Call, have: Vec<str>, mut fresh: Vec<str>) -> Outcome needs { std.sys.Fs, std.sys.Process, Sandbox, Front, Servers } {
-    if call.name == LOADER && !s.servers.is_empty() { return choose_tools(s.servers, have, call.args, mut fresh, s.place.prompts) }
+    let known = call.known()
+    if known.name == LOADER && !s.servers.is_empty() { return choose_tools(s.servers, have, known.args, mut fresh, s.place.prompts) }
     let .Some((i, k)) = find_tool(s.servers, call.name) else { return run_tool(s.place, call) }
     if !have.contains(call.name) && !fresh.contains(call.name) {
         // Small models skip the step. Without the description the arguments were a guess.

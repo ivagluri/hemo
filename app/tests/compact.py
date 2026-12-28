@@ -1,5 +1,5 @@
 """Compaction: by itself, by hand, when it fails, its slider and its setting. usage: compact.py PATH_TO_APP [KEEP_DIR]"""
-import json, os
+import json, os, re
 
 from harness import SHOTS, T, asked, done, dump, play, settings, texts
 
@@ -67,7 +67,7 @@ try:
     assert "/ 72% /" in d["own"][0]["picker"] and saved()["compact_at"] == 0 and len(asked()) == n + 2 and "summary" not in d["off"][1], d["off"][1]
     assert "All settings" in d["server"][0]["prefs"] and d["server"][0]["prefs"].endswith("typing: "), d["server"][0]
     # Prompts.toml has everything that Hemo itself tells a model, as it was really sent.
-    doc = "\n".join(str(x) for x in texts().values())
+    doc = "\n".join(re.sub(r"\{(read|write|bash)\}", r"\1", str(x)) for x in texts().values())
     sent = [json.loads(x)["body"] for x in open(T + "/requests").read().strip().split("\n")]
     system = [m["content"] for b in sent for m in b["messages"] if m["role"] == "system"][-1]
     facts = system[system.rindex("Working folder: "):].split("\n")

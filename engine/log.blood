@@ -2,9 +2,21 @@
 /// sees is rebuilt from it.
 namespace hemo
 
-/// A tool call the model asked for. `args` is the JSON text it wrote, which may be malformed.
+/// A tool call the model asked for. `args` is the JSON text it wrote, which may be malformed. When the person has given
+/// the tool or its arguments other names, `own_name` and `own_args` are the same in Hemo's.
 @derive(std.Json, std.Eq)
-pub struct Call { pub id: str, pub name: str, pub args: str }
+pub struct Call {
+    pub id: str
+    pub name: str
+    pub args: str
+    @std.Json(omit_empty: true)
+    pub own_name: str = ""
+    @std.Json(omit_empty: true)
+    pub own_args: str = ""
+}
+
+/// The call in Hemo's own names, for running it and showing it. The model gets it as it wrote it.
+pub fn Call.known(c: Call) -> Call { if c.own_name.is_empty() { c.clone() } else { Call { id: c.id.clone(), name: c.own_name.clone(), args: c.own_args.clone() } } }
 
 /// A picture stored in the chat's own folder under `images/`.
 @derive(std.Json, std.Eq)

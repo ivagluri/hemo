@@ -4,6 +4,8 @@ import glob, json, os, re
 from harness import ROOT, SHOTS, T, asked, done, dump, play, settings, texts
 
 FILE = T + "/data/Prompts.toml"
+# Names that any text can have.
+NAMES = {"bash", "read", "write", "unsandboxed", "old_text", "new_text", "replace_all", "names"}
 WORK = ("--folder", T + "/work")
 
 
@@ -24,7 +26,8 @@ def used():
 
 
 def body():
-    return [json.loads(x)["body"] for x in open(T + "/requests").read().strip().split("\n")][-1]
+    """The last request of a chat, not one for a title."""
+    return [b for b in (json.loads(x)["body"] for x in open(T + "/requests").read().strip().split("\n")) if "tools" in b][-1]
 
 
 try:
@@ -36,10 +39,10 @@ try:
         assert key in all, key
         have = set(re.findall(r"\{([a-z_]+)\}", str(all[key])))
         # What one text gets inside another's is counted with it.
-        assert have <= blanks, (key, have, blanks)
+        assert have <= blanks | NAMES, (key, have, blanks)
         seen[key] = True
     code = "".join(open(f).read() for f in glob.glob(ROOT + "/engine/*.blood") if not f.endswith(("_tests.blood", "/prompts.blood")))
-    idle = [k for k, v in all.items() if f'"{k}"' not in code and not re.match("tool_(bash|read|read_image|edit|write)", k)]
+    idle = [k for k, v in all.items() if f'"{k}"' not in code and not re.match("(tool|name)_(bash|read|read_image|edit|write|load_tools)", k)]
     assert len(seen) > 80 and idle == [], (len(seen), idle)
 
     # Changes count from the next message, also in a chat that is already there.
@@ -54,6 +57,18 @@ try:
     assert system.split("\n")[-1].startswith(f"Folder {T}/work, on 20") and "Working folder" not in system and tool["description"] == "Runs it.", (system, tool)
     assert len(result) < 1200 and result.endswith("<ended with 0>") and "bytes left out" in result, result
     assert "Context: what Hemo adds, tool bash (about" in d["changed"][1], d["changed"][1]
+    # Other names for a tool and its argument: the model gets them, its calls run, and the chat shows them as before.
+    open(FILE, "w").write(was + "name_bash = 'Shell'\nname_bash_command = 'cmd'\nname_write = 'Create'\n")
+    calls = json.dumps([["Shell", {"cmd": "echo renamed"}], ["Shell", {}], ["Create", {"path": "made", "content": "new"}], ["bash", {"command": "echo old name"}]])
+    c = play([f"type mcp {calls}", "key enter", "wait", dump("renamed"), f"shot {SHOTS}/x3-renamed.png"], *WORK)
+    b = body()
+    told = [m["content"] for m in b["messages"] if m["role"] == "tool"]
+    assert [t["function"]["name"] for t in b["tools"]] == ["Shell", "read", "edit", "Create"] and b["messages"][2]["tool_calls"][0]["function"] == {"name": "Shell", "arguments": '{"cmd": "echo renamed"}'}, b["messages"][2]
+    assert told[0] == "renamed\n[Exit status 0]" and "for Shell are not valid: field `cmd`" in told[1] and open(T + "/work/made").read() == "new" and "old name" in told[3], told
+    assert "Tool|$ echo renamed\n" in c["renamed"][1] and "Tool|write made\n" in c["renamed"][1] and "Tool|+ new\n" in c["renamed"][1], c["renamed"][1]
+    other = [x for x in os.listdir(T + "/data") if "mcp" in x][0]
+    assert play([dump("again")], "--resume", other)["again"][1].strip() == c["renamed"][1].strip()
+    open(FILE, "w").write(was + mine)
     # The file is the person's now, and the chat looks the same when it is opened again.
     assert open(FILE).read() == was + mine
     e = play([dump("again")], "--resume", chat)

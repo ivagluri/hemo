@@ -34,7 +34,7 @@ layer Terminal(stop: std.sync.Shared<std.sync.Atomic<bool>>, color: bool): hemo.
             .Text(t) => put(t)
             .Reasoning(t) => note(t, color)
             .ReasoningEnd => put("\n\n")
-            .ToolStart { call, line } => note("\n> ${call.name}  $line\n", color)
+            .ToolStart { call, line } => note("\n> ${call.known().name}  $line\n", color)
             .Usage { .. } => {}
             .ToolEnd { text, failed, .. } => {
                 let lines = text.lines()

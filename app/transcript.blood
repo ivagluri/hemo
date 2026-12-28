@@ -564,7 +564,8 @@ pub fn Transcript.text_between(t: Transcript, a: Pos, b: Pos) -> str {
 // Building blocks from the engine.
 
 /// The block for a tool call.
-pub fn tool_block(call: hemo.Call, line: str) -> Block {
+pub fn tool_block(asked: hemo.Call, line: str) -> Block {
+    let call = asked.known()
     let v = std.json.Value.parse(call.args) catch { _ => .Null }
     let title = match call.name {
         "bash" => "$$ ${field(v, "command")}"
@@ -608,7 +609,7 @@ pub fn context_block(x: hemo.Context) -> Block { Block { kind: .Context, title: 
 /// The blocks of a saved chat.
 pub fn blocks_of(c: hemo.Chat) -> Vec<Block> {
     let out: Vec<Block> = []
-    let calls: Vec<(str, u64)> = []
+    let calls: Vec<(str, str, u64)> = []
     // The system message when the last message was sent, and now.
     let had = ""
     let has = ""
@@ -646,14 +647,14 @@ pub fn blocks_of(c: hemo.Chat) -> Vec<Block> {
                 if !e.text.trim().is_empty() { out.push(Block { kind: .Answer, text: e.text.trim_start().clone() }) }
                 calls.clear()
                 for call in e.calls {
-                    calls.push((call.id.clone(), out.len()))
+                    calls.push((call.id.clone(), call.known().name, out.len()))
                     out.push(tool_block(call, hemo.describe(call)))
                 }
             }
             "result" => {
-                for (id, at) in calls {
+                for (id, name, at) in calls {
                     if id == e.call {
-                        out[at].finish(e.name, e.text, e.failed, e.took_ms)
+                        out[at].finish(name, e.text, e.failed, e.took_ms)
                         for p in e.pictures { out[at].pictures.push("${c.dir}/${p.file}") }
                     }
                 }
