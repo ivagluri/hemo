@@ -1,0 +1,102 @@
+/// Whole turns against canned model replies.
+namespace hemo.turn_tests
+
+layer Quiet: hemo.Front {
+    fn show(_what: hemo.Show) {}
+    fn approve(_ask: hemo.Ask) -> bool { false }
+    fn stopped() -> bool { false }
+}
+
+layer Pressed: hemo.Front {
+    fn show(_what: hemo.Show) {}
+    fn approve(_ask: hemo.Ask) -> bool { false }
+    fn stopped() -> bool { true }
+}
+
+fn setup() -> hemo.Setup {
+    hemo.Setup {
+        base_url: "http://model.test/v1", key: "secret-key", model: hemo.Model { id: "m" }, retry_ms: [1, 1]
+        place: hemo.Place { folder: "/work", roots: ["/work"], chat_dir: "/data/one", home: "/home", env: [] }
+    }
+}
+
+fn chat() -> hemo.Chat needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all("/work")?
+    hemo.Chat.create("/data", "one", "/work", "m", "System.")?
+}
+
+fn says(text: str) -> str {
+    "data: {\"choices\":[{\"delta\":{\"content\":\"$text\"}}]}\n\ndata: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n"
+}
+
+fn calls(name: str, args: str) -> str {
+    "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"c1\",\"function\":{\"name\":\"$name\",\"arguments\":${std.json.encode(args)}}}]},\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n\n"
+}
+
+const URL: str = "/v1/chat/completions"
+
+test "a plain answer is logged, even in tiny pieces" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Process.Test, hemo.Sandbox.Seatbelt, Quiet, http.Client.Stub(http.ClientStubConfig.empty().with_chunk_size(3)) } {
+        http.ClientStubCtrl.on_post(URL, 200, says("日本 hello"))
+        let t = hemo.run_turn(chat()?, setup(), "hi")?
+        assert t.end is .Done
+        assert t.chat.events.len() == 3
+        assert t.chat.events[2].text == "日本 hello" && t.chat.events[2].finish == "stop"
+        let sent = http.ClientStubCtrl.requests()
+        assert sent[0].headers.get("authorization") == .Some("Bearer secret-key")
+        assert !std.sys.Fs.read_text("/data/one/log.jsonl")?.contains("secret-key")
+        assert http.ClientStubCtrl.open_body_count() == 0
+    }
+}
+
+test "a tool call runs and its result goes back to the model" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Process.Test, hemo.Sandbox.Seatbelt, Quiet, http.Client.Stub(http.ClientStubConfig.empty()) } {
+        http.ClientStubCtrl.on_post(URL, 200, calls("write", "{\"path\":\"a.txt\",\"content\":\"made\"}"))
+        let s = setup()
+        s.max_steps = 1
+        let t = hemo.run_turn(chat()?, move s, "make a file")?
+        assert t.end is .Failed(_)
+        assert std.sys.Fs.read_text("/work/a.txt")? == "made"
+        assert t.chat.events[3].kind == "result" && t.chat.events[3].call == "c1" && !t.chat.events[3].failed
+        http.ClientStubCtrl.clear_routes()
+        http.ClientStubCtrl.on_post(URL, 200, says("done"))
+        let u = hemo.run_turn(move t.chat, setup(), "go on")?
+        assert u.end is .Done
+        let sent = http.ClientStubCtrl.requests()
+        let last = match sent[sent.len() - 1].body { .Json { data } => data.clone(), _ => "" }
+        assert last.contains("\"tool_call_id\":\"c1\"") && last.contains("Wrote 4 bytes")
+    }
+}
+
+test "server trouble is retried, then reported; a bad key is not retried" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Process.Test, hemo.Sandbox.Seatbelt, Quiet, http.Client.Stub(http.ClientStubConfig.empty()) } {
+        http.ClientStubCtrl.on_post(URL, 503, "{\"error\":{\"message\":\"busy\"}}")
+        let t = hemo.run_turn(chat()?, setup(), "hi")?
+        assert t.end is .Failed(why) && why.contains("busy")
+        assert http.ClientStubCtrl.request_count() == 3
+        http.ClientStubCtrl.clear_requests()
+        http.ClientStubCtrl.clear_routes()
+        http.ClientStubCtrl.on_post(URL, 401, "{}")
+        let u = hemo.run_turn(move t.chat, setup(), "hi")?
+        assert u.end is .Failed(why2) && why2.contains("API key")
+        assert http.ClientStubCtrl.request_count() == 1
+    }
+}
+
+test "a reply cut off midway keeps its text and never runs its calls" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Process.Test, hemo.Sandbox.Seatbelt, Quiet, http.Client.Stub(http.ClientStubConfig.empty()) } {
+        http.ClientStubCtrl.on_post(URL, 200, "data: {\"choices\":[{\"delta\":{\"content\":\"half\",\"tool_calls\":[{\"index\":0,\"id\":\"c\",\"function\":{\"name\":\"write\",\"arguments\":\"{\\\"path\\\":\\\"a\\\",\\\"content\\\":\\\"\\\"}\"}}]}}]}\n\n")
+        let t = hemo.run_turn(chat()?, setup(), "hi")?
+        assert t.end is .Failed(_)
+        assert t.chat.events[2].text == "half" && t.chat.events[2].finish == "error" && t.chat.events[2].calls.is_empty()
+        assert !std.sys.Fs.exists("/work/a")?
+    }
+}
+
+test "stop ends a turn before anything is sent" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Process.Test, hemo.Sandbox.Seatbelt, Pressed, http.Client.Stub(http.ClientStubConfig.empty()) } {
+        let t = hemo.run_turn(chat()?, setup(), "hi")?
+        assert t.end is .Stopped
+        assert http.ClientStubCtrl.request_count() == 0
+    }
+}

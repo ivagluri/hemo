@@ -1,0 +1,143 @@
+/// The agent loop: ask the model, run the tools it calls, repeat until it answers.
+namespace hemo
+
+/// Everything a turn needs besides the chat.
+pub struct Setup {
+    pub base_url: str
+    pub key: str = ""
+    pub model: Model
+    pub effort: str = ""
+    pub place: Place
+    /// Waits before each retry, in milliseconds. Its length is how many retries there are.
+    pub retry_ms: Vec<u64> = [1000, 4000, 12000]
+    /// Ends a turn whose model never stops calling tools.
+    pub max_steps: u64 = 300
+}
+
+pub enum End { Done, Stopped, Failed(str) }
+
+/// The chat comes back however the turn ended.
+pub struct Turn { pub chat: Chat, pub end: End }
+
+const HOUR_MS: u64 = 3600000
+
+/// Runs one turn. Fails only when the chat log can't be written, because going on would lose work.
+pub fn run_turn(move c: Chat, move s: Setup, text: str) -> Turn
+    needs { http.Client, std.sys.Fs, std.sys.Process, std.sys.Clock, Sandbox, Front } fails { std.sys.IoError } {
+    c.append(Event { kind: "user", text: text.clone() })?
+    let tools = tool_list(s.model.images)
+    let tries: u64 = 0
+    let steps: u64 = 0
+    while steps < s.max_steps {
+        if Front.stopped() { return Turn { chat: move c, end: .Stopped } }
+        let r = Reply {}
+        let sent = try stream(s, request_body(c, s.model.id, s.effort, tools), mut r)
+        if sent is .Err(e) {
+            let stopped = Front.stopped()
+            if !stopped && e.retry && r.text.is_empty() && r.reasoning.is_empty() && tries < s.retry_ms.len() {
+                Front.show(.Notice("${e.text} Trying again."))
+                pause(s.retry_ms[tries])
+                tries += 1
+                continue
+            }
+            // Keep what arrived, but not its calls: they may be incomplete and none has run.
+            if !r.text.is_empty() || !r.reasoning.is_empty() {
+                c.append(Event {
+                    kind: "assistant", text: r.text.clone(), reasoning: r.reasoning.clone(), model: s.model.id.clone()
+                    finish: if stopped { "stopped" } else { "error" }
+                })?
+            }
+            return Turn { chat: move c, end: if stopped { .Stopped } else { .Failed(e.text.clone()) } }
+        }
+        tries = 0
+        steps += 1
+        for i in 0..r.calls.len() { if r.calls[i].id.is_empty() { r.calls[i].id = "call_${c.events.len()}_$i" } }
+        let calls = r.calls.clone()
+        c.append(Event {
+            kind: "assistant", text: r.text.clone(), reasoning: r.reasoning.clone(), calls: calls.clone()
+            finish: r.finish.clone(), model: s.model.id.clone()
+            prompt_tokens: r.prompt_tokens, completion_tokens: r.completion_tokens
+        })?
+        if r.finish == "length" { Front.show(.Notice("The reply was cut off at the model's length limit.")) }
+        if calls.is_empty() { return Turn { chat: move c, end: .Done } }
+        for call in calls {
+            let out = if Front.stopped() { Outcome { text: "Stopped by the user before this ran.", failed: true } } else {
+                Front.show(.ToolStart { name: call.name.clone(), line: describe(call) })
+                s.place.serial = c.events.len()
+                s.place.full_access = c.is_full_access()
+                run_tool(s.place, call)
+            }
+            Front.show(.ToolEnd { name: call.name.clone(), text: out.text.clone(), failed: out.failed })
+            c.append(Event {
+                kind: "result", call: call.id.clone(), name: call.name.clone()
+                text: out.text.clone(), failed: out.failed, pictures: out.pictures.clone()
+            })?
+        }
+    }
+    Turn { chat: move c, end: .Failed("Stopped after ${s.max_steps} steps in one turn. Send a message to go on.") }
+}
+
+/// Waits, giving up early when the person presses stop.
+fn pause(ms: u64) needs { std.sys.Clock, Front } {
+    let left = ms
+    while left > 0 && !Front.stopped() {
+        let nap = std.num.min(left, 50)
+        std.sys.Clock.sleep(std.time.millis(nap.to_i64()))
+        left -= nap
+    }
+}
+
+/// Sends a request and adds the reply to `r` as it arrives. On failure `r` holds what came so far.
+fn stream(s: Setup, body: str, mut r: Reply) needs { http.Client, Front } fails { ModelError } {
+    let req = http.ClientRequest.post("${s.base_url}/chat/completions")
+        .with_json_body(body)
+        // A local model can read a long prompt for minutes before its first token.
+        .with_timeout(http.ClientTimeout { connect_ms: 10000, headers_ms: HOUR_MS, total_ms: 0, idle_ms: HOUR_MS })
+        .with_max_response_bytes(268435456)
+    if !s.key.is_empty() {
+        req = req.with_bearer(s.key) catch { _ => fail ModelError { text: "The API key has characters that can't be sent." } }
+    }
+    let opened = http.Client.open(req) catch { e => fail model_error(e) }
+    let (status, _, handle) = http.OpenedResponse.into_parts(move opened)
+    defer http.Client.close_body_quiet(move handle)
+    if status != 200 {
+        let raw = http.Client.read_body(mut handle, 8192) catch { _ => http.ClientBodyChunk {} }
+        fail status_error(status, lossy(raw.data))
+    }
+    let parser = http.SseParser.new()
+    let done = false
+    while !done {
+        if Front.stopped() { fail ModelError { text: "Stopped." } }
+        let chunk = http.Client.read_body(mut handle, 65536) catch { e => fail model_error(e) }
+        let at: u64 = 0
+        loop {
+            let ev = parser.step(chunk.data, mut at) catch { _ => fail ModelError { text: "The server's reply stream is damaged." } }
+            let .Some(x) = ev else { break }
+            if x.data == "[DONE]" { done = true; break }
+            let d = r.take(x.data)?
+            if !d.reasoning.is_empty() { Front.show(.Reasoning(d.reasoning.clone())) }
+            if !d.text.is_empty() { Front.show(.Text(d.text.clone())) }
+        }
+        if chunk.done { break }
+    }
+    if r.finish.is_empty() { fail ModelError { text: "The connection closed before the reply was finished.", retry: true } }
+}
+
+fn model_error(e: http.ClientError) -> ModelError {
+    let retry = match e {
+        .Request { kind, .. } => match kind { .Connect { .. } | .Dns { .. } | .Timeout { .. } | .Transport { .. } | .BodyRead { .. } => true, _ => false }
+        .Response { .. } => false
+    }
+    ModelError { text: "Can't reach the model server. ${e.describe()}", retry }
+}
+
+fn status_error(status: u16, body: str) -> ModelError {
+    let why = body.clone()
+    let v = std.json.Value.parse(body) catch { _ => .Null }
+    if v.get_view("error") is .Some(e) {
+        let m = text_at(e, "message")
+        if !m.is_empty() { why = move m }
+    }
+    if status == 401 || status == 403 { why.push(" Check the provider's API key.") }
+    ModelError { text: "The model server answered $status. $why", retry: status == 429 || status >= 500 }
+}
