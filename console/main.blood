@@ -48,6 +48,8 @@ layer Terminal(stop: std.sync.Shared<std.sync.Atomic<bool>>, color: bool): hemo.
             .Meant(x) => note("${x.line}\n", color)
             .Given(x) => note("${x.line}\n", color)
             .Notice(t) => note("\n$t\n", color)
+            .Starting(command) => note("\nStarting the server: $$ $command\n", color)
+            .Started { text, .. } => note("$text\n", color)
             .Compacting => note("\nCompacting the chat…\n", color)
             .Compacted(x) => note("${x.line}\n", color)
             .CompactFailed(why) => note("Could not compact the chat: $why\n", color)
@@ -63,6 +65,9 @@ layer Terminal(stop: std.sync.Shared<std.sync.Atomic<bool>>, color: bool): hemo.
     fn stopped() -> bool { is_set(stop) }
     fn waiting() -> bool { false }
     fn steered() -> Option<hemo.Message> { .None }
+    // Only one turn runs at a time.
+    fn start_begins() -> bool { true }
+    fn start_ends() {}
 }
 
 fn is_set(flag: std.sync.Shared<std.sync.Atomic<bool>>) -> bool { flag.with { a => a.load(.Acquire) } }
@@ -234,7 +239,7 @@ fn go(args: Vec<str>) -> u8
         chat.use_tools(settings.tool_server, row.sees())?
         if chat.new_context() is .Some(x) { put("${x.line}\n") }
         let setup = hemo.Setup {
-            base_url: provider.base_url.clone(), key: key.clone()
+            base_url: provider.base_url.clone(), key: key.clone(), start: provider.start_command.clone()
             model: hemo.Model { id: row.id.clone(), context: row.size(), images: row.sees() }
             compact_at: settings.compact_at, servers: settings.tool_server.clone(), other_agents: settings.other_agents
             effort: if o.effort.is_empty() { settings.effort.clone() } else { o.effort.clone() }

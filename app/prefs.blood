@@ -4,7 +4,7 @@ namespace app
 
 /// Something the keyboard can stop at. Models are counted within the provider shown.
 @derive(Copy, Eq, Show)
-pub enum Stop { Back, Provider(u64), Add, Prompt, Percent, Url, Key, Context(u64), Sees(u64), Remove, Tool(u64), AddTool, Command, Name, Folder, On, Others }
+pub enum Stop { Back, Provider(u64), Add, Prompt, Percent, Url, Key, Start, Context(u64), Sees(u64), Remove, Tool(u64), AddTool, Command, Name, Folder, On, Others }
 
 pub struct Cell { pub col: u64, pub text: str, pub tone: Tone = .Text, pub stop: Option<Stop> = .None, pub cols: u64 = 0 }
 
@@ -37,12 +37,12 @@ pub enum Change { Text { provider: u64, stop: Stop, text: str }, Press(Stop) }
 
 priv const PREF_LINE: f32 = 26.0
 /// Where the fields start.
-priv const FIELD: u64 = 10
+priv const FIELD: u64 = 15
 /// The same for a tool server, whose labels are longer.
 priv const TOOL_FIELD: u64 = 19
 priv const SIZE_COLS: u64 = 10
 
-fn is_field(s: Stop) -> bool { s is .Percent | .Url | .Key | .Context(_) | .Command | .Name | .Folder }
+fn is_field(s: Stop) -> bool { s is .Percent | .Url | .Key | .Start | .Context(_) | .Command | .Name | .Folder }
 fn is_tool_field(s: Stop) -> bool { s is .Command | .Name | .Folder }
 
 fn field_text(s: hemo.Settings, p: Prefs, stop: Stop) -> str {
@@ -58,6 +58,7 @@ fn field_text(s: hemo.Settings, p: Prefs, stop: Stop) -> str {
     if i >= s.provider.len() { return "" }
     match stop {
         .Url => s.provider[i].base_url.clone()
+        .Start => s.provider[i].start_command.clone()
         .Context(k) => if k < s.provider[i].model.len() && s.provider[i].model[k].size() > 0 { "${s.provider[i].model[k].size()}" } else { "" }
         _ => ""
     }
@@ -116,6 +117,8 @@ pub fn Prefs.rows(p: Prefs, s: hemo.Settings, cols: u64) -> Vec<Vec<Cell>> {
     out.push([Cell { col: 0, text: "Address", tone: .Dim }, Cell { col: FIELD, text: if hint { "http://127.0.0.1:8000/v1" } else { x.base_url.clone() }, tone: if hint { .Dim } else { .Text }, stop: .Some(.Url), cols: wide }])
     let about = if !x.key_command.is_empty() { "Kept safe. Type to replace it." } else if !x.key_env.is_empty() { "From the variable ${x.key_env}. Type to replace it." } else { "Only if the server needs one" }
     out.push([Cell { col: 0, text: "API key", tone: .Dim }, Cell { col: FIELD, text: about, tone: .Dim, stop: .Some(.Key), cols: wide }])
+    let none = x.start_command.is_empty()
+    out.push([Cell { col: 0, text: "Start command", tone: .Dim }, Cell { col: FIELD, text: if none { "Runs when a message can't reach the server" } else { x.start_command.clone() }, tone: if none { .Dim } else { .Text }, stop: .Some(.Start), cols: wide }])
     out.push([Cell { col: FIELD, text: p.why.clone(), tone: .Warn }])
     // Room for the context size and the last column.
     let ids: u64 = 10
@@ -431,6 +434,7 @@ fn State.set_field(mut s: State, i: u64, stop: Stop, text: str) -> str needs { s
                 .Err(why) => return why
             }
         }
+        .Start => s.settings.provider[i].start_command = text.clone()
         .Context(k) => {
             let .Some(n) = hemo.parse_size(text) else { return "Write the context as a number of tokens, such as 131072 or 128k." }
             if k < s.settings.provider[i].model.len() { s.settings.provider[i].model[k].context = if n == s.settings.provider[i].model[k].server_context { 0 } else { n } }

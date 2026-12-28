@@ -130,7 +130,7 @@ class H(BaseHTTPRequestHandler):
             pass
 
 
-s = ThreadingHTTPServer(("127.0.0.1", 0), H)
+s = ThreadingHTTPServer(("127.0.0.1", int(sys.argv[2]) if len(sys.argv) > 2 else 0), H)
 s.daemon_threads = True
 s.handle_error = lambda *a: None  # clients that hang up are part of the tests
 print(s.server_port, flush=True)

@@ -1,0 +1,66 @@
+/// Starting a model server that can't be reached, with the command the person set for it.
+namespace hemo
+
+/// Runs the server's start command if it has one and this is the first time in the turn. `.None` when there was
+/// nothing to run or the server answers by now, else what came of it, which has been shown and logged.
+fn start_provider(mut c: Chat, mut s: Setup) -> Option<Outcome>
+    needs { http.Client, std.sys.Fs, std.sys.Process, std.sys.Clock, Front } fails { std.sys.IoError } {
+    let command = std.mem.take(mut s.start)
+    if command.trim().is_empty() { return .None }
+    // Two chats must not both start it, or two servers that share a graphics card.
+    let waited = false
+    while !Front.start_begins() {
+        if Front.stopped() { return .None }
+        waited = true
+        pause(100)
+    }
+    defer Front.start_ends()
+    if waited && !is_away(s) { return .None }
+    Front.show(.Starting(command.clone()))
+    let from = std.perf.now_ns()
+    let out = run_start(command, s.place) catch { std.sys.IoError { kind, path } => failed("Could not run the command: $kind ($path)") }
+    let took_ms = (std.perf.now_ns() - from) / 1000000
+    Front.show(.Started { text: out.text.clone(), failed: out.failed, took_ms })
+    c.append(Event { kind: "start", name: command, text: out.text.clone(), failed: out.failed, took_ms })?
+    .Some(move out)
+}
+
+/// Whether the server can't be reached at all. One that answers with an error is there.
+fn is_away(s: Setup) -> bool needs { http.Client } {
+    let got = try list_models(s.base_url, s.key)
+    match got { .Ok(_) => false, .Err(e) => e.away }
+}
+
+/// Runs `command` as the person, outside the sandbox, until it ends or they press stop.
+fn run_start(command: str, p: Place) -> Outcome needs { std.sys.Fs, std.sys.Process, Front } fails { std.sys.IoError } {
+    let cmd = std.sys.command("/bin/sh")
+    std.sys.arg(mut cmd, "-c")
+    std.sys.arg(mut cmd, command)
+    std.sys.in_dir(mut cmd, p.home)
+    cmd.env = .Some(p.env.clone())
+    // Tools may write in the chat's folder, so what lies there could be a link to anywhere. A new file can't be one.
+    let dir = "${p.chat_dir}/command-output"
+    std.sys.Fs.make_dir_all(dir)?
+    let file = "$dir/start-${std.perf.now_ns()}.txt"
+    // A file, not a pipe, because the command may leave the server running with it open.
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions {
+        stdin: .Null, stdout: .File { path: file.clone() }, stderr: .MergeStdout, own_group: true, reset_sigpipe: true, detached: true
+    })?
+    let status: Option<std.sys.Exit> = .None
+    while status is .None {
+        if Front.stopped() {
+            std.sys.IoChild.abort(move child)
+            std.sys.Fs.remove(file) catch { _ => () }
+            return failed("Stopped by the user.")
+        }
+        status = child.wait_within(20000000) catch { _ => .None }
+    }
+    // Not aborted, because that would also stop a server it left running.
+    let _ = std.sys.IoChild.wait(move child)?
+    let text = tail_text(std.sys.Fs.read(file)?).trim_end().clone()
+    std.sys.Fs.remove(file) catch { _ => () }
+    std.sys.Fs.remove(dir) catch { _ => () }
+    let ok = status is .Some(.Code { code: 0 })
+    let ended = match status { .Some(.Code { code }) => "Exit status $code", .Some(.Signal { number }) => "Ended by signal $number", _ => "Ended with an unknown status" }
+    Outcome { text: if text.is_empty() { "[$ended]" } else { "$text\n[$ended]" }, failed: !ok }
+}

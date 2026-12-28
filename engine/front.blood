@@ -12,6 +12,9 @@ pub enum Show {
     /// Tokens in the last request and its reply.
     Usage { prompt: u64, completion: u64 }
     Notice(str)
+    /// The model's server can't be reached, so the person's command to start it runs, then what came of it.
+    Starting(str)
+    Started { text: str, failed: bool, took_ms: u64 }
     /// The model gets this from now on, besides what it had.
     Given(Context)
     /// About the person's last message: what the model gets for a command or a skill, or no longer gets.
@@ -38,4 +41,7 @@ pub shareable service Front {
     fn waiting() -> bool
     /// Hands that over, once. More than one message comes as one.
     fn steered() -> Option<Message>
+    /// Takes the turn to run a start command. `false` while another chat has it.
+    fn start_begins() -> bool
+    fn start_ends()
 }

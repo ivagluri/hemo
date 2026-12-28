@@ -101,6 +101,8 @@ pub const WAKE: u64 = 0x4002
 pub const FLAGS: u64 = 4096
 /// One more flag, for work that only quitting stops.
 pub const QUIT: u64 = FLAGS
+/// And one that is 1 while a start command runs.
+pub const STARTS: u64 = FLAGS + 1
 /// What a flag can hold, set by the window and read by the engine.
 pub const STOP: u64 = 1
 pub const YES: u64 = 2
@@ -119,7 +121,7 @@ pub struct Boot {
     pub shell: str
 }
 
-layer Desk(news: std.sync.Channel<News>, flag: std.sync.Atomic<u64>, mail: std.sync.Mutex<Vec<Steer>>, page: u64, host: u64): hemo.Front needs { Wake, std.sys.Clock } {
+layer Desk(news: std.sync.Channel<News>, flag: std.sync.Atomic<u64>, starts: std.sync.Atomic<u64>, mail: std.sync.Mutex<Vec<Steer>>, page: u64, host: u64): hemo.Front needs { Wake, std.sys.Clock } {
     fn show(what: hemo.Show) { tell(news, host, page, .Show(what.clone())) }
     fn approve(ask: hemo.Ask) -> bool {
         // An answer to an earlier question must not count for this one.
@@ -149,6 +151,11 @@ layer Desk(news: std.sync.Channel<News>, flag: std.sync.Atomic<u64>, mail: std.s
         tell(news, host, page, .Took { ids, text: text.clone(), pictures: pictures.clone() })
         .Some(hemo.Message { text, pictures })
     }
+    fn start_begins() -> bool {
+        let (_, mine) = starts.compare_exchange(0, 1, .AcqRel, .Acquire)
+        mine
+    }
+    fn start_ends() { starts.store(0, .Release) }
 }
 
 /// Runs tool servers from the pool, and reports what a newly started one offers.
@@ -174,6 +181,9 @@ layer Silent(flag: std.sync.Atomic<u64>): hemo.Front {
     fn stopped() -> bool { flag.load(.Acquire) & STOP != 0 }
     fn waiting() -> bool { false }
     fn steered() -> Option<hemo.Message> { .None }
+    // Titles and checks never start a model server.
+    fn start_begins() -> bool { false }
+    fn start_ends() {}
 }
 
 fn tell(news: std.sync.Channel<News>, host: u64, page: u64, move what: Said) needs { Wake } {
@@ -218,7 +228,7 @@ fn one_job(boot: Boot, jobs: std.sync.Channel<Work>, news: std.sync.Channel<News
             return
         }
     }
-    let ran = try one_turn(boot, job, news, flags[job.flag], mail, pool, host)
+    let ran = try one_turn(boot, job, news, flags[job.flag], flags[STARTS], mail, pool, host)
     if ran is .Err(e) { tell(news, host, job.page, .Ended(.Failed(e.why))) }
 }
 
@@ -241,7 +251,7 @@ fn ask_models(p: hemo.ProviderRow, env_key: str) -> Result<Vec<hemo.Listed>, str
     match got { .Ok(listed) => .Ok(listed), .Err(e) => .Err(e.text) }
 }
 
-fn one_turn(boot: Boot, job: Job, news: std.sync.Channel<News>, flag: std.sync.Atomic<u64>, mail: std.sync.Mutex<Vec<Steer>>, pool: std.sync.Mutex<Vec<hemo.Running>>, host: u64)
+fn one_turn(boot: Boot, job: Job, news: std.sync.Channel<News>, flag: std.sync.Atomic<u64>, starts: std.sync.Atomic<u64>, mail: std.sync.Mutex<Vec<Steer>>, pool: std.sync.Mutex<Vec<hemo.Running>>, host: u64)
     needs { http.Client, hemo.Sandbox, std.tasks.Tasks, std.sys.Fs, std.sys.Process, std.sys.Clock, Wake } fails { TurnError } {
     let c = if job.id.is_empty() {
         begin(boot, job) catch { std.sys.IoError { kind, path } => fail TurnError { why: "Could not start a chat: $path: $kind" } }
@@ -273,7 +283,7 @@ fn one_turn(boot: Boot, job: Job, news: std.sync.Channel<News>, flag: std.sync.A
     }
     let words = job.text.clone()
     let setup = hemo.Setup {
-        attached: job.pictures.clone(), compact_at: job.compact_at, servers: job.servers.clone(), other_agents: job.other_agents, base_url: job.provider.base_url.clone(), key
+        attached: job.pictures.clone(), compact_at: job.compact_at, servers: job.servers.clone(), other_agents: job.other_agents, base_url: job.provider.base_url.clone(), key, start: job.provider.start_command.clone()
         model: hemo.Model { id: job.model.id.clone(), context: job.model.size(), images: job.model.sees() }
         effort: job.effort.clone()
         place: hemo.Place { folder: real, roots, chat_dir: c.dir.clone(), hemo: std.sys.Fs.resolve(boot.root) catch { std.sys.IoError { .. } => boot.root.clone() }, home: boot.home.clone(), env: job.env.clone() }
@@ -296,11 +306,11 @@ fn one_turn(boot: Boot, job: Job, news: std.sync.Channel<News>, flag: std.sync.A
         defer std.tasks.Task.join_ok(move watch)
         defer finished.store(true, .Release)
         if job.compact {
-            provide { Desk(news, flag, mail, job.page, host) } { let _ = hemo.compact(mut c, setup, true) catch { std.sys.IoError { kind, .. } => fail TurnError { why: "Could not save the chat: $kind" } } }
+            provide { Desk(news, flag, starts, mail, job.page, host) } { let _ = hemo.compact(mut c, mut setup, true) catch { std.sys.IoError { kind, .. } => fail TurnError { why: "Could not save the chat: $kind" } } }
             tell(news, host, job.page, .Ended(if flag.load(.Acquire) & STOP != 0 { .Stopped } else { .Done }))
             return
         }
-        let turn = provide { Desk(news, flag, mail, job.page, host), Hands(news, pool, host) } {
+        let turn = provide { Desk(news, flag, starts, mail, job.page, host), Hands(news, pool, host) } {
             hemo.run_turn(move c, move setup, words) catch { std.sys.IoError { kind, .. } => fail TurnError { why: "Could not save the chat: $kind" } }
         }
         let hemo.Turn { chat: done, end } = move turn

@@ -7,6 +7,8 @@ layer Quiet: hemo.Front {
     fn stopped() -> bool { false }
     fn waiting() -> bool { false }
     fn steered() -> Option<hemo.Message> { .None }
+    fn start_begins() -> bool { true }
+    fn start_ends() {}
 }
 
 layer Pressed: hemo.Front {
@@ -15,6 +17,8 @@ layer Pressed: hemo.Front {
     fn stopped() -> bool { true }
     fn waiting() -> bool { false }
     fn steered() -> Option<hemo.Message> { .None }
+    fn start_begins() -> bool { true }
+    fn start_ends() {}
 }
 
 fn setup() -> hemo.Setup {
@@ -84,6 +88,44 @@ test "server trouble is retried, then reported; a bad key is not retried" {
         let u = hemo.run_turn(move t.chat, setup(), "hi")?
         assert u.end is .Failed(why2) && why2.contains("API key")
         assert http.ClientStubCtrl.request_count() == 1
+    }
+}
+
+fn away() -> http.StubRoute {
+    http.StubRoute { matcher: .Exact { path: URL }, reply: .Err { kind: .Connect { detail: "refused" } } }
+}
+
+test "a server that can't be reached is started once, by the person's command" {
+    provide { std.sys.Host } {
+        let temp = std.sys.Fs.resolve(std.sys.Env.var_non_empty("TMPDIR") ?? "/tmp")?
+        let base = "$temp/hemo-start-${std.perf.now_ns()}"
+        std.sys.Fs.make_dir_all("$base/home")?
+        defer std.sys.Fs.remove_tree(base) catch { _ => () }
+        provide { hemo.Sandbox.Native, hemo.servers_tests.Off, Quiet, http.Client.Stub(http.ClientStubConfig.empty()) } {
+            let s = setup()
+            s.place = hemo.Place { folder: "$base/home", roots: ["$base/home"], chat_dir: "$base/one", home: "$base/home", env: ["PATH=/usr/bin:/bin"] }
+            let c = hemo.Chat.create(base, "one", "$base/home", "m", "System.")?
+            http.ClientStubCtrl.add_route(away())
+            // It works, but the server still is not there: the usual tries follow.
+            s.start = "echo x >> ran; echo up"
+            let t = hemo.run_turn(move c, s.clone(), "hi")?
+            assert t.end is .Failed(why) && why.contains("reach")
+            assert std.sys.Fs.read_text("$base/home/ran")? == "x\n" && http.ClientStubCtrl.request_count() == 4
+            assert kinds(t.chat).ends_with("start") && t.chat.events[t.chat.events.len() - 1].text == "up\n[Exit status 0]"
+            assert !hemo.request_body(t.chat, "m", "", "[]", false).contains("echo x")
+            // It fails: no more tries.
+            http.ClientStubCtrl.clear_requests()
+            s.start = "echo busy; exit 3"
+            let u = hemo.run_turn(move t.chat, s.clone(), "hi")?
+            assert u.end is .Failed(why2) && why2.contains("start command failed") && http.ClientStubCtrl.request_count() == 1
+            assert u.chat.events[u.chat.events.len() - 1].failed && u.chat.events[u.chat.events.len() - 1].text.contains("busy")
+            // A server that answers, even with an error, is not started.
+            http.ClientStubCtrl.clear_routes()
+            http.ClientStubCtrl.on_post(URL, 503, "{}")
+            s.start = "echo x >> ran"
+            let v = hemo.run_turn(move u.chat, s.clone(), "hi")?
+            assert v.end is .Failed(_) && std.sys.Fs.read_text("$base/home/ran")? == "x\n"
+        }
     }
 }
 
@@ -197,6 +239,8 @@ layer Nudge(state: std.sync.Atomic<u64>, tool: bool): hemo.Front {
         let (_, mine) = state.compare_exchange(1, 2, .AcqRel, .Acquire)
         if mine { .Some(hemo.Message { text: "wait, do this" }) } else { .None }
     }
+    fn start_begins() -> bool { true }
+    fn start_ends() {}
 }
 
 fn kinds(c: hemo.Chat) -> str {

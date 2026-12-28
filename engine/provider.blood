@@ -7,9 +7,10 @@ pub struct Model {
     pub images: bool = false
 }
 
-/// A model request failed. `retry` is true when trying again could help.
+/// A model request failed. `retry` is true when trying again could help, and `away` when there was no connection at
+/// all, so the server may not be running.
 @derive(std.Show)
-pub struct ModelError { pub text: str, pub retry: bool = false }
+pub struct ModelError { pub text: str, pub retry: bool = false, pub away: bool = false }
 
 /// What one streamed piece adds to the reply.
 pub struct Delta { pub text: str = "", pub reasoning: str = "" }

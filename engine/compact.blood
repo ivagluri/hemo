@@ -153,13 +153,15 @@ fn Chat.older(c: Chat, from: u64, to: u64) -> u64 {
 
 /// Has the model summarize the older part of the chat. False when there was nothing to do or it did not work,
 /// which has then been shown. Without `by_hand` it waits until there is enough to gain.
-pub fn compact(mut c: Chat, s: Setup, by_hand: bool) -> bool needs { http.Client, std.sys.Fs, std.sys.Clock, Front } fails { std.sys.IoError } {
+pub fn compact(mut c: Chat, mut s: Setup, by_hand: bool) -> bool needs { http.Client, std.sys.Fs, std.sys.Process, std.sys.Clock, Front } fails { std.sys.IoError } {
     let context = if s.model.context > 0 { s.model.context } else { SMALL }
     let (start, _) = c.kept()
     let .Some(from) = c.cut(context / 5, if by_hand { 0 } else { context / 10 }, by_hand) else {
         if by_hand { Front.show(.Notice("There is nothing to compact yet.")) }
         return false
     }
+    // Asked first, because a summary takes the whole chat, and nothing else would start the server.
+    if !s.start.is_empty() && is_away(s) && start_provider(mut c, mut s)? is .Some(out) && out.failed { return false }
     Front.show(.Compacting)
     let summary = ""
     let why = "The model wrote no summary."

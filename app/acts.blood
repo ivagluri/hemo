@@ -265,6 +265,18 @@ fn State.act(mut s: State, move a: Act, reach: Reach, flags: Vec<std.sync.Atomic
             if s.prefs is .None { s.open_prefs() }
             if s.prefs is .Some(_) { s.pref_act(.Add) }
         }
+        .StartCommand => {
+            let name = s.page.model.split("/")[0].clone()
+            let at: Option<u64> = .None
+            for i in 0..s.settings.provider.len() { if s.settings.provider[i].name == name { at = .Some(i) } }
+            if at is .Some(i) {
+                if s.prefs is .None { s.open_prefs() }
+                if s.prefs is .Some(_) {
+                    s.open_provider(i)
+                    s.pref_go(.Start)
+                }
+            } else { s.say = .Some("Choose a model first") }
+        }
         .ToolServers => {
             if s.prefs is .None { s.open_prefs() }
             if s.prefs is .Some(_) { if s.settings.tool_server.is_empty() { s.pref_act(.AddTool) } else { s.prefs = .Some(Prefs { focus: .Tool(0) }) } }

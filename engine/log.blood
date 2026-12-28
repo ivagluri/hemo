@@ -15,6 +15,8 @@ pub struct Picture { pub file: str, pub mime: str }
 /// - `user`: `text` and `pictures`. `given` is what the model gets in place of `text` when that started a command or a skill.
 /// - `assistant`: `text`, `reasoning`, `calls`, `finish`, `model` and the token counts.
 /// - `result`: `call`, `name`, `text`, `failed`, `took_ms` and `pictures`.
+/// - `start`: `name`, the command that was run to start the model's server, `text`, what it printed, `failed` and `took_ms`.
+///   Only for the person: the model gets nothing for it.
 /// - `mode`: `text`, `sandboxed` or `full`.
 /// - `folder`: `folder`, where the chat works from then on.
 /// An empty `folder`, there or in `chat`, is the chat's own directory, wherever that has been moved.

@@ -584,6 +584,9 @@ pub fn tool_block(call: hemo.Call, line: str) -> Block {
     Block { kind: .Tool, title, detail, running: true, tucked: hemo.is_server_tool(call.name) }
 }
 
+/// The person's command that starts a model server, as a block.
+pub fn start_block(command: str) -> Block { Block { kind: .Tool, title: "Starting the server: $$ $command", running: true } }
+
 fn field(v: std.json.Value, key: str) -> str {
     match v.get_view(key) { .Some(x) => match x { .Str { value } => value.clone(), _ => "" }, .None => "" }
 }
@@ -651,6 +654,11 @@ pub fn blocks_of(c: hemo.Chat) -> Vec<Block> {
                         for p in e.pictures { out[at].pictures.push("${c.dir}/${p.file}") }
                     }
                 }
+            }
+            "start" => {
+                let b = start_block(e.name)
+                b.finish("start", e.text, e.failed, e.took_ms)
+                out.push(move b)
             }
             _ => {}
         }

@@ -7,6 +7,8 @@ layer Quiet: hemo.Front {
     fn stopped() -> bool { false }
     fn waiting() -> bool { false }
     fn steered() -> Option<hemo.Message> { .None }
+    fn start_begins() -> bool { true }
+    fn start_ends() {}
 }
 
 /// For tests that start nothing.

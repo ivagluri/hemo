@@ -18,7 +18,7 @@ try:
         "key , cmd", "sleep 50", dump("first"), "key enter", "sleep 50", dump("blank"),
         "type http://example.com/v1", "key tab", "sleep 50", dump("refused"), "key tab shift", dump("again"),
         "key a cmd", f"type {URL[:-3]}", "key tab", "sleep 400", dump("lost"), "key tab shift", f"type {URL[7:]}/", "key tab", "sleep 400", dump("models"), f"shot {SHOTS}/s1-server.png",
-        "type two words", "key tab", "sleep 50", dump("badkey"), "key tab shift", "key a cmd", "type sk-sesame", dump("typing"), f"shot {SHOTS}/s2-key.png", "key c cmd", "sleep 50", dump("copy"), "key tab", "sleep 500", dump("kept"),
+        "type two words", "key tab", "sleep 50", dump("badkey"), "key tab shift", "key a cmd", "type sk-sesame", dump("typing"), f"shot {SHOTS}/s2-key.png", "key c cmd", "sleep 50", dump("copy"), "key tab", "sleep 500", dump("kept"), "type start-it --now", "key tab",
         "type 128k", "key tab", "sleep 50", "key space", "sleep 50", dump("set"), "key down", "sleep 50", "key space", "sleep 50", dump("sees"),
         "key escape", "sleep 50", dump("list"), f"shot {SHOTS}/s3-list.png", "key escape", "sleep 50", dump("closed"),
         "type say hello", "key enter", "sleep 600", dump("sent"), f"shot {SHOTS}/s4-waiting.png", "wait", dump("answered"),
@@ -36,6 +36,7 @@ try:
     assert d["sent"][0]["waiting"] == "true" and d["answered"][0]["waiting"] == "false" and "said hello" in d["answered"][1], d["answered"]
     s = saved()
     assert len(s) == 1 and s[0]["base_url"] == URL and s[0]["name"] == URL[7:-3] and "sesame" not in open(FILE).read(), s
+    assert s[0]["start_command"] == "start-it --now" and "start-it --now" in P["set"], (s, P["set"])
     assert [(m["id"], m["context"], m["images"]) for m in s[0]["model"]] == [("m", 131072, True), ("org/eyes", 0, False)] and s[0]["model"][1]["images_set"], s  # both ticks were changed by hand
     gets = [json.loads(x) for x in open(T + "/requests.get")]
     assert gets[-1] == {"path": "/v1/models", "auth": "Bearer sk-sesame"}, gets
@@ -46,8 +47,8 @@ try:
 
     # The mouse, typing that is not finished when the app quits, and showing a chat instead.
     row = lambda n: 30 + 26 * n + 13
-    d = play(["key , cmd", "sleep 50", f"click 60 {row(1)}", "sleep 400", dump("open"), f"click 120 {row(3)}", "sleep 50", dump("key"), "key escape", "key n cmd", "sleep 100", dump("chat"),
-              "key , cmd", "sleep 50", "key enter", "sleep 400", "key tab", "key tab", "key a cmd", "type 4096", "key q cmd"])
+    d = play(["key , cmd", "sleep 50", f"click 60 {row(1)}", "sleep 400", dump("open"), f"click 200 {row(3)}", "sleep 50", dump("key"), "key escape", "key n cmd", "sleep 100", dump("chat"),
+              "key , cmd", "sleep 50", "key enter", "sleep 400", "key tab", "key tab", "key tab", "key a cmd", "type 4096", "key q cmd"])
     assert URL in d["open"][0]["prefs"] and "typing: " in d["key"][0]["prefs"] and d["chat"][0]["prefs"] == "", d["key"][0]
     assert saved()[0]["model"][0]["context"] == 4096, saved()
 

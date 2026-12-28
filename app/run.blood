@@ -76,6 +76,15 @@ fn Page.hear(mut s: Page, move n: Said, root: str) -> Option<u64> {
                     s.log.blocks[i] = Block { kind: .Note, text: "Could not compact the chat: $why", failed: true }
                     return .Some(i)
                 }
+                .Starting(command) => {
+                    let from = s.finish_last() ?? count
+                    s.log.blocks.push(start_block(command))
+                    return .Some(from)
+                }
+                .Started { text, failed, took_ms } => if count > 0 && s.log.blocks[count - 1].running {
+                    s.log.blocks[count - 1].finish("start", text, failed, took_ms)
+                    return .Some(count - 1)
+                }
                 .Usage { prompt, completion } => {
                     s.prompt = prompt
                     s.completion = completion
@@ -258,7 +267,7 @@ fn start(o: Options) -> u8
     defer std.sync.Channel.release(move ticks)
     let news = std.sync.Channel.new<News>(0)
     defer std.sync.Channel.release(move news)
-    let flags = Vec.zeroed_atomic_u64(FLAGS + 1)
+    let flags = Vec.zeroed_atomic_u64(FLAGS + 2)
     let mail = std.sync.Mutex.new<Vec<Steer>>([])
     defer { let _ = std.sync.Mutex.into_inner(move mail) }
     let pool = std.sync.Mutex.new(Vec.new_linear<hemo.Running>())

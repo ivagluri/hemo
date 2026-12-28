@@ -33,6 +33,8 @@ pub struct ProviderRow {
     pub key_command: str = ""
     /// An environment variable that holds the API key.
     pub key_env: str = ""
+    /// A command that starts the server. Runs when a message can't reach it.
+    pub start_command: str = ""
     pub model: Vec<ModelRow> = []
 }
 

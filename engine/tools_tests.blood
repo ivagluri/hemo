@@ -8,6 +8,8 @@ layer Answer(yes: bool): hemo.Front {
     fn stopped() -> bool { false }
     fn waiting() -> bool { false }
     fn steered() -> Option<hemo.Message> { .None }
+    fn start_begins() -> bool { true }
+    fn start_ends() {}
 }
 
 /// `base/work` is the chat's folder. Nothing else under `base` may be written.

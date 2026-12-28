@@ -1,5 +1,5 @@
 """Drives the built program against the fake server. usage: end_to_end.py PATH_TO_HEMO"""
-import json, os, signal, subprocess, sys, tempfile, time
+import json, os, signal, socket, subprocess, sys, tempfile, time
 
 HEMO = os.path.abspath(sys.argv[1])
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -64,6 +64,27 @@ try:
     ask = 'mcp [["load_tools", {"names": ["count"]}], ["mcp__art__count", {}]]'
     code, out = run(text=f'{ask}\nmcp [["mcp__art__count", {{}}]]\n/quit\n')
     assert code == 0 and "count is 1" in out and "count is 2" in out and open(T + "/work/mcp.log").read().strip().endswith("end"), out
+    json.dump(base, open(T + "/home/Settings.json", "w"))
+
+    # A server that is off is started by its command, which gets no key and leaves it running.
+    with socket.socket() as x:
+        x.bind(("127.0.0.1", 0))
+        off = x.getsockname()[1]
+    row = {**base["provider"][0], "base_url": f"http://127.0.0.1:{off}/v1"}
+    begin = f"echo key=$FAKE_KEY; {sys.executable} {HERE}/fake_model.py {T}/late {off} > {T}/late.log 2>&1 & echo $! > {T}/late.pid; sleep 1; echo up"
+    json.dump({**base, "provider": [{**row, "start_command": "echo busy; exit 3"}]}, open(T + "/home/Settings.json", "w"))
+    code, out = run("hello")
+    assert code == 1 and "busy\n[Exit status 3]" in out and "start command failed" in out and "Trying again" not in out, out
+    json.dump({**base, "provider": [{**row, "start_command": begin}]}, open(T + "/home/Settings.json", "w"))
+    try:
+        code, out = run("hello")
+        assert code == 0 and "key=\nup\n" in out and "reply to hello" in out, out
+        assert [e["kind"] for e in last_log()] == ["chat", "tools", "user", "start", "assistant"]
+        code, out = run("--resume", "last", "again")
+        assert code == 0 and "Starting the server" not in out and "reply to again" in out, out
+    finally:
+        if os.path.exists(T + "/late.pid"):
+            os.kill(int(open(T + "/late.pid").read()), signal.SIGTERM)
     json.dump(base, open(T + "/home/Settings.json", "w"))
 
     # /permission really opens and closes the sandbox, and the choice survives a restart.

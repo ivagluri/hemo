@@ -10,6 +10,13 @@ layer Watch(log: std.sync.Mutex<Vec<str>>): hemo.Front {
     fn stopped() -> bool { false }
     fn waiting() -> bool { false }
     fn steered() -> Option<hemo.Message> { .None }
+    fn start_begins() -> bool { true }
+    fn start_ends() {}
+}
+
+fn compacted(mut c: hemo.Chat, s: hemo.Setup, by_hand: bool) -> bool needs { http.Client, std.sys.Fs, std.sys.Process, std.sys.Clock, hemo.Front } fails { std.sys.IoError } {
+    let own = s.clone()
+    hemo.compact(mut c, mut own, by_hand)?
 }
 
 fn setup(context: u64) -> hemo.Setup {
@@ -93,11 +100,11 @@ fn midway(log: std.sync.Mutex<Vec<str>>) fails { std.sys.IoError, std.Malformed,
         c.append(hemo.Event { kind: "user", text: "do the thing" })?
         c.append(hemo.Event { kind: "assistant", calls: [hemo.Call { id: "a", name: "bash", args: "{}" }] })?
         c.append(hemo.Event { kind: "result", call: "a", name: "bash", text: "y".repeat(36000) })?
-        assert hemo.compact(mut c, setup(10000), false)?
+        assert compacted(mut c, setup(10000), false)?
         let body = hemo.request_body(c, "m", "", "[]", true)
         assert !body.contains("yyy") && !body.contains("\"role\":\"tool\"") && body.contains("word for word:\\n\\ndo the thing")
         // Nothing worth it so soon after, and asking by hand finds nothing either.
-        assert !hemo.compact(mut c, setup(10000), false)? && !hemo.compact(mut c, setup(10000), true)?
+        assert !compacted(mut c, setup(10000), false)? && !compacted(mut c, setup(10000), true)?
     }
 }
 
@@ -112,11 +119,11 @@ fn overfull(log: std.sync.Mutex<Vec<str>>) fails { std.sys.IoError, std.Malforme
         let c = chat(9900)?
         let n = c.events.len()
         http.ClientStubCtrl.on_post(URL, 400, "{\"error\":{\"message\":\"no\"}}")
-        assert !hemo.compact(mut c, setup(10000), true)? && c.events.len() == n
+        assert !compacted(mut c, setup(10000), true)? && c.events.len() == n
         http.ClientStubCtrl.clear_routes()
         http.ClientStubCtrl.clear_requests()
         http.ClientStubCtrl.on_post(URL, 200, says("SUMMARY"))
-        assert hemo.compact(mut c, setup(10000), true)?
+        assert compacted(mut c, setup(10000), true)?
         assert http.ClientStubCtrl.request_count() == 1
         let body = sent(0)
         assert body.contains("Result of bash: result 3") && body.contains("Assistant called bash") && !body.contains("\"tools\"") && !body.contains("max_tokens")
@@ -153,7 +160,7 @@ fn thinks(log: std.sync.Mutex<Vec<str>>) fails { std.sys.IoError } {
         next.events.push(hemo.Event { kind: "user", text: "and now?" })
         assert next.size() < 1500 && next.left_out(2) is .None
         // In the middle of the turn there is, and it keeps the latest steps with their thinking.
-        assert hemo.compact(mut c, setup(24000), false)?
+        assert compacted(mut c, setup(24000), false)?
         let e = c.events[c.events.len() - 1].clone()
         assert e.kind == "compact" && e.from > 30 && e.prompt_tokens > 20000 && e.completion_tokens > 3000 && e.completion_tokens < 8000
         assert c.left_out(c.events.len()) is .None

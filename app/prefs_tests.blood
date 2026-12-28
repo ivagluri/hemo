@@ -9,8 +9,8 @@ test "Tab goes through every stop and round, arrows keep to a column" {
     let rows = p.rows(two(), 100)
     let at = app.Stop.Back
     let seen: Vec<app.Stop> = []
-    for _ in 0..8 { seen.push(at); at = app.next_stop(rows, at, .Next) }
-    assert seen == [app.Stop.Back, .Url, .Key, .Context(0), .Sees(0), .Context(1), .Sees(1), .Remove] && at == .Back
+    for _ in 0..9 { seen.push(at); at = app.next_stop(rows, at, .Next) }
+    assert seen == [app.Stop.Back, .Url, .Key, .Start, .Context(0), .Sees(0), .Context(1), .Sees(1), .Remove] && at == .Back
     assert app.next_stop(rows, .Sees(0), .Down) == .Sees(1) && app.next_stop(rows, .Sees(1), .Up) == .Sees(0)
     assert app.next_stop(rows, .Back, .Up) == .Back && app.next_stop(rows, .Remove, .Down) == .Remove
 }
