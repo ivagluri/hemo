@@ -1,10 +1,9 @@
 """Many chats: the list, projects, titles, deleting, models, several working at once. usage: chats.py PATH_TO_APP [KEEP_DIR]"""
 import json, os, time
 
-from harness import SHOTS, T, asked, done, dump, play
+from harness import SHOTS, T, asked, done, dump, play, settings
 
-with open(T + "/data/settings.toml", "a") as f:
-    f.write('[[provider.model]]\nid = "eyes"\nimages = true\n')
+settings({"id": "m", "context": 131072}, {"id": "eyes", "images": True})
 
 
 def rows(d, name):
@@ -75,7 +74,7 @@ try:
     d = play([
         f"pick {code}", "side Add project", "sleep 100", dump("made"), "type run pwd", "key enter", "wait", "waitname", dump("in"), f"shot {SHOTS}/e-project.png",
         "side About say hi 4", "type /move", "key enter", "sleep 50", dump("where"), "key enter", "sleep 100", "type run pwd", "key enter", "wait", dump("moved"),
-        "type /move", "key enter", "sleep 50", "type no pro", "key enter", "sleep 100", "type run pwd", "key enter", "wait", dump("out"),
+        "type /move", "key enter", "sleep 50", "type no pro", "key enter", "sleep 100", "type run pwd; touch made", "key enter", "wait", dump("out"),
         "sidemenu About say hi 4", "sleep 50", dump("menu"), "choose Rename", "sleep 50", dump("typing"), "type Renamed", f"shot {SHOTS}/g-rename.png", "key enter", "sleep 50", dump("named"),
         "sidetwice Renamed", "sleep 50", "type zzz", "key escape", "sleep 50", dump("kept"),
         "sidemenu work", "sleep 50", dump("pmenu"), "side work", "sleep 50", dump("shut"), "side work", "sidemore work", "sleep 50", dump("plus"),
@@ -91,6 +90,10 @@ try:
     assert ">Renamed" in rows(d, "named") and d["named"][0]["title"] == "Renamed"
     assert ">About run pwd" not in rows(d, "shut") and "About run pwd" not in rows(d, "shut") and d["plus"][0]["folder"] == code
 
+    # Only a chat that made something has a folder left.
+    left = os.listdir(T + "/home/Hemo")
+    assert len(left) == 1 and "say-hi-4" in left[0] and os.listdir(f"{T}/home/Hemo/{left[0]}") == ["made"], left
+
     # Deleting: the chat's own folder goes too, a project's stays. One still working is stopped first.
     ids, homes = cards(), lambda: os.listdir(T + "/home/Hemo")
     before = len(homes())
@@ -102,7 +105,7 @@ try:
     assert "Renamed" not in rows(d, "one") and d["one"][0]["title"] == "New chat" and "Trash" in d["one"][0]["notice"], d["one"][0]
     assert "About run pwd" not in rows(d, "project") and os.path.exists(code + "/keep.txt")
     assert not any("hi 5" in r for r in rows(d, "running")), rows(d, "running")
-    assert len(homes()) == before - 2 and len(os.listdir(T + "/data/trash")) == 5, (homes(), os.listdir(T + "/data/trash"))
+    assert len(homes()) == before - 1 and len(os.listdir(T + "/data/trash")) == 4, (homes(), os.listdir(T + "/data/trash"))
     for name in ("Renamed", "About run pwd", "About say hi 5"):
         assert not os.path.exists(f"{T}/data/chats/{ids[name]}") and os.path.exists(f"{T}/data/trash/{ids[name]}/log.jsonl")
 

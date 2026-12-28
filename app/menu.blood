@@ -88,6 +88,16 @@ fn State.effort_menu(s: State) -> Menu {
 /// The menu for a place in the chat, or in the message box.
 fn State.place_menu(s: State, x: f32, y: f32) -> Menu {
     let m = Menu {}
+    if s.prefs is .Some(p) {
+        if !is_field(p.focus) { return m }
+        let some = !p.box.selected().is_empty() && !(p.focus is .Key)
+        m.add_if(some, "Cut", .BoxCut)
+        m.add_if(some, "Copy", .BoxCopy)
+        m.add("Paste", .BoxPaste)
+        m.gap(0)
+        m.add_if(!p.box.text.is_empty(), "Select All", .BoxAll)
+        return m
+    }
     let top = s.box_y()
     if y >= top && y < top + s.box_h() {
         let some = !s.page.composer.selected().is_empty()

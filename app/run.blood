@@ -9,7 +9,7 @@ fn Page.hear(mut s: Page, move n: Said, root: str) -> Option<u64> {
             s.log.blocks.push(Block { kind: .Note, text: move why, failed: true })
             return .Some(count)
         }
-        .Title { .. } => {}
+        .Title { .. } | .Models { .. } => {}
         .Chat { id, folder, .. } => {
             s.chat_dir = "$root/$id"
             s.id = move id
@@ -138,7 +138,8 @@ pub fn main() -> u8 {
             }
             i += 2
         }
-        start(o)
+        // A scripted run must not touch the person's own keys.
+        if o.script.is_empty() { provide { hemo.Keyring.Keychain } { start(o) } } else { provide { hemo.Keyring.Folder("${o.script}.keys") } { start(o) } }
     }
 }
 
@@ -155,16 +156,13 @@ fn look(o: Options) -> Found needs { std.sys.Fs, std.sys.Env } {
     }
     try {
         std.sys.Fs.make_dir_all(f.boot.root)?
-        let file = "$data/settings.toml"
-        if !std.sys.Fs.exists(file)? { std.sys.write_text(file, hemo.starter_settings())? }
-        f.settings = hemo.parse_settings(std.sys.Fs.read_text(file)?)?
+        f.settings = hemo.load_settings(data)?
         f.boot.env = hemo.tool_env(f.settings)
         for p in f.settings.provider { if !p.key_env.is_empty() { f.keys.push((p.name.clone(), std.sys.Env.var(p.key_env) ?? "")) } }
         if !o.folder.is_empty() { f.folder = std.sys.Fs.resolve(o.folder)? }
     } catch {
-        hemo.BadSettings { why } => f.problem = "settings.toml: $why"
+        hemo.BadSettings { why } => f.problem = move why
         std.sys.IoError { kind, path } => f.problem = "$path: $kind"
-        std.Malformed { .. } => f.problem = "settings.toml is not valid text."
     }
     let (shelf, trouble) = load_shelf(data, home)
     if f.problem.is_empty() { f.problem = trouble }
@@ -180,7 +178,7 @@ fn look(o: Options) -> Found needs { std.sys.Fs, std.sys.Env } {
 }
 
 fn start(o: Options) -> u8
-    needs { http.Client, hemo.Sandbox, std.tasks.Tasks, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Stdio, ui.WindowHost, Shim, Wake } {
+    needs { http.Client, hemo.Sandbox, std.tasks.Tasks, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Stdio, ui.WindowHost, Shim, Wake, hemo.Keyring } {
     // A scripted run draws off screen, so it never takes the keyboard from the person at the computer.
     // Video frames don't draw off screen, so `--panel yes` uses a panel that can't take focus or the mouse.
     let mode: ui.SurfaceMode = if o.script.is_empty() { .Standard { min_w_pt: 420.0, min_h_pt: 300.0 } } else if o.panel {
@@ -204,9 +202,10 @@ fn start(o: Options) -> u8
     s.show(move first)
     s.resize(W, H)
     if !o.resume.is_empty() { s.open_chat(b.root, o.resume) }
+    if found.settings.provider.is_empty() && found.problem.is_empty() { s.page.log.push(Block { kind: .Note, text: NO_MODEL }) }
     if !found.problem.is_empty() { s.page.log.push(Block { kind: .Note, text: found.problem.clone(), failed: true }) }
     let script = if o.script.is_empty() { Script {} } else { Script.load(o.script) }
-    let jobs = std.sync.Channel.new<Job>(0)
+    let jobs = std.sync.Channel.new<Work>(0)
     defer std.sync.Channel.release(move jobs)
     let ticks = std.sync.Channel.new<u64>(0)
     defer std.sync.Channel.release(move ticks)
@@ -239,6 +238,10 @@ fn State.news(mut s: State, move n: News, reach: Reach) -> Option<u64> needs { s
         c.named = true
         s.keep_card(c)
         s.each_page(id) { mut p => p.title = title.clone() }
+        return .None
+    }
+    if what is .Models { provider, got } {
+        s.hear_models(provider, got)
         return .None
     }
     let made: Option<(str, str, str)> = if what is .Chat { id, folder, own } { .Some((id.clone(), folder.clone(), own.clone())) } else { .None }
@@ -283,19 +286,28 @@ fn Page.outline(p: Page) -> Page {
     Page { key: p.key, id: p.id.clone(), title: p.title.clone(), project: p.project.clone(), model: p.model.clone(), effort: p.effort.clone(), doomed: p.doomed }
 }
 
+priv const SPIN_NS: u64 = 120000000
+
+pub const NO_MODEL: str = "No model is set up yet. ⌘, opens the settings, where you can add a server."
+
+/// A provider's key from the environment, or `""`.
+fn State.env_key(s: State, provider: str) -> str {
+    for (name, value) in s.keys { if name == provider { return value.clone() } }
+    ""
+}
+
 /// Sends the page's waiting message to the engine.
-fn State.launch(mut s: State, t: Outgoing, jobs: std.sync.Channel<Job>, ticks: std.sync.Channel<u64>, flags: Vec<std.sync.Atomic<u64>>) needs { std.sys.Fs } {
+fn State.launch(mut s: State, t: Outgoing, jobs: std.sync.Channel<Work>, ticks: std.sync.Channel<u64>, flags: Vec<std.sync.Atomic<u64>>) needs { std.sys.Fs } {
     s.page.log.push(Block { kind: .User, text: t.text.clone(), pictures: t.pictures.clone() })
     s.scroll_to(1.0e9)
     let row: Option<(hemo.ProviderRow, hemo.ModelRow)> = try s.settings.find(s.page.model)
     let .Some((provider, model)) = row else {
-        s.page.log.push(Block { kind: .Note, text: if s.page.model.is_empty() { "No model is set up yet. Add a server and its models to ${s.short_path(s.shelf.data)}/settings.toml, then open Hemo again." } else { "There is no model \"${s.page.model}\" in the settings. /model chooses another." }, failed: true })
+        s.page.log.push(Block { kind: .Note, text: if s.page.model.is_empty() { NO_MODEL } else { "There is no model \"${s.page.model}\" in the settings. /model chooses another." }, failed: true })
         s.scroll_to(1.0e9)
         return
     }
     if s.page.id.is_empty() { s.page.title = first_title(t.text, if t.pictures.is_empty() { "New chat" } else { file_name(t.pictures[0]) }) }
-    let key = ""
-    for (name, value) in s.keys { if name == provider.name { key = value.clone() } }
+    let key = s.env_key(provider.name)
     // A flag no other running chat has.
     let flag = s.next_key % FLAGS
     s.next_key += 1
@@ -309,10 +321,15 @@ fn State.launch(mut s: State, t: Outgoing, jobs: std.sync.Channel<Job>, ticks: s
     flags[flag].store(0, .Release)
     s.page.flag = flag
     s.page.running = true
-    let _ = jobs.try_send(Job {
+    s.settle()
+    let own = match s.card(s.page.id) { .Some(c) => c.own_folder.clone(), .None => "" }
+    let taken: Vec<str> = []
+    for c in s.shelf.chats { if !c.own_folder.is_empty() { taken.push(c.own_folder.clone()) } }
+    let _ = jobs.try_send(.Message(Job {
+        own, taken
         page: s.page.key, flag, id: s.page.id.clone(), text: t.text.clone(), pictures: t.pictures.clone(), folder: s.page.folder.clone(), full: s.page.full
         provider: provider.clone(), model: model.clone(), effort: s.page.effort.clone(), key
-    })
+    }))
     let _ = ticks.try_send(1)
 }
 
@@ -327,8 +344,8 @@ fn State.resize(mut s: State, w: f32, h: f32) needs { std.sys.Fs } {
     s.settle()
 }
 
-fn window_loop(mut sh: ui.Window, mut s: State, b: Boot, mut script: Script, jobs: std.sync.Channel<Job>, ticks: std.sync.Channel<u64>, news: std.sync.Channel<News>, flags: Vec<std.sync.Atomic<u64>>, slot: Option<ui.ExternalSlot>) -> u8
-    needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, ui.WindowHost, Shim } {
+fn window_loop(mut sh: ui.Window, mut s: State, b: Boot, mut script: Script, jobs: std.sync.Channel<Work>, ticks: std.sync.Channel<u64>, news: std.sync.Channel<News>, flags: Vec<std.sync.Atomic<u64>>, slot: Option<ui.ExternalSlot>) -> u8
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, ui.WindowHost, Shim, hemo.Keyring } {
     let w = ui.Scene.open<Msg>(512, W, H)
     let no_event = ui.engine.HostEvent { kind: 0, mods: 0, a: 0, b: 0, t_ns: 0 }
     let ev: buf<ui.engine.HostEvent> = std.buf.filled<ui.engine.HostEvent>(64, no_event)
@@ -341,16 +358,25 @@ fn window_loop(mut sh: ui.Window, mut s: State, b: Boot, mut script: Script, job
     let scripted = !script.steps.is_empty()
     loop {
         let playing = match s.film { .Some(f) => f.playing || !f.shown, .None => false }
-        let wait: u64 = if s.wants.waiting() || s.menu is .Some(_) || !s.toggles.is_empty() { 0 } else if playing { 6 } else if scripted { 15 } else if s.notice.is_empty() { 2000 } else { 200 }
+        let wait: u64 = if s.wants.waiting() || s.menu is .Some(_) || !s.toggles.is_empty() { 0 } else if playing { 6 } else if scripted { 15 } else if s.waiting() { 60 } else if s.notice.is_empty() { 2000 } else { 200 }
         let open = {
             let into: [ui.engine.HostEvent] = std.buf.slice_mut<ui.engine.HostEvent>(mut ev, 0, 64)
             sh.poll_inputs_with(wait, mut into, mut w, mut s, text, draw, on)
         }
-        if !open { return 0 }
+        if !open {
+            s.pref_flush()
+            return 0
+        }
         let now = std.perf.now_ns()
         let vp = w.vp()
         if vp.w != s.win_w || vp.h != s.view_h {
             s.resize(vp.w, vp.h)
+            w.invalidate()
+        }
+
+        let turn = now / SPIN_NS
+        if s.waiting() && turn != s.spin {
+            s.spin = turn
             w.invalidate()
         }
 
@@ -406,7 +432,7 @@ fn window_loop(mut sh: ui.Window, mut s: State, b: Boot, mut script: Script, job
         }
         if wants.paste {
             let got = if scripted { Option.Some(script.clip.clone()) } else { sh.clipboard_read() }
-            if got is .Some(t) { if s.renaming is .Some(_) { s.rename_text(t) } else if s.picker is .Some(_) { s.pick_text(t) } else { s.page.composer.insert(t) } }
+            if got is .Some(t) { if s.renaming is .Some(_) { s.rename_text(t) } else if s.prefs is .Some(_) { s.pref_text(t) } else if s.picker is .Some(_) { s.pick_text(t) } else { s.page.composer.insert(t) } }
             s.follow_caret()
             s.settle()
             w.invalidate()
@@ -422,6 +448,12 @@ fn window_loop(mut sh: ui.Window, mut s: State, b: Boot, mut script: Script, job
         for a in move wants.acts {
             s.act(move a, reach, flags)
             w.invalidate()
+        }
+        if std.mem.take(mut s.wants.read) is .Some(i) && i < s.settings.provider.len() {
+            let provider = s.settings.provider[i].clone()
+            let key = s.env_key(provider.name)
+            let _ = jobs.try_send(.Models { provider, key })
+            let _ = ticks.try_send(1)
         }
         // Shown here, between frames, because it waits for the choice. Other chats go on working.
         if !scripted && std.mem.take(mut s.menu) is .Some(m) && !m.items.is_empty() {

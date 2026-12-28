@@ -39,6 +39,16 @@ class H(BaseHTTPRequestHandler):
     def event(self, delta, finish=None):
         self.chunk("data: " + json.dumps({"choices": [{"index": 0, "delta": delta, "finish_reason": finish}]}, ensure_ascii=False) + "\n\n")
 
+    def do_GET(self):
+        with open(sys.argv[1] + ".get", "a") as f:
+            f.write(json.dumps({"path": self.path, "auth": self.headers.get("Authorization")}) + "\n")
+        ok = self.path == "/v1/models"
+        body = json.dumps({"object": "list", "data": [{"id": "m"}, {"id": "org/eyes"}]} if ok else {"error": {"message": "No such page."}}).encode()
+        self.send_response(200 if ok else 404)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         with open(sys.argv[1], "a") as f:

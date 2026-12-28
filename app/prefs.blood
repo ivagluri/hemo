@@ -1,0 +1,471 @@
+/// The settings screen: servers, their models, and the way to the system prompt. It is one list of
+/// cells, from which drawing, clicks, the Tab order and the test dump all follow.
+namespace app
+
+/// Something the keyboard can stop at. Models are counted within the provider shown.
+@derive(Copy, Eq, Show)
+pub enum Stop { Back, Provider(u64), Add, Prompt, Url, Key, Context(u64), Sees(u64), Remove }
+
+pub struct Cell { pub col: u64, pub text: str, pub tone: Tone = .Text, pub stop: Option<Stop> = .None, pub cols: u64 = 0 }
+
+pub struct Prefs {
+    /// The provider being edited, or `.None` for the first screen.
+    pub at: Option<u64> = .None
+    pub focus: Stop = .Add
+    /// The text being edited, when `focus` is a field, and what it was.
+    pub box: Composer = Composer {}
+    pub before: str = ""
+    /// What was typed in a field that could not take it, and why.
+    pub refused: Option<(Stop, str)> = .None
+    pub why: str = ""
+    pub reading: bool = false
+    pub read_problem: str = ""
+    /// The models the server said it has, once it has answered.
+    pub server: Option<Vec<str>> = .None
+    /// Remove was pressed once.
+    pub sure: bool = false
+    pub scroll: f32 = 0.0
+}
+
+/// A change to the settings, made by the loop because it writes to disk.
+pub enum Change { Text { provider: u64, stop: Stop, text: str }, Press(Stop) }
+
+priv const PREF_LINE: f32 = 26.0
+/// Where the fields start.
+priv const FIELD: u64 = 10
+priv const SIZE_COLS: u64 = 10
+
+fn is_field(s: Stop) -> bool { s is .Url | .Key | .Context(_) }
+
+fn field_text(s: hemo.Settings, at: Option<u64>, stop: Stop) -> str {
+    let .Some(i) = at else { return "" }
+    if i >= s.provider.len() { return "" }
+    match stop {
+        .Url => s.provider[i].base_url.clone()
+        .Context(k) => if k < s.provider[i].model.len() && s.provider[i].model[k].context > 0 { "${s.provider[i].model[k].context}" } else { "" }
+        _ => ""
+    }
+}
+
+/// The screen as rows of cells, for a window `cols` wide.
+pub fn Prefs.rows(p: Prefs, s: hemo.Settings, cols: u64) -> Vec<Vec<Cell>> {
+    let out: Vec<Vec<Cell>> = []
+    let .Some(i) = p.at else {
+        out.push([Cell { col: 0, text: "Servers", tone: .Head }])
+        for k in 0..s.provider.len() {
+            let x: view hemo.ProviderRow = s.provider[k]
+            let n = x.model.len()
+            out.push([
+                Cell { col: 2, text: cut(x.name, 24), tone: .Bold, stop: .Some(.Provider(k)), cols: cols - 4 }
+                Cell { col: 28, text: "${x.base_url}  ·  $n ${if n == 1 { "model" } else { "models" }}", tone: .Dim }
+            ])
+        }
+        out.push([Cell { col: 2, text: "+ Add a server", tone: .Title, stop: .Some(.Add), cols: cols - 4 }])
+        out.push([])
+        out.push([Cell { col: 0, text: "System prompt", tone: .Head }])
+        out.push([Cell { col: 2, text: "Edit the system prompt", stop: .Some(.Prompt), cols: cols - 4 }])
+        return out
+    }
+    if i >= s.provider.len() { return out }
+    let x: view hemo.ProviderRow = s.provider[i]
+    let wide = std.num.clamp(cols - std.num.min(cols, FIELD + 1), 10, 64)
+    out.push([Cell { col: 0, text: "‹ All settings", tone: .Link, stop: .Some(.Back), cols: 14 }])
+    out.push([])
+    let hint = x.base_url.is_empty()
+    out.push([Cell { col: 0, text: "Address", tone: .Dim }, Cell { col: FIELD, text: if hint { "http://127.0.0.1:8000/v1" } else { x.base_url.clone() }, tone: if hint { .Dim } else { .Text }, stop: .Some(.Url), cols: wide }])
+    let about = if !x.key_command.is_empty() { "Kept safe. Type to replace it." } else if !x.key_env.is_empty() { "From the variable ${x.key_env}. Type to replace it." } else { "Only if the server needs one" }
+    out.push([Cell { col: 0, text: "API key", tone: .Dim }, Cell { col: FIELD, text: about, tone: .Dim, stop: .Some(.Key), cols: wide }])
+    out.push([Cell { col: FIELD, text: p.why.clone(), tone: .Warn }])
+    // Room for the context size and the last column.
+    let ids: u64 = 10
+    for m in x.model { ids = std.num.max(ids, text_cols(m.id)) }
+    ids = std.num.min(ids, std.num.clamp(cols - std.num.min(cols, SIZE_COLS + 18), 10, 60))
+    let size = ids + 2
+    let sees = size + SIZE_COLS + 2
+    out.push([Cell { col: 0, text: "Models", tone: .Head }, Cell { col: size, text: "Context", tone: .Dim }, Cell { col: sees, text: "Sees pictures", tone: .Dim }])
+    for k in 0..x.model.len() {
+        let m: view hemo.ModelRow = x.model[k]
+        let gone = match p.server { .Some(have) => !have.contains(m.id), .None => false }
+        let row: Vec<Cell> = [
+            Cell { col: 0, text: cut(m.id, ids), tone: if gone { .Dim } else { .Text } }
+            Cell { col: size, text: if m.context > 0 { "${m.context}" } else { "not set" }, tone: if m.context > 0 { .Text } else { .Dim }, stop: .Some(.Context(k)), cols: SIZE_COLS }
+            Cell { col: sees, text: if m.images { "[x]" } else { "[ ]" }, stop: .Some(.Sees(k)), cols: 3 }
+        ]
+        if gone { row.push(Cell { col: sees + 5, text: "not on the server", tone: .Warn }) }
+        out.push(move row)
+    }
+    let state = if p.reading { "Asking the server…" } else if !p.read_problem.is_empty() { p.read_problem.clone() } else if p.server is .Some(have) && have.is_empty() { "The server has no models." } else { "" }
+    // A server's own words can be long, so they get lines of their own.
+    if !state.is_empty() { for l in lines_of(state, std.num.max(cols, 10)) { out.push([Cell { col: 0, text: state[l.start..l.end].clone(), tone: if p.reading { .Dim } else { .Warn } }]) } }
+    out.push([])
+    out.push([Cell { col: 0, text: if p.sure { "Press again to remove it, and its key" } else { "Remove this server" }, tone: .Removed, stop: .Some(.Remove), cols: 38 }])
+    out
+}
+
+/// Tab and Shift-Tab, and the arrows.
+@derive(Copy, Eq)
+pub enum Way { Next, Back, Up, Down }
+
+pub fn next_stop(rows: Vec<Vec<Cell>>, from: Stop, way: Way) -> Stop {
+    let down = way is .Next | .Down
+    let all: Vec<(Stop, u64, u64)> = []
+    let here: u64 = 0
+    for r in 0..rows.len() {
+        for c in rows[r] {
+            if c.stop is .Some(st) {
+                if st == from { here = all.len() }
+                all.push((st, r, c.col))
+            }
+        }
+    }
+    let n = all.len()
+    if n == 0 { return from }
+    let (_, row, col) = all[here]
+    if way is .Next | .Back { return all[if down { (here + 1) % n } else { (here + n - 1) % n }].0 }
+    // The nearest row that way, and in it the last stop that starts no further right.
+    let best: Option<u64> = .None
+    for k in 0..n {
+        let (_, r, c) = all[k]
+        if (down && r <= row) || (!down && r >= row) { continue }
+        let better = match best {
+            .None => true
+            .Some(b) => {
+                let (_, br, _) = all[b]
+                if r == br { c <= col } else if down { r < br } else { r > br }
+            }
+        }
+        if better { best = .Some(k) }
+    }
+    match best { .Some(b) => all[b].0, .None => from }
+}
+
+fn State.pref_cols(s: State) -> u64 { std.num.max(((s.view_w - PAD * 2.0) / s.char_w).to_u64(), 20) }
+fn State.pref_max(s: State, rows: u64) -> f32 { std.num.max(rows.to_f32() * PREF_LINE + 24.0 - (s.view_h - TOP), 0.0) }
+
+/// Moves to a stop. What was typed in the field being left is saved.
+fn State.pref_go(mut s: State, to: Stop) {
+    let .Some(p) = std.mem.take(mut s.prefs) else { return }
+    s.pref_keep(p)
+    p.focus = to
+    p.sure = p.sure && to is .Remove
+    p.before = field_text(s.settings, p.at, to)
+    p.box = Composer { text: p.before.clone(), cols: 100000 }
+    if p.refused is .Some(r) && r.0 == to { p.box.text = r.1.clone() }
+    p.box.select_all()
+    let rows = p.rows(s.settings, s.pref_cols())
+    for r in 0..rows.len() {
+        for c in rows[r] {
+            if c.stop is .Some(st) && st == to {
+                let y = r.to_f32() * PREF_LINE
+                p.scroll = std.num.clamp(p.scroll, std.num.max(y + PREF_LINE * 2.0 + 12.0 - (s.view_h - TOP), 0.0), y)
+            }
+        }
+    }
+    s.prefs = .Some(move p)
+}
+
+/// Asks the loop to save the field being edited, if it was changed.
+fn State.pref_keep(mut s: State, p: Prefs) {
+    if !is_field(p.focus) || p.box.text == p.before { return }
+    if p.at is .Some(i) { s.wants.acts.push(.Pref(.Text { provider: i, stop: p.focus, text: p.box.text.clone() })) }
+}
+
+fn State.pref_key(mut s: State, key: ui.KeyIn, m: ui.Mods) {
+    let .Some(p) = s.prefs.clone() else { return }
+    let focus = p.focus
+    let field = is_field(focus)
+    match key {
+        .Escape => {
+            // Out of a provider first, then out of the settings.
+            s.pref_go(focus)
+            s.wants.acts.push(if p.at is .Some(_) { .Pref(.Press(.Back)) } else { .Settings })
+        }
+        .Tab | .Up | .Down => s.pref_go(next_stop(p.rows(s.settings, s.pref_cols()), focus, if key is .Up { .Up } else if key is .Down { .Down } else if m.shift { .Back } else { .Next }))
+        .Enter if field => s.pref_go(next_stop(p.rows(s.settings, s.pref_cols()), focus, .Next))
+        .Enter | .Space if !field => s.wants.acts.push(.Pref(.Press(focus)))
+        .Left | .Right if !field => s.pref_go(next_stop(p.rows(s.settings, s.pref_cols()), focus, if key is .Right { .Next } else { .Back }))
+        _ => if field {
+            let .Some(q) = std.mem.take(mut s.prefs) else { return }
+            let ch = match key { .Char { ch } if m.cmd => letter(ch), _ => "" }
+            // A key being typed can't be copied back out.
+            let open = !(focus is .Key) && !q.box.selected().is_empty()
+            match ch {
+                "a" => q.box.select_all()
+                "c" => if open { s.wants.copy = .Some(q.box.selected()) }
+                "x" => if open {
+                    s.wants.copy = .Some(q.box.selected())
+                    q.box.delete(.Left)
+                }
+                "v" => s.wants.paste = true
+                "z" => if m.shift { q.box.redo_step() } else { q.box.undo_step() }
+                _ => { let _ = edit_key(mut q.box, key, m) }
+            }
+            s.prefs = .Some(move q)
+        }
+    }
+}
+
+fn State.pref_text(mut s: State, text: str) {
+    let .Some(p) = std.mem.take(mut s.prefs) else { return }
+    p.box.preedit = ""
+    if is_field(p.focus) { p.box.insert(text.replace("\n", " ").trim_end().clone()) }
+    s.prefs = .Some(move p)
+}
+
+fn State.pref_press(mut s: State, x: f32, y: f32, clicks: u32, shift: bool) {
+    let .Some(p) = s.prefs.clone() else { return }
+    if y < 0.0 { return }
+    let row = ((y + p.scroll) / PREF_LINE).to_u64()
+    let rows = p.rows(s.settings, s.pref_cols())
+    if row >= rows.len() { return }
+    let col = (x - PAD) / s.char_w
+    for c in rows[row] {
+        let .Some(st) = c.stop else { continue }
+        if col < c.col.to_f32() - 0.5 || col > (c.col + c.cols).to_f32() + 0.5 { continue }
+        let same = st == p.focus
+        if !same { s.pref_go(st) }
+        if !is_field(st) { s.wants.acts.push(.Pref(.Press(st))) } else if same {
+            let .Some(q) = std.mem.take(mut s.prefs) else { return }
+            q.box.press(col - c.col.to_f32() + rename_skip(q.box, c.cols).to_f32(), 0.0, clicks, shift)
+            s.prefs = .Some(move q)
+        }
+        return
+    }
+}
+
+fn draw_prefs(s: State, p: Prefs, mut v: ui.View<Msg>) {
+    v.col("prefs", ui.Box { h: .Fixed(s.view_h - TOP), style: v.style(ui.Style { clip_children: true }) }) { mut v =>
+        let rows = p.rows(s.settings, s.pref_cols())
+        for r in 0..rows.len() {
+            let y = r.to_f32() * PREF_LINE - p.scroll
+            if y + PREF_LINE < 0.0 || y > s.view_h { continue }
+            for c in rows[r] {
+                let x = PAD + c.col.to_f32() * s.char_w
+                let w = c.cols.to_f32() * s.char_w
+                let on = c.stop is .Some(st) && st == p.focus
+                let field = c.stop is .Some(st) && is_field(st)
+                if on && !field { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: x - 5.0, y: y + 1.0, w: w + 10.0, h: PREF_LINE - 2.0 }, fill: side_pick() }) }
+                if field {
+                    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: x - 5.0, y: y + 2.0, w: w + 10.0, h: PREF_LINE - 4.0 }, fill: side_hover() })
+                    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: x - 5.0, y: y + PREF_LINE - 3.0, w: w + 10.0, h: 1.0 }, fill: if on { caret_color() } else { rule_color() } })
+                }
+                let put = SideText { y: y + 3.0, char_w: s.char_w, size: PT, w: s.view_w }
+                let bad: Option<str> = if p.refused is .Some(r) && c.stop is .Some(st) && r.0 == st { .Some(r.1.clone()) } else { .None }
+                if on && field { draw_line(p.box, put, x, c.cols, p.focus is .Key, mut v) } else if bad is .Some(t) { put.text(mut v, cut(if c.stop is .Some(.Key) { "•".repeat(text_cols(t)) } else { t }, c.cols), x, .Removed) } else {
+                    put.text(mut v, if field { cut(c.text, c.cols) } else { c.text.clone() }, x, c.tone)
+                }
+            }
+        }
+        v.spacer("room", .Fill, .Fixed(1.0))
+    }
+}
+
+// Making the changes.
+
+fn State.keep_settings(mut s: State) needs { std.sys.Fs } {
+    let saved = try hemo.save_settings(s.shelf.data, s.settings)
+    if saved is .Err(e) { s.say = .Some("Could not save the settings: ${e.kind}") }
+}
+
+fn State.open_prefs(mut s: State) {
+    if !s.may_drop_edits() { return }
+    if s.editing() { s.close_prompt() }
+    s.picker = .None
+    s.prefs = .Some(Prefs { focus: if s.settings.provider.is_empty() { .Add } else { .Provider(0) } })
+}
+
+/// Closes the settings, first saving the field being edited.
+fn State.close_prefs(mut s: State) needs { std.sys.Fs, std.sys.Clock, hemo.Keyring } {
+    if s.prefs is .None { return }
+    s.pref_flush()
+    s.drop_blank()
+    s.prefs = .None
+}
+
+/// Saves what is typed but not saved yet, for when the screen or the app is about to go.
+fn State.pref_flush(mut s: State) needs { std.sys.Fs, std.sys.Clock, hemo.Keyring } {
+    if s.prefs is .Some(p) { s.pref_keep(p) }
+    for a in std.mem.take(mut s.wants.acts) { if a is .Pref(.Text { .. }) && a is .Pref(c) { s.change(c) } else { s.wants.acts.push(a.clone()) } }
+}
+
+/// Forgets servers that were added and never filled in.
+fn State.drop_blank(mut s: State) needs { std.sys.Fs, hemo.Keyring } {
+    let i = s.settings.provider.len()
+    let some = false
+    while i > 0 {
+        i -= 1
+        if !s.settings.provider[i].base_url.is_empty() || !s.settings.provider[i].model.is_empty() { continue }
+        s.remove_provider(i)
+        some = true
+    }
+    if some { s.keep_settings() }
+}
+
+fn State.remove_provider(mut s: State, i: u64) needs { hemo.Keyring } {
+    let gone: Option<hemo.ProviderRow> = try s.settings.provider.remove(i)
+    if gone is .Some(x) && !x.key_command.is_empty() { hemo.Keyring.forget(x.key_command) }
+}
+
+fn State.change(mut s: State, c: Change) needs { std.sys.Fs, std.sys.Clock, hemo.Keyring } {
+    match c {
+        .Text { provider, stop, text } => {
+            if provider >= s.settings.provider.len() { return }
+            let why = s.set_field(provider, stop, text.trim().clone())
+            if s.prefs is .Some(p) {
+                let q = p.clone()
+                q.why = why.clone()
+                q.refused = if why.is_empty() { .None } else { .Some((stop, text.clone())) }
+                s.prefs = .Some(q)
+            }
+            if why.is_empty() {
+                s.keep_settings()
+                if stop is .Url | .Key { s.read_models(provider) }
+            }
+        }
+        .Press(stop) => s.pref_act(stop)
+    }
+}
+
+/// Puts a typed value into the settings, or says why it can't be.
+fn State.set_field(mut s: State, i: u64, stop: Stop, text: str) -> str needs { std.sys.Clock, hemo.Keyring } {
+    match stop {
+        .Url => {
+            let url = hemo.clean_url(text)
+            if !hemo.is_safe_url(url) { return if url.is_empty() { "A server needs an address." } else { "Addresses must use https. Plain http is only for this computer and the local network." } }
+            if s.settings.provider[i].name.is_empty() { s.settings.provider[i].name = s.free_name(url) }
+            s.settings.provider[i].base_url = url
+        }
+        .Key => {
+            if text.is_empty() { return "" }
+            match hemo.keep_key(s.settings.provider[i].name, text, (std.sys.Clock.wall().ns / 1000).to_u64()) {
+                .Ok(command) => {
+                    let old = std.mem.replace(mut s.settings.provider[i].key_command, command)
+                    if !old.is_empty() { hemo.Keyring.forget(old) }
+                    s.settings.provider[i].key_env = ""
+                }
+                .Err(why) => return why
+            }
+        }
+        .Context(k) => {
+            let .Some(n) = hemo.parse_size(text) else { return "Write the context as a number of tokens, such as 131072 or 128k." }
+            if k < s.settings.provider[i].model.len() { s.settings.provider[i].model[k].context = n }
+        }
+        _ => {}
+    }
+    ""
+}
+
+/// A name for a new server: its host and port, with a number if another has that.
+fn State.free_name(s: State, url: str) -> str {
+    let host = url.split("://")[1].split("/")[0].clone()
+    for n in 1..1000u64 {
+        let name = if n == 1 { host.clone() } else { "$host $n" }
+        let taken = false
+        for x in s.settings.provider { if x.name == name { taken = true } }
+        if !taken { return name }
+    }
+    host
+}
+
+fn State.pref_act(mut s: State, stop: Stop) needs { std.sys.Fs, hemo.Keyring } {
+    let .Some(p) = s.prefs.clone() else { return }
+    let at = p.at ?? 0
+    match stop {
+        .Prompt => { s.prefs = .None; s.wants.acts.push(.Prompt); return }
+        .Provider(k) => s.open_provider(k)
+        .Add => {
+            s.settings.provider.push(hemo.ProviderRow { name: "", base_url: "" })
+            s.open_provider(s.settings.provider.len() - 1)
+        }
+        .Back => {
+            let was = s.settings.provider.len()
+            s.drop_blank()
+            s.prefs = .Some(Prefs { focus: if s.settings.provider.is_empty() || s.settings.provider.len() < was { .Add } else { .Provider(at) } })
+        }
+        _ => {}
+    }
+    if p.at is .None || at >= s.settings.provider.len() { return }
+    match stop {
+        .Sees(k) => if k < s.settings.provider[at].model.len() {
+            s.settings.provider[at].model[k].images = !s.settings.provider[at].model[k].images
+            s.keep_settings()
+        }
+        .Remove => {
+            if !p.sure {
+                let q = p.clone()
+                q.sure = true
+                s.prefs = .Some(q)
+                return
+            }
+            s.remove_provider(at)
+            s.keep_settings()
+            s.prefs = .Some(Prefs {})
+        }
+        _ => {}
+    }
+}
+
+fn State.open_provider(mut s: State, i: u64) {
+    if i >= s.settings.provider.len() { return }
+    s.prefs = .Some(Prefs { at: .Some(i), focus: .Url })
+    s.pref_go(.Url)
+    s.read_models(i)
+}
+
+/// Asks the loop to read a provider's models from its server.
+fn State.read_models(mut s: State, i: u64) {
+    if s.settings.provider[i].base_url.is_empty() { return }
+    s.wants.read = .Some(i)
+    if s.prefs is .Some(p) && p.at == .Some(i) {
+        let q = p.clone()
+        q.reading = true
+        q.read_problem = ""
+        s.prefs = .Some(q)
+    }
+}
+
+/// Takes in a server's answer, unless the provider has changed since it was asked.
+fn State.hear_models(mut s: State, asked: hemo.ProviderRow, got: Result<Vec<str>, str>) needs { std.sys.Fs } {
+    for i in 0..s.settings.provider.len() {
+        let x: view hemo.ProviderRow = s.settings.provider[i]
+        if x.base_url != asked.base_url || x.key_command != asked.key_command || x.name != asked.name { continue }
+        if got is .Ok(ids) {
+            s.settings.provider[i].add_models(ids)
+            s.keep_settings()
+            if s.page.model.is_empty() { s.first_model() }
+        }
+        if s.prefs is .Some(p) && p.at == .Some(i) {
+            let q = p.clone()
+            q.reading = false
+            match got {
+                .Ok(ids) => q.server = .Some(ids.clone())
+                .Err(why) => q.read_problem = why.clone()
+            }
+            s.prefs = .Some(q)
+        }
+    }
+}
+
+/// With no model chosen yet, chooses the first there is.
+fn State.first_model(mut s: State) needs { std.sys.Fs } {
+    for x in s.settings.provider {
+        for m in x.model {
+            s.page.model = "${x.name}/${m.id}"
+            s.shelf.choices.model = s.page.model.clone()
+            s.model_changed()
+            return
+        }
+    }
+}
+
+fn State.pref_scroll(mut s: State, dy: f32) {
+    let .Some(p) = std.mem.take(mut s.prefs) else { return }
+    p.scroll = std.num.clamp(p.scroll + dy, 0.0, s.pref_max(p.rows(s.settings, s.pref_cols()).len()))
+    s.prefs = .Some(move p)
+}
+
+fn State.pref_compose(mut s: State, text: str) {
+    let .Some(p) = std.mem.take(mut s.prefs) else { return }
+    if is_field(p.focus) { p.box.preedit = text.clone() }
+    s.prefs = .Some(move p)
+}

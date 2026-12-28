@@ -13,9 +13,26 @@ test "folder names come from the message, without anything unsafe" {
 
 test "a taken folder name gets a number" {
     provide { std.sys.MemFs } {
-        assert app.new_folder("/h/Hemo", "2026-12-28", "hi")? == "/h/Hemo/2026-12-28-hi"
-        assert app.new_folder("/h/Hemo", "2026-12-28", "hi")? == "/h/Hemo/2026-12-28-hi-2"
-        assert app.new_folder("/h/Hemo", "2026-12-28", "//")? == "/h/Hemo/2026-12-28"
-        assert app.new_folder("/h/Hemo", "2026-12-28", "hello? (a & b); 日本")? == "/h/Hemo/2026-12-28-hello-a-b-日本"
+        assert app.new_folder("/h/Hemo", "2026-12-28", "hi", [])? == "/h/Hemo/2026-12-28-hi"
+        assert app.new_folder("/h/Hemo", "2026-12-28", "hi", [])? == "/h/Hemo/2026-12-28-hi-2"
+        assert app.new_folder("/h/Hemo", "2026-12-28", "//", [])? == "/h/Hemo/2026-12-28"
+        assert app.new_folder("/h/Hemo", "2026-12-28", "hello? (a & b); 日本", [])? == "/h/Hemo/2026-12-28-hello-a-b-日本"
+    }
+}
+
+test "an empty folder goes, but its name stays taken and one with a file is kept" {
+    provide { std.sys.MemFs } {
+        let a = app.new_folder("/h/Hemo", "2026-12-28", "hi", [])?
+        app.tidy(a, "/h")
+        assert !std.sys.Fs.exists(a)?
+        let b = app.new_folder("/h/Hemo", "2026-12-28", "hi", [a.clone()])?
+        assert b == "$a-2"
+        std.sys.write_text("$b/made.txt", "x")?
+        app.tidy(b, "/h")
+        assert std.sys.Fs.exists("$b/made.txt")?
+        std.sys.Fs.make_dir_all("/h/code")?
+        app.tidy("/h/code", "/h")
+        app.tidy("", "/h")
+        assert std.sys.Fs.exists("/h/code")?
     }
 }

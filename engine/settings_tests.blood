@@ -1,27 +1,64 @@
 namespace hemo.settings_tests
 
-test "the starter settings are blank, and work once filled in" {
-    let blank = hemo.parse_settings(hemo.starter_settings())?
-    assert blank.provider.is_empty() && blank.default_model.is_empty()
-    let filled = ""
-    for l in hemo.starter_settings().lines() {
-        if l.starts_with("# [") || (l.starts_with("# ") && l.contains(" = ")) { filled.push("${l[2..l.len()]}\n") }
+const OLD: str = "default_model = 'local/org/m'\n# a note\n[[provider]]\nname = 'local'\nbase_url = 'http://127.0.0.1:8000/v1'\nkey_command = 'echo k'\n[[provider.model]]\nid = 'org/m'\ncontext = 32768\n"
+
+test "settings.toml is read once, then the app's own file counts" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/d")?
+        assert hemo.load_settings("/d")?.provider.is_empty()
+        std.sys.write_text("/d/settings.toml", OLD)?
+        let s = hemo.load_settings("/d")?
+        let (p, m) = s.find(s.default_model)?
+        assert p.name == "local" && p.key_command == "echo k" && m.context == 32768 && !m.images
+        s.provider[0].name = "mine"
+        hemo.save_settings("/d", s)?
+        std.sys.write_text("/d/settings.toml", "a = ")?
+        assert hemo.load_settings("/d")?.provider[0].name == "mine"
+        assert (try s.find("mine/none")).is_err() && (try s.find("bare")).is_err()
     }
-    let s = hemo.parse_settings(filled)?
-    let (p, m) = s.find(s.default_model)?
-    assert p.name == "local" && m.context == 32768 && !m.images
-    assert (try s.find("local/none")).is_err() && (try s.find("bare")).is_err()
 }
 
 test "mistakes name the problem" {
-    assert (try hemo.parse_settings("a = ")) is .Err(e) && e.why.contains("line 1")
-    assert (try hemo.parse_settings("[[provider]]\nname = 'x'\n")).is_err()
+    assert (try hemo.parse_toml("a = ")) is .Err(e) && e.why.contains("line 1")
+    assert (try hemo.parse_toml("[[provider]]\nname = 'x'\n")).is_err()
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/d")?
+        std.sys.write_text("/d/settings.json", "{")?
+        assert (try hemo.load_settings("/d")) is .Err(e) && e.why.contains("settings.json")
+    }
+}
+
+test "what a person types is made whole" {
+    assert hemo.clean_url(" 127.0.0.1:8000/v1/ ") == "http://127.0.0.1:8000/v1"
+    assert hemo.clean_url("api.example.com/v1") == "https://api.example.com/v1"
+    assert hemo.clean_url("http://api.example.com") == "http://api.example.com" && hemo.clean_url(" ") == ""
+    assert hemo.parse_size("128k") == .Some(131072) && hemo.parse_size("1M") == .Some(1048576) && hemo.parse_size("131,072") == .Some(131072)
+    assert hemo.parse_size("") == .Some(0) && hemo.parse_size("lots") is .None && hemo.parse_size("99999999999999m") is .None
+}
+
+test "a server's models join the list once, keeping what was set" {
+    let p = hemo.ProviderRow { name: "a", base_url: "", model: [hemo.ModelRow { id: "x", context: 5 }] }
+    p.add_models(hemo.model_ids("{\"data\":[{\"id\":\"x\"},{\"id\":\"y\"},{\"id\":\"y\"},{}]}")?)
+    assert p.model.len() == 2 && p.model[0].context == 5 && p.model[1].id == "y"
+    assert (try hemo.model_ids("<html>")).is_err() && hemo.model_ids("{\"data\":[]}")?.is_empty()
+}
+
+test "a new key is kept outside the settings, and odd ones are refused" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/k")?
+        provide { hemo.Keyring.Folder("/k") } {
+            assert hemo.keep_key("My Server!", "sk-123", 7) is .Ok(c) && c == "cat '/k/my-server-7'"
+            assert hemo.keep_key("a", "two words", 7).is_err() && hemo.keep_key("a", "quo\"te", 7).is_err() && hemo.keep_key("a", "", 7).is_err()
+            hemo.Keyring.forget("cat '/k/my-server-7'")
+            assert !std.sys.Fs.exists("/k/my-server-7")?
+        }
+    }
 }
 
 test "keys come from a command or a variable, and never reach tools" {
     let vars = std.sys.EnvMap.from([("MY_KEY", "sesame"), ("PATH", "/bin")])?
     provide { std.sys.SystemProcess, std.sys.Env.Fixed(move vars) } {
-        let s = hemo.parse_settings("[[provider]]\nname = 'a'\nbase_url = 'https://x'\nkey_env = 'MY_KEY'\n[[provider]]\nname = 'b'\nbase_url = 'https://x'\nkey_command = 'echo open'\n[[provider]]\nname = 'c'\nbase_url = 'https://x'\nkey_command = 'echo half; exit 1'\n[[provider]]\nname = 'd'\nbase_url = 'https://x'\n")?
+        let s = hemo.parse_toml("[[provider]]\nname = 'a'\nbase_url = 'https://x'\nkey_env = 'MY_KEY'\n[[provider]]\nname = 'b'\nbase_url = 'https://x'\nkey_command = 'echo open'\n[[provider]]\nname = 'c'\nbase_url = 'https://x'\nkey_command = 'echo half; exit 1'\n[[provider]]\nname = 'd'\nbase_url = 'https://x'\n")?
         assert hemo.read_key(s.provider[0])? == "sesame"
         assert hemo.read_key(s.provider[1])? == "open"
         assert (try hemo.read_key(s.provider[2])) is .Err(e) && !e.why.contains("half")

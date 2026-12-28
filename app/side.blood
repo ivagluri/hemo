@@ -105,12 +105,12 @@ fn draw_side_row(s: State, r: SideRow, y: f32, hover: bool, mut v: ui.View<Msg>)
 }
 
 @derive(Copy)
-struct SideText { y: f32, char_w: f32 }
+struct SideText { y: f32, char_w: f32, size: f32 = 12.0, w: f32 = SIDE_W }
 
 fn SideText.text(p: SideText, mut v: ui.View<Msg>, text: str, x: f32, tone: Tone) {
     if text.is_empty() { return }
-    let at = ui.Rect { x, y: p.y, w: SIDE_W - x, h: 17.0 }
-    let _ = v.paint_text(text, ui.PaintText { at, color: ink(tone), font: ui.Font.sized(12.0, if tone is .Bold | .Head { MONO_BOLD } else { MONO }) })
+    let at = ui.Rect { x, y: p.y, w: p.w - x, h: p.size + 6.0 }
+    let _ = v.paint_text(text, ui.PaintText { at, color: ink(tone), font: ui.Font.sized(p.size, if tone is .Bold | .Head { MONO_BOLD } else { MONO }) })
 }
 
 fn State.side_press(mut s: State, x: f32, y: f32, clicks: u32, menu: bool) {
@@ -170,27 +170,28 @@ fn rename_skip(box: Composer, cols: u64) -> u64 {
     if at > cols { at - cols } else { 0 }
 }
 
-/// Where a byte of the name being typed is drawn.
-fn Composer.name_x(c: Composer, at: u64, skip: u64, char_w: f32) -> f32 { 28.0 + (std.num.max(text_cols(c.text[0..at]), skip) - skip).to_f32() * char_w }
-
 fn draw_rename(r: Rename, put: SideText, y: f32, mut v: ui.View<Msg>) {
     let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: 24.0, y: y + 1.0, w: SIDE_W - 34.0, h: SIDE_LINE - 2.0 }, fill: ui.Color.from_rgb(0x000000u32, 1.0) })
     let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: 24.0, y: y + SIDE_LINE - 2.0, w: SIDE_W - 34.0, h: 1.0 }, fill: rule_color() })
-    let skip = rename_skip(r.box, SIDE_COLS)
-    let (a, b) = r.box.selection()
-    if a < b {
-        let left = r.box.name_x(a, skip, put.char_w)
-        let right = std.num.min(r.box.name_x(b, skip, put.char_w), SIDE_W - 12.0)
-        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: left, y: y + 3.0, w: right - left, h: SIDE_LINE - 6.0 }, fill: selection_color() })
-    }
-    let whole = "${r.box.text[0..r.box.caret]}${r.box.preedit}${r.box.text[r.box.caret..r.box.text.len()]}"
+    draw_line(r.box, put, 28.0, SIDE_COLS, false, mut v)
+}
+
+/// One line of text being edited, `cols` wide from `x`: its selection, the text and the caret. `secret` shows dots.
+fn draw_line(box: Composer, put: SideText, x: f32, cols: u64, secret: bool, mut v: ui.View<Msg>) {
+    let skip = rename_skip(box, cols)
+    let (a, b) = box.selection()
+    let left = std.num.clamp(text_cols(box.text[0..a]), skip, skip + cols) - skip
+    let right = std.num.clamp(text_cols(box.text[0..b]), skip, skip + cols) - skip
+    if left < right { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: x + left.to_f32() * put.char_w, y: put.y - 1.0, w: (right - left).to_f32() * put.char_w, h: put.size + 6.0 }, fill: selection_color() }) }
+    let whole = "${box.text[0..box.caret]}${box.preedit}${box.text[box.caret..box.text.len()]}"
+    if secret { whole = "•".repeat(text_cols(whole)) }
     let from: u64 = 0
     while from < whole.len() && text_cols(whole[0..from]) < skip { from = glyph_at(whole, from).end }
     let to = from
-    while to < whole.len() && text_cols(whole[from..to]) < SIDE_COLS { to = glyph_at(whole, to).end }
-    put.text(mut v, whole[from..to].clone(), 28.0, .Bold)
-    let caret = 28.0 + (text_cols(r.box.text[0..r.box.caret]) + text_cols(r.box.preedit) - skip).to_f32() * put.char_w
-    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: caret - 1.0, y: y + 3.0, w: 2.0, h: SIDE_LINE - 6.0 }, fill: caret_color() })
+    while to < whole.len() && text_cols(whole[from..to]) < cols { to = glyph_at(whole, to).end }
+    put.text(mut v, whole[from..to].clone(), x, .Bold)
+    let caret = x + (text_cols(box.text[0..box.caret]) + text_cols(box.preedit) - skip).to_f32() * put.char_w
+    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: caret - 1.0, y: put.y - 1.0, w: 2.0, h: put.size + 6.0 }, fill: caret_color() })
 }
 
 // The picker.

@@ -81,6 +81,35 @@ fn take_json(mut r: Reply, data: str) -> Delta fails { ModelError, std.json.Bad 
     d
 }
 
+/// The ids in a server's reply to `GET /models`.
+pub fn model_ids(body: str) -> Vec<str> fails { ModelError } {
+    let v = std.json.Value.parse(body) catch { _ => .Null }
+    let .Some(data) = v.get_view("data") else { fail ModelError { text: "The server's list of models can't be read." } }
+    let out: Vec<str> = []
+    let i: u64 = 0
+    while data.at_view(i) is .Some(m) {
+        i += 1
+        let id = text_at(m, "id")
+        if !id.is_empty() && !out.contains(id) { out.push(id) }
+    }
+    out
+}
+
+/// Asks a server which models it has.
+pub fn list_models(base_url: str, key: str) -> Vec<str> needs { http.Client } fails { ModelError } {
+    let req = http.ClientRequest.get("$base_url/models")
+        .with_timeout(http.ClientTimeout { connect_ms: 5000, headers_ms: 15000, total_ms: 20000, idle_ms: 15000 })
+        .with_max_response_bytes(16777216)
+    if !key.is_empty() { req = req.with_bearer(key) catch { _ => fail ModelError { text: "The API key has characters that can't be sent." } } }
+    let r = http.Client.execute(req) catch { e => fail model_error(e) }
+    if r.status != 200 {
+        let e = status_error(r.status, lossy(r.body))
+        if r.status == 404 { e.text.push(" Most addresses end in /v1.") }
+        fail e
+    }
+    model_ids(lossy(r.body))?
+}
+
 /// The string at `key`, or `""` when it is missing, null or another type.
 fn text_at(v: std.json.Value, key: str) -> str {
     match v.get_view(key) { .Some(x) => match x { .Str { value } => value.clone(), _ => "" }, .None => "" }

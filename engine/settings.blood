@@ -1,8 +1,13 @@
-/// `settings.toml`: the providers and the default model.
+/// The providers and their models, kept in `settings.json`.
 namespace hemo
 
 @derive(std.Json)
-pub struct ModelRow { pub id: str, pub context: u64 = 0, pub images: bool = false }
+pub struct ModelRow {
+    pub id: str
+    /// 0 when nobody has said.
+    pub context: u64 = 0
+    pub images: bool = false
+}
 
 @derive(std.Json)
 pub struct ProviderRow {
@@ -26,31 +31,62 @@ pub struct Settings {
 @derive(std.Show)
 pub struct BadSettings { pub why: str }
 
-pub fn parse_settings(text: str) -> Settings fails { BadSettings } {
-    let v = toml.parse(text) catch { toml.Error { line, msg, .. } => fail BadSettings { why: "line $line: $msg" } }
-    std.json.decode<Settings>(toml.encode_json(v, false)) catch { b => fail BadSettings { why: b.format() } }
+/// Reads the settings. Until the app has saved its own, they come from the `settings.toml` that
+/// earlier versions used, which is then left as it is.
+pub fn load_settings(data: str) -> Settings needs { std.sys.Fs } fails { BadSettings } {
+    let file = "$data/settings.json"
+    try {
+        if std.sys.Fs.exists(file)? {
+            let text = std.sys.Fs.read_text(file)?
+            return std.json.decode<Settings>(text) catch { b => fail BadSettings { why: "settings.json: ${b.format()}" } }
+        }
+        let old = "$data/settings.toml"
+        if !std.sys.Fs.exists(old)? { return Settings {} }
+        let s = parse_toml(std.sys.Fs.read_text(old)?)?
+        save_settings(data, s)?
+        s
+    } catch {
+        BadSettings { why } => fail BadSettings { why }
+        std.sys.IoError { kind, path } => fail BadSettings { why: "$path: $kind" }
+        std.Malformed { .. } => fail BadSettings { why: "The settings file is not valid text." }
+    }
 }
 
-/// What a new `settings.toml` holds.
-pub fn starter_settings() -> str {
-    r#"# Hemo settings. Each provider is a server that speaks the OpenAI chat format.
-# Take the # off the lines below and fill in your own.
+pub fn save_settings(data: str, s: Settings) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.write_text("$data/settings.json", std.json.format_pretty(std.json.encode(s)) catch { _ => std.json.encode(s) })?
+}
 
-# default_model = "local/model-name"
-# effort = "low"
+pub fn parse_toml(text: str) -> Settings fails { BadSettings } {
+    let v = toml.parse(text) catch { toml.Error { line, msg, .. } => fail BadSettings { why: "settings.toml, line $line: $msg" } }
+    std.json.decode<Settings>(toml.encode_json(v, false)) catch { b => fail BadSettings { why: "settings.toml: ${b.format()}" } }
+}
 
-# [[provider]]
-# name = "local"
-# base_url = "http://127.0.0.1:8000/v1"
-# A command that prints the API key, if it needs one, or the name of an environment variable:
-# key_command = "security find-generic-password -s my-key -w"
-# key_env = "MY_API_KEY"
+/// Adds the models a server has that the provider does not list yet.
+pub fn ProviderRow.add_models(mut p: ProviderRow, ids: Vec<str>) {
+    for id in ids {
+        let known = false
+        for m in p.model { if m.id == id { known = true } }
+        if !known { p.model.push(ModelRow { id: id.clone() }) }
+    }
+}
 
-# [[provider.model]]
-# id = "model-name"
-# context = 32768
-# images = false
-"#
+/// An address as typed, made whole: no spaces or last slash, and a scheme if there was none.
+pub fn clean_url(typed: str) -> str {
+    let t = typed.trim().clone()
+    while t.ends_with("/") { t = t[0..t.len() - 1].clone() }
+    if t.is_empty() || t.contains("://") { return t }
+    if is_safe_url("http://$t") { "http://$t" } else { "https://$t" }
+}
+
+/// A context size as typed, such as `131072`, `128k` or `1M`. Nothing typed is 0.
+pub fn parse_size(typed: str) -> Option<u64> {
+    let t = typed.replace(",", "").replace(" ", "").lower()
+    if t.is_empty() { return .Some(0) }
+    let unit: u64 = if t.ends_with("k") { 1024 } else if t.ends_with("m") { 1048576 } else { 1 }
+    if unit > 1 { t = t[0..t.len() - 1].clone() }
+    let n = std.num.parse_u64(t) catch { _ => return .None }
+    if n > 1000000000 / unit { return .None }
+    .Some(n * unit)
 }
 
 /// Finds `provider/model`. Model ids may contain slashes; provider names may not.
@@ -63,7 +99,7 @@ pub fn Settings.find(s: Settings, name: str) -> (ProviderRow, ModelRow) fails { 
         }
         for m in p.model { if m.id == name[slash + 1..name.len()] { return (p.clone(), m.clone()) } }
     }
-    fail BadSettings { why: "There is no model \"$name\" in settings.toml." }
+    fail BadSettings { why: "There is no model \"$name\" in the settings." }
 }
 
 /// Whether requests to `url` are encrypted or stay on this computer or the local network.

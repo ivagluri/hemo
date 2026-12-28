@@ -166,12 +166,7 @@ fn go(args: Vec<str>) -> u8
         return 0
     }
 
-    let file = "$data/settings.toml"
-    if !std.sys.Fs.exists(file)? {
-        std.sys.write_text(file, hemo.starter_settings())?
-        put("Created $file\n")
-    }
-    let settings = hemo.parse_settings(std.sys.Fs.read_text(file)?)?
+    let settings = hemo.load_settings(data)?
 
     let id = if o.resume == "last" {
         let ids = chat_ids(root)

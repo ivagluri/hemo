@@ -1,0 +1,64 @@
+/// Where API keys typed into the app are kept. The settings hold only the command that prints one.
+namespace hemo
+
+pub shareable service Keyring {
+    /// Stores `key` under `account`, replacing what was there. Gives the command that prints it.
+    fn keep(account: str, key: str) -> Result<str, str>
+    /// Deletes the key that `command` prints, if this service stored it.
+    fn forget(command: str)
+}
+
+/// Checks a key and stores it. `serial` keeps providers that have had the same name apart.
+pub fn keep_key(provider: str, key: str, serial: u64) -> Result<str, str> needs { Keyring } {
+    for c in key.chars() { if c <= 32 || c >= 127 || c == '"' || c == '\'' || c == '\\' { return .Err("That key has a space or another character that keys don't have.") } }
+    if key.is_empty() || key.len() > 2000 { return .Err("That is not a key.") }
+    let account = ""
+    for c in provider.lower().chars() { if (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') { account.push_char(c) } else if !account.is_empty() && !account.ends_with("-") { account.push("-") } }
+    if account.is_empty() { account = "provider" }
+    if account.ends_with("-") { account = account[0..account.len() - 1].clone() }
+    Keyring.keep("$account-$serial", key)
+}
+
+const FIND: str = "/usr/bin/security find-generic-password -s Hemo -a "
+
+/// The macOS Keychain, through `security`, which can read an item it made without asking. The key goes in on
+/// standard input, because other programs can see a command's arguments.
+pub layer Keyring.Keychain: Keyring needs { std.sys.Process } {
+    fn keep(account: str, key: str) -> Result<str, str> {
+        let command = "$FIND$account -w"
+        let _ = security("add-generic-password -U -s Hemo -a $account -w \"$key\"\n")
+        // Reading it back is the only sure sign that it was stored.
+        let read = try run_key_command(ProviderRow { name: account.clone(), base_url: "", key_command: command.clone() })
+        if read is .Ok(k) && k == key { .Ok(command) } else { .Err("The Keychain did not take the key.") }
+    }
+    fn forget(command: str) {
+        if !command.starts_with(FIND) || !command.ends_with(" -w") { return }
+        let _ = security("delete-generic-password -s Hemo -a ${command[FIND.len()..command.len() - 3]}\n")
+    }
+}
+
+fn security(line: str) -> bool needs { std.sys.Process } {
+    let cmd = std.sys.command("/usr/bin/security")
+    std.sys.arg(mut cmd, "-i")
+    let ran: Option<std.sys.Output> = try {
+        let child = std.sys.spawn_stdin(cmd)?
+        let sent = try child.write_all(std.bytes.of_str(line))
+        child.close_stdin()
+        let out = std.sys.PipeChild.close(move child)?
+        if sent is .Err(e) { fail e }
+        out
+    }
+    ran is .Some(out) && out.status is .Code { code: 0 }
+}
+
+/// Files in a folder, for tests, which must leave the real Keychain alone.
+pub layer Keyring.Folder(dir: str): Keyring needs { std.sys.Fs } {
+    fn keep(account: str, key: str) -> Result<str, str> {
+        let made = try std.sys.Fs.make_dir_all(dir)
+        let saved = try std.sys.write_text("$dir/$account", key)
+        if made is .Ok(_) && saved is .Ok(_) { .Ok("cat '$dir/$account'") } else { .Err("Could not keep the key.") }
+    }
+    fn forget(command: str) {
+        if command.starts_with("cat '$dir/") { let _ = try std.sys.Fs.remove(command[5..command.len() - 1].clone()) }
+    }
+}

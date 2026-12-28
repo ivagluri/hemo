@@ -1,7 +1,7 @@
 """One chat: replies, tools, asking, stopping, the message box, files. usage: window.py PATH_TO_APP [KEEP_DIR]"""
 import difflib, json, os
 
-from harness import SHOTS, T, asked, done, dump, play
+from harness import SHOTS, T, asked, done, dump, play, settings
 
 
 try:
@@ -13,7 +13,7 @@ try:
     f, rows = d["a"]
     assert "User|show " in rows and "None|Thinking…" in rows and "how everything looks" not in rows, rows
     assert "None|Folder overview" in rows and "Code|def total(sizes):" in rows and "```" not in rows, rows
-    assert f["stick"] == "true" and f["folder"].startswith(T + "/home/Hemo/20") and os.path.isdir(f["folder"]), f
+    assert f["stick"] == "true" and f["folder"].startswith(T + "/home/Hemo/20") and not os.path.exists(f["folder"]), f  # nothing was made in it
     f, rows = d["b"]
     assert "Thinking|how everything looks." in rows and f["stick"] == "false", (f, rows)
 
@@ -71,7 +71,7 @@ try:
     saved = T + "/home/Hemo/System prompt.md"
     assert not os.path.exists(saved)
     d = play([
-        "type half a message", "key , cmd", "sleep 200", dump("edit"), f"shot {SHOTS}/7-prompt.png", "type EXTRA", "key escape", "sleep 50", dump("warn"),
+        "type half a message", "key , cmd", "sleep 50", "key down", "key down", "key enter", "sleep 200", dump("edit"), f"shot {SHOTS}/7-prompt.png", "type EXTRA", "key escape", "sleep 50", dump("warn"),
         "type  MORE", "key escape", "sleep 50", dump("warn2"), "key escape", "sleep 50", dump("left"),
         "key a cmd", "type /prompt", "key enter", "sleep 200", "key a cmd", "type Be a pirate.\\nAlways.", "key s cmd", "sleep 200", dump("saved"),
         "type hello", "key enter", "wait",
@@ -84,8 +84,7 @@ try:
     assert system["role"] == "system" and system["content"].startswith("Be a pirate.\nAlways.\n\nWorking folder: "), system
 
     # Dropped files: a picture goes to the model as a picture, anything else by its path.
-    with open(T + "/data/settings.toml", "a") as f:
-        f.write("images = true\n")
+    settings({"id": "m", "context": 131072, "images": True})
     pic, clip = T + "/assets/picture.png", T + "/assets/clip.mp4"
     d = play([
         f"drop {pic}", f"drop {clip}", f"drop {pic}", "sleep 100", dump("two"), "type look at these", f"shot {SHOTS}/8-files.png", "key enter", "wait", "sleep 200",

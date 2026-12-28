@@ -66,10 +66,10 @@ enum Drag { None, Log, Box }
 
 /// Things only the window loop can do, asked for while handling a message.
 /// Laying out rows is one of them, because it reads pictures from disk.
-struct Wants { copy: Option<str> = .None, paste: bool = false, acts: Vec<Act> = [], stop: bool = false, answer: Option<bool> = .None, media: Option<u64> = .None, save_prompt: Option<str> = .None }
+struct Wants { copy: Option<str> = .None, paste: bool = false, acts: Vec<Act> = [], stop: bool = false, answer: Option<bool> = .None, media: Option<u64> = .None, save_prompt: Option<str> = .None, read: Option<u64> = .None }
 
 /// Whether something is still to be done.
-fn Wants.waiting(w: Wants) -> bool { w.copy is .Some(_) || w.paste || !w.acts.is_empty() || w.stop || w.answer is .Some(_) || w.media is .Some(_) || w.save_prompt is .Some(_) }
+fn Wants.waiting(w: Wants) -> bool { w.copy is .Some(_) || w.paste || !w.acts.is_empty() || w.stop || w.answer is .Some(_) || w.media is .Some(_) || w.save_prompt is .Some(_) || w.read is .Some(_) }
 
 @derive(Copy)
 struct Film { media: u64, w: u64, h: u64, playing: bool = false, shown: bool = false }
@@ -132,6 +132,10 @@ pub struct State {
     /// A menu to show at the pointer.
     menu: Option<Menu> = .None
     renaming: Option<Rename> = .None
+    /// The settings screen, when it is open.
+    prefs: Option<Prefs> = .None
+    /// Which picture of the spinner shows.
+    spin: u64 = 0
     side_scroll: f32 = 0.0
     /// The sidebar row under the pointer.
     hover: Option<u64> = .None
@@ -165,7 +169,7 @@ pub struct State {
     say: Option<str> = .None
 }
 
-/// The chosen model's settings, or blanks if it is not in `settings.toml`.
+/// The chosen model's settings, or blanks if it is not in them.
 fn State.model_row(s: State) -> hemo.ModelRow {
     for p in s.settings.provider { for m in p.model { if s.page.model == "${p.name}/${m.id}" { return m.clone() } } }
     hemo.ModelRow { id: if s.page.model.is_empty() { "no model" } else { s.page.model.clone() } }
@@ -176,6 +180,13 @@ fn State.busy(s: State) -> u64 {
     let n: u64 = if s.page.running { 1 } else { 0 }
     for p in s.away { if p.running { n += 1 } }
     n
+}
+
+/// Whether the model is at work with nothing new to read: before it answers, and while it thinks.
+fn State.waiting(s: State) -> bool {
+    if !s.page.running || s.page.asking is .Some(_) { return false }
+    let n = s.page.log.blocks.len()
+    n == 0 || !s.page.log.blocks[n - 1].running || s.page.log.blocks[n - 1].kind == .Thinking
 }
 
 fn State.editing(s: State) -> bool { s.parked is .Some(_) }
@@ -193,7 +204,7 @@ fn State.files_h(s: State) -> f32 { if s.page.attached.is_empty() || s.editing()
 fn State.log_h(s: State) -> f32 { std.num.max(s.view_h - TOP - s.box_h() - s.files_h() - STATUS_H, 40.0) }
 /// Where the message box starts.
 fn State.box_y(s: State) -> f32 { s.log_h() + s.files_h() }
-fn State.max_scroll(s: State) -> f32 { std.num.max(s.page.log.height() + 12.0 - s.log_h(), 0.0) }
+fn State.max_scroll(s: State) -> f32 { std.num.max(s.page.log.height() + 12.0 + (if s.waiting() { LINE_H } else { 0.0 }) - s.log_h(), 0.0) }
 
 fn State.scroll_to(mut s: State, y: f32) {
     s.page.scroll = std.num.clamp(y, 0.0, s.max_scroll())
@@ -331,7 +342,11 @@ fn draw_main(s: State, mut v: ui.View<Msg>) {
     let log_h = s.log_h()
     v.col("main", ui.Box { w: .Fixed(s.view_w), h: .Fill }) { mut v =>
         v.row("top", ui.Box { h: .Fixed(TOP), align: .Center, justify: .Center }) { mut v =>
-            v.text("title", if s.editing() { "System prompt" } else { s.page.title.clone() }, v.style(small(.Dim)))
+            v.text("title", if s.prefs is .Some(_) { "Settings" } else if s.editing() { "System prompt" } else { s.page.title.clone() }, v.style(small(.Dim)))
+        }
+        if s.prefs is .Some(p) {
+            draw_prefs(s, p, mut v)
+            return
         }
         if s.editing() { draw_prompt_bar(s, log_h, mut v) } else { v.stack("log", ui.Box { h: .Fixed(log_h), style: v.style(ui.Style { clip_children: true }) }) { mut v =>
             let count = s.page.log.rows.len()
@@ -353,6 +368,14 @@ fn draw_main(s: State, mut v: ui.View<Msg>) {
                             }
                         }
                     }
+                }
+            }
+            if s.waiting() {
+                let at = ui.Rect { x: PAD, y: s.page.log.height() + 6.0 - s.page.scroll, w: LINE_H, h: LINE_H }
+                // Paint shows only on a box of its own, over the rows.
+                v.col("spin", ui.Box { h: .Fixed(log_h) }) { mut v =>
+                    let _ = v.paint_text(["|", "/", "-", "\\"][s.spin % 4], ui.PaintText { at, color: ink(.Title), font: font(true) })
+                    v.spacer("room", .Fill, .Fixed(1.0))
                 }
             }
             if s.picker is .Some(p) { draw_picker(s, p, mut v) } else if !s.page.stick && s.max_scroll() > 0.0 {
@@ -494,6 +517,14 @@ fn letter(ch: u32) -> str {
 fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
     let edits = msg is .Key { .. } | .Text(_) | .Composing(_) | .Press { .. }
     match msg {
+        .Press { x, y, clicks, shift } if s.prefs is .Some(_) => {
+            s.end_rename(true)
+            s.pref_press(x, y, clicks, shift)
+        }
+        .Drag { .. } | .Release { .. } if s.prefs is .Some(_) => s.drag = .None
+        .Wheel { x, dy, .. } if x >= 0.0 && s.prefs is .Some(_) => s.pref_scroll(dy)
+        .Text(t) if s.prefs is .Some(_) && s.renaming is .None => s.pref_text(t)
+        .Composing(t) if s.prefs is .Some(_) && s.renaming is .None => s.pref_compose(t)
         .Press { x, y, clicks, shift } => s.press(x, y, clicks, shift)
         .Drag { x, y } => s.dragged(x, y)
         .Release { x, y } => s.released(x, y)
@@ -660,6 +691,11 @@ fn State.key(mut s: State, key: ui.KeyIn, m: ui.Mods) -> bool {
         return false
     }
     if s.picker is .Some(_) && !(m.cmd && key is .Char { ch } && letter(ch) == "q") { return s.pick_key(key, m) }
+    // The settings take every key but the shortcuts that lead elsewhere.
+    if s.prefs is .Some(_) && !(m.cmd && ((key is .Char { ch } && "qnb".contains(letter(ch))) || (m.opt && key is .Up | .Down))) {
+        s.pref_key(key, m)
+        return false
+    }
     let ch = match key { .Char { ch } => letter(ch), _ => "" }
     if !ch.is_empty() && m.cmd {
         match ch {
@@ -670,7 +706,7 @@ fn State.key(mut s: State, key: ui.KeyIn, m: ui.Mods) -> bool {
             }
             "b" => s.wants.acts.push(.ToggleSide)
             "s" => if s.editing() { s.wants.save_prompt = .Some(s.page.composer.text.clone()) }
-            "," => if !s.editing() { s.wants.acts.push(.Prompt) }
+            "," => s.wants.acts.push(.Settings)
             "a" => s.page.composer.select_all()
             "c" => { let t = s.page.composer.selected(); if t.is_empty() { s.copy_log() } else { s.wants.copy = .Some(move t) } }
             "x" => { let t = s.page.composer.selected(); if !t.is_empty() { s.wants.copy = .Some(move t); s.page.composer.delete(.Left) } }

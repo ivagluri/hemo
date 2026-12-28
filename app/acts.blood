@@ -134,7 +134,9 @@ fn State.each_page(mut s: State, id: str, change: (mut Page) -> ()) {
 /// What acts need besides the window's state.
 struct Reach { root: str, scripted: bool, pick: str }
 
-fn State.act(mut s: State, move a: Act, reach: Reach, flags: Vec<std.sync.Atomic<u64>>) needs { std.sys.Fs, std.sys.Clock, Shim } {
+fn State.act(mut s: State, move a: Act, reach: Reach, flags: Vec<std.sync.Atomic<u64>>) needs { std.sys.Fs, std.sys.Clock, Shim, hemo.Keyring } {
+    // Anything that shows a chat leaves the settings.
+    if a is .NewChat(_) | .Open(_) | .Step(_) | .Prompt | .AddProject { s.close_prefs() }
     // Without an id, an act is about the chat on screen.
     let here = s.page.id.clone()
     match move a {
@@ -241,7 +243,7 @@ fn State.act(mut s: State, move a: Act, reach: Reach, flags: Vec<std.sync.Atomic
         .RenameHere { chat, id } => s.start_rename(chat, id)
         .PopModel => s.menu = .Some(s.model_menu())
         .PopEffort => s.menu = .Some(s.effort_menu())
-        .Reveal(path) => if !reach.scripted && Shim.reveal(path) == 0 { s.say = .Some("${s.short_path(path)} is not there yet") }
+        .Reveal(path) => if !reach.scripted && Shim.reveal(path) == 0 { s.say = .Some("Nothing is saved in ${s.short_path(path)} yet") }
         .OpenFile(path) => if !reach.scripted { Shim.open_file(path) }
         .CopyPicture(path) => {
             let ok = reach.scripted || Shim.copy_picture(path) == 1
@@ -249,6 +251,11 @@ fn State.act(mut s: State, move a: Act, reach: Reach, flags: Vec<std.sync.Atomic
         }
         .CopyText(text) => s.wants.copy = .Some(move text)
         .ToggleBlock(i) => s.toggles.push(.Some(i))
+        .Settings => if s.prefs is .Some(_) { s.close_prefs() } else { s.open_prefs() }
+        .Pref(c) => s.change(c)
+        .BoxCut if s.prefs is .Some(_) => s.pref_key(.Char { ch: 'x' }, ui.Mods { cmd: true })
+        .BoxCopy if s.prefs is .Some(_) => s.pref_key(.Char { ch: 'c' }, ui.Mods { cmd: true })
+        .BoxAll if s.prefs is .Some(_) => s.pref_key(.Char { ch: 'a' }, ui.Mods { cmd: true })
         .BoxCut => {
             s.wants.copy = .Some(s.page.composer.selected())
             s.page.composer.delete(.Left)
@@ -321,6 +328,11 @@ fn State.move_chat(mut s: State, root: str, id: str, project: str) needs { std.s
     if folder != c.folder && !log_event(root, id, hemo.Event { kind: "folder", folder: folder.clone() }) {
         s.say = .Some("Could not move the chat")
         return
+    }
+    if folder != c.folder && !c.own_folder.is_empty() && c.folder == c.own_folder {
+        tidy(c.own_folder, s.home)
+        // Files are not moved, because the chat, or the person, may point to them where they are.
+        if std.sys.Fs.exists(c.own_folder) catch { std.sys.IoError { .. } => false } { s.say = .Some("Its files so far stay in ${s.short_path(c.own_folder)}") }
     }
     c.folder = folder.clone()
     c.project = project.clone()

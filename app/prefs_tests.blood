@@ -1,0 +1,36 @@
+namespace app.prefs_tests
+
+fn two() -> hemo.Settings {
+    hemo.Settings { provider: [hemo.ProviderRow { name: "a", base_url: "http://localhost/v1", model: [hemo.ModelRow { id: "x", context: 5 }, hemo.ModelRow { id: "a-very-long-model-name-that-goes-on-and-on-for-a-while" }] }] }
+}
+
+test "Tab goes through every stop and round, arrows keep to a column" {
+    let p = app.Prefs { at: .Some(0) }
+    let rows = p.rows(two(), 100)
+    let at = app.Stop.Back
+    let seen: Vec<app.Stop> = []
+    for _ in 0..8 { seen.push(at); at = app.next_stop(rows, at, .Next) }
+    assert seen == [app.Stop.Back, .Url, .Key, .Context(0), .Sees(0), .Context(1), .Sees(1), .Remove] && at == .Back
+    assert app.next_stop(rows, .Sees(0), .Down) == .Sees(1) && app.next_stop(rows, .Sees(1), .Up) == .Sees(0)
+    assert app.next_stop(rows, .Back, .Up) == .Back && app.next_stop(rows, .Remove, .Down) == .Remove
+}
+
+test "cells never overlap, however narrow the window" {
+    for cols in 46..140u64 {
+        for at in [Option<u64>.None, .Some(0)] {
+            for r in (app.Prefs { at }).rows(two(), cols) {
+                for i in 1..r.len() { assert r[i - 1].col + std.num.max(app.text_cols(r[i - 1].text), r[i - 1].cols) <= r[i].col || r[i - 1].stop is .Some(.Provider(_)) }
+            }
+        }
+    }
+}
+
+test "models the server no longer has are marked, once it has answered" {
+    let p = app.Prefs { at: .Some(0) }
+    for (server, marks) in [(Option<Vec<str>>.None, 0u64), (.Some(["x"]), 1)] {
+        p.server = server.clone()
+        let n: u64 = 0
+        for r in p.rows(two(), 100) { for c in r { if c.text == "not on the server" { n += 1 } } }
+        assert n == marks
+    }
+}

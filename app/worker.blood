@@ -1,6 +1,13 @@
 /// Runs the engine on background threads, one for each message being answered, so the window never waits.
 namespace app
 
+/// What a thread is started for.
+pub enum Work {
+    Message(Job)
+    /// Read a provider's models from its server. `key` is as in `Job`.
+    Models { provider: hemo.ProviderRow, key: str }
+}
+
 /// One message to answer. The chat is opened from its log each time, so nothing is shared between threads.
 pub struct Job {
     /// The page that asked, and the flag that stops or answers it.
@@ -12,6 +19,10 @@ pub struct Job {
     pub pictures: Vec<str>
     /// Where a new chat works, or `""` for a folder of its own.
     pub folder: str
+    /// The folder Hemo made for this chat, or `""`.
+    pub own: str = ""
+    /// Folders that belong to other chats, which may not exist while they are empty.
+    pub taken: Vec<str> = []
     /// Whether a new chat starts with full access.
     pub full: bool
     pub provider: hemo.ProviderRow
@@ -33,6 +44,7 @@ pub enum Said {
     /// The model's title for a new chat.
     Title { id: str, title: str }
     Problem(str)
+    Models { provider: hemo.ProviderRow, got: Result<Vec<str>, str> }
 }
 
 /// The thread-safe part of the window: waking its event loop.
@@ -89,7 +101,7 @@ fn tell(news: std.sync.Channel<News>, host: u64, page: u64, move what: Said) nee
 }
 
 /// Starts a thread for every job until the channels close, then waits for them all.
-pub fn work(boot: Boot, jobs: std.sync.Channel<Job>, ticks: std.sync.Channel<u64>, news: std.sync.Channel<News>, flags: Vec<std.sync.Atomic<u64>>, host: u64)
+pub fn work(boot: Boot, jobs: std.sync.Channel<Work>, ticks: std.sync.Channel<u64>, news: std.sync.Channel<News>, flags: Vec<std.sync.Atomic<u64>>, host: u64)
     needs { http.Client, hemo.Sandbox, std.tasks.Tasks, std.sys.Fs, std.sys.Process, std.sys.Clock, Wake } {
     scope {
         let tasks = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
@@ -103,24 +115,38 @@ pub fn work(boot: Boot, jobs: std.sync.Channel<Job>, ticks: std.sync.Channel<u64
 
 struct TurnError { why: str }
 
-fn one_job(boot: Boot, jobs: std.sync.Channel<Job>, news: std.sync.Channel<News>, flags: Vec<std.sync.Atomic<u64>>, host: u64)
+fn one_job(boot: Boot, jobs: std.sync.Channel<Work>, news: std.sync.Channel<News>, flags: Vec<std.sync.Atomic<u64>>, host: u64)
     needs { http.Client, hemo.Sandbox, std.tasks.Tasks, std.sys.Fs, std.sys.Process, std.sys.Clock, Wake } {
-    let .Ok(job) = jobs.try_recv() else { return }
+    let .Ok(work) = jobs.try_recv() else { return }
+    let job = match move work {
+        .Message(j) => move j
+        .Models { provider, key } => {
+            tell(news, host, 0, .Models { provider: provider.clone(), got: ask_models(provider, key) })
+            return
+        }
+    }
     let ran = try one_turn(boot, job, news, flags[job.flag], host)
     if ran is .Err(e) { tell(news, host, job.page, .Ended(.Failed(e.why))) }
 }
 
+fn ask_models(p: hemo.ProviderRow, env_key: str) -> Result<Vec<str>, str> needs { http.Client, std.sys.Process } {
+    let key = env_key.clone()
+    if !p.key_command.is_empty() { key = hemo.run_key_command(p) catch { hemo.BadSettings { why } => return .Err(why) } }
+    let got = try hemo.list_models(p.base_url, key)
+    match got { .Ok(ids) => .Ok(ids), .Err(e) => .Err(e.text) }
+}
+
 fn one_turn(boot: Boot, job: Job, news: std.sync.Channel<News>, flag: std.sync.Atomic<u64>, host: u64)
     needs { http.Client, hemo.Sandbox, std.tasks.Tasks, std.sys.Fs, std.sys.Process, std.sys.Clock, Wake } fails { TurnError } {
-    let own = ""
+    let own = job.own.clone()
     let c = if job.id.is_empty() {
         let (made, folder) = begin(boot, job) catch { std.sys.IoError { kind, path } => fail TurnError { why: "Could not start a chat: $path: $kind" } }
-        own = folder
+        own = folder.clone()
         made
     } else {
         hemo.Chat.open(boot.root, job.id) catch { _ => fail TurnError { why: "Could not open the saved chat ${job.id}." } }
     }
-    tell(news, host, job.page, .Chat { id: c.id.clone(), folder: c.folder(), own })
+    tell(news, host, job.page, .Chat { id: c.id.clone(), folder: c.folder(), own: own.clone() })
     let key = job.key.clone()
     if !job.provider.key_command.is_empty() {
         key = hemo.run_key_command(job.provider) catch { hemo.BadSettings { why } => fail TurnError { why } }
@@ -175,6 +201,7 @@ fn one_turn(boot: Boot, job: Job, news: std.sync.Channel<News>, flag: std.sync.A
         let turn = provide { Desk(news, flag, job.page, host) } {
             hemo.run_turn(move c, move setup, words) catch { std.sys.IoError { kind, .. } => fail TurnError { why: "Could not save the chat: $kind" } }
         }
+        tidy(own, boot.home)
         let hemo.Turn { chat: done, end } = move turn
         let answer = if end is .Done { done.events[done.events.len() - 1].text.clone() } else { "" }
         tell(news, host, job.page, .Ended(move end))
@@ -186,12 +213,19 @@ fn one_turn(boot: Boot, job: Job, news: std.sync.Channel<News>, flag: std.sync.A
     }
 }
 
+/// Removes the folder Hemo made for a chat if nothing is in it. It comes back with the next message.
+pub fn tidy(own: str, home: str) needs { std.sys.Fs } {
+    if !own.starts_with("$home/Hemo/") { return }
+    // `remove` refuses a folder that holds anything, which is the usual case and not a problem.
+    std.sys.Fs.remove(own) catch { std.sys.IoError { .. } => return }
+}
+
 /// Starts a chat, in its own folder unless one was chosen. Also gives the folder it made, if any.
 fn begin(boot: Boot, job: Job) -> (hemo.Chat, str) needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
     let now = std.sys.Clock.wall()
     let date = std.time.format_rfc3339(now)
     let words = if job.text.is_empty() && !job.pictures.is_empty() { file_name(job.pictures[0]) } else { job.text.clone() }
-    let own = if job.folder.is_empty() { new_folder("${boot.home}/Hemo", date[0..10], words)? } else { "" }
+    let own = if job.folder.is_empty() { new_folder("${boot.home}/Hemo", date[0..10], words, job.taken)? } else { "" }
     let folder = if own.is_empty() { job.folder.clone() } else { own.clone() }
     let ns = (now.ns % 1000000000).to_u64() + 1000000000
     let tail = std.text.show(ns)
@@ -201,12 +235,13 @@ fn begin(boot: Boot, job: Job) -> (hemo.Chat, str) needs { std.sys.Fs, std.sys.C
     (move c, own)
 }
 
-/// Makes `base/<date> <first words>`, adding a number if it is taken.
-pub fn new_folder(base: str, date: str, text: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+/// Makes `base/<date>-<first words>`, adding a number if that exists or is in `taken`.
+pub fn new_folder(base: str, date: str, text: str, taken: Vec<str>) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
     std.sys.Fs.make_dir_all(base)?
     let name = plain_name("$date ${folder_words(text)}")
     for n in 1..1000u64 {
         let path = if n == 1 { "$base/$name" } else { "$base/$name-$n" }
+        if taken.contains(path) { continue }
         let made = try std.sys.Fs.create_dir(path)
         match made {
             .Ok(_) => return path

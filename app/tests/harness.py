@@ -12,8 +12,16 @@ for f in ("picture.png", "clip.mp4"):
     shutil.copy(f"{ROOT}/spike/assets/{f}", f"{T}/assets/{f}")
 server = subprocess.Popen([sys.executable, ROOT + "/console/tests/fake_model.py", T + "/requests"], stdout=subprocess.PIPE, text=True)
 port = server.stdout.readline().strip()
-with open(T + "/data/settings.toml", "w") as f:
-    f.write(f'default_model = "fake/m"\neffort = "low"\n[[provider]]\nname = "fake"\nbase_url = "http://127.0.0.1:{port}/v1"\n[[provider.model]]\nid = "m"\ncontext = 131072\n')
+URL = f"http://127.0.0.1:{port}/v1"
+
+
+def settings(*models):
+    """Writes settings with these models on the fake server."""
+    with open(T + "/data/settings.json", "w") as f:
+        json.dump({"default_model": "fake/m", "effort": "low", "provider": [{"name": "fake", "base_url": URL, "model": list(models)}]}, f)
+
+
+settings({"id": "m", "context": 131072})
 
 
 def play(steps, *args):

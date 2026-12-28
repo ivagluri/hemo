@@ -1,0 +1,60 @@
+"""The settings screen: adding a server, its key and models, and removing it. usage: settings.py PATH_TO_APP [KEEP_DIR]"""
+import json, os
+
+from harness import SHOTS, T, URL, asked, done, dump, play
+
+FILE = T + "/data/settings.json"
+
+
+def saved():
+    return json.load(open(FILE))["provider"]
+
+
+try:
+    # From nothing: the app says what to do, and everything is set inside it.
+    os.remove(FILE)
+    d = play([
+        dump("empty"), "type hi", "key enter", "sleep 100", dump("unset"),
+        "key , cmd", "sleep 50", dump("first"), "key enter", "sleep 50", dump("blank"),
+        "type http://example.com/v1", "key tab", "sleep 50", dump("refused"), "key tab shift", dump("again"),
+        "key a cmd", f"type {URL[:-3]}", "key tab", "sleep 400", dump("lost"), "key tab shift", f"type {URL[7:]}/", "key tab", "sleep 400", dump("models"), f"shot {SHOTS}/s1-server.png",
+        "type two words", "key tab", "sleep 50", dump("badkey"), "key tab shift", "key a cmd", "type sk-sesame", dump("typing"), f"shot {SHOTS}/s2-key.png", "key c cmd", "sleep 50", dump("copy"), "key tab", "sleep 500", dump("kept"),
+        "type 128k", "key tab", "sleep 50", "key space", "sleep 50", dump("set"), "key down", "sleep 50", "key space", "sleep 50", dump("sees"),
+        "key escape", "sleep 50", dump("list"), f"shot {SHOTS}/s3-list.png", "key escape", "sleep 50", dump("closed"),
+        "type say hello", "key enter", "sleep 600", dump("sent"), f"shot {SHOTS}/s4-waiting.png", "wait", dump("answered"),
+    ], "--folder", T + "/work")
+    P = {k: v[0]["prefs"] for k, v in d.items()}
+    assert "No model is set up yet" in d["empty"][1] and "No model is set up yet" in d["unset"][1].split("User|hi")[1], d["unset"]
+    assert ">+ Add a server" in P["first"] and P["blank"].endswith("typing: "), (P["first"], P["blank"])
+    assert "must use https" in P["refused"] and P["again"].endswith("typing: http://example.com/v1"), (P["refused"], P["again"])
+    assert "404" in P["lost"] and "/v1" in P["lost"].split("404")[1], P["lost"]
+    assert "org/eyes" in P["models"] and "404" not in P["models"], P["models"]
+    assert "don't have" in P["badkey"] and "sesame" not in P["typing"] and d["copy"][0]["clip"] == "", (P["badkey"], P["typing"])
+    assert "Kept safe" in P["kept"] and "131072" in P["set"], (P["kept"], P["set"])
+    assert P["list"].count("2 models") == 1 and P["closed"] == "", P["list"]
+    assert d["sent"][0]["waiting"] == "true" and d["answered"][0]["waiting"] == "false" and "said hello" in d["answered"][1], d["answered"]
+    s = saved()
+    assert len(s) == 1 and s[0]["base_url"] == URL and s[0]["name"] == URL[7:-3] and "sesame" not in open(FILE).read(), s
+    assert [(m["id"], m["context"], m["images"]) for m in s[0]["model"]] == [("m", 131072, True), ("org/eyes", 0, True)], s
+    gets = [json.loads(x) for x in open(T + "/requests.get")]
+    assert gets[-1] == {"path": "/v1/models", "auth": "Bearer sk-sesame"}, gets
+    posts = [json.loads(x) for x in open(T + "/requests")]
+    assert posts[-1]["auth"] == "Bearer sk-sesame"
+    keys = os.listdir(T + "/script.keys")
+    assert len(keys) == 1, keys
+
+    # The mouse, typing that is not finished when the app quits, and showing a chat instead.
+    row = lambda n: 30 + 26 * n + 13
+    d = play(["key , cmd", "sleep 50", f"click 60 {row(1)}", "sleep 400", dump("open"), f"click 120 {row(3)}", "sleep 50", dump("key"), "key escape", "key n cmd", "sleep 100", dump("chat"),
+              "key , cmd", "sleep 50", "key enter", "sleep 400", "key tab", "key tab", "key a cmd", "type 4096", "key q cmd"])
+    assert URL in d["open"][0]["prefs"] and "typing: " in d["key"][0]["prefs"] and d["chat"][0]["prefs"] == "", d["key"][0]
+    assert saved()[0]["model"][0]["context"] == 4096, saved()
+
+    # Removing takes two presses, and the key goes too. A server never filled in leaves nothing.
+    d = play(["key , cmd", "sleep 50", "key enter", "sleep 400", "key tab shift", "key tab shift", dump("at"), "key enter", "sleep 50", dump("sure"), "key enter", "sleep 50", dump("gone"),
+              "key enter", "sleep 50", "key escape", "sleep 50", dump("none")])
+    assert ">Remove this server" in d["at"][0]["prefs"] and "Press again" in d["sure"][0]["prefs"] and "models" not in d["gone"][0]["prefs"], d["sure"][0]
+    assert saved() == [] and os.listdir(T + "/script.keys") == [], saved()
+    print("ok: settings")
+finally:
+    done()
