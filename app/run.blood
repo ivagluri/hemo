@@ -488,7 +488,10 @@ fn window_loop(mut sh: ui.Window, mut s: State, b: Boot, mut script: Script, job
             notice_until = now + NOTICE_NS
             w.invalidate()
         }
-        if wants.paste {
+        // Only a message can hold files. Names, settings and the system prompt are text.
+        let plain = s.renaming is .Some(_) || s.prefs is .Some(_) || s.picker is .Some(_) || s.editing()
+        // Files wait with the dropped ones, which are collected below.
+        if wants.paste && !plain && (if scripted { script.files.len() == 2 && Shim.paste_test(script.files[0], script.files[1]) == 1 } else { Shim.paste() == 1 }) {} else if wants.paste {
             let got = if scripted { Option.Some(script.clip.clone()) } else { sh.clipboard_read() }
             if got is .Some(t) { if s.renaming is .Some(_) { s.rename_text(t) } else if s.prefs is .Some(_) { s.pref_text(t) } else if s.picker is .Some(_) { s.pick_text(t) } else { s.page.composer.insert(t) } }
             s.follow_caret()

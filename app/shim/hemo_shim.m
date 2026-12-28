@@ -154,23 +154,40 @@ static NSDragOperation drag_entered(id self, SEL _cmd, id<NSDraggingInfo> info) 
     return ok ? NSDragOperationCopy : NSDragOperationNone;
 }
 
-static BOOL perform_drag(id self, SEL _cmd, id<NSDraggingInfo> info) {
-    (void)self; (void)_cmd;
-    NSPasteboard *p = info.draggingPasteboard;
+// Queues the files on a pasteboard, or its picture as a new file. Returns whether there was anything.
+static bool queue_files(NSPasteboard *p, NSString *verb) {
     NSUInteger before = g_drops.count;
     for (NSURL *u in dropped_files(p)) if (u.path) [g_drops addObject:u.path];
     if (g_drops.count == before) {
-        // A picture dragged out of a web page has no file, so give it one.
-        NSData *data = [p dataForType:NSPasteboardTypePNG] ?: [p dataForType:NSPasteboardTypeTIFF];
-        NSBitmapImageRep *rep = data ? [NSBitmapImageRep imageRepWithData:data] : nil;
-        NSData *png = [rep representationUsingType:NSBitmapImageFileTypePNG properties:@{}];
+        // A picture from a web page or a screenshot has no file, so give it one.
+        NSData *png = [p dataForType:NSPasteboardTypePNG];
+        if (!png && [NSImage canInitWithPasteboard:p]) {
+            NSData *tiff = [[NSImage alloc] initWithPasteboard:p].TIFFRepresentation;
+            png = tiff ? [[NSBitmapImageRep imageRepWithData:tiff] representationUsingType:NSBitmapImageFileTypePNG properties:@{}] : nil;
+        }
         NSString *path = [NSTemporaryDirectory() stringByAppendingPathComponent:
-            [NSString stringWithFormat:@"dropped-%@.png", [NSUUID.UUID.UUIDString substringToIndex:8]]];
+            [NSString stringWithFormat:@"%@-%@.png", verb, [NSUUID.UUID.UUIDString substringToIndex:8]]];
         if (png && [png writeToFile:path atomically:YES]) [g_drops addObject:path];
     }
-    blood_ui_post_event(g_host, 0x4002, 0, 0, 0);
     return g_drops.count > before;
 }
+
+static BOOL perform_drag(id self, SEL _cmd, id<NSDraggingInfo> info) {
+    (void)self; (void)_cmd;
+    bool any = queue_files(info.draggingPasteboard, @"dropped");
+    blood_ui_post_event(g_host, 0x4002, 0, 0, 0);
+    return any;
+}
+
+// Text wins over a picture, because many apps put a picture of the text beside it. Copied files win over
+// text, which is then only their names.
+static bool paste_from(NSPasteboard *p) {
+    if (dropped_files(p).count == 0 && [p stringForType:NSPasteboardTypeString].length > 0) return false;
+    return queue_files(p, @"pasted");
+}
+
+// Takes files or a picture off the clipboard, to be collected like drops. Returns 0 when it holds text or nothing.
+uint32_t hemo_paste(void) { return paste_from(NSPasteboard.generalPasteboard); }
 
 static NSView *metal_view(NSView *v) {
     if ([NSStringFromClass(v.class) isEqualToString:@"UiMetalView"]) return v;
@@ -226,6 +243,23 @@ uint32_t hemo_drops_test(const uint8_t *path, size_t len) {
         && [(id)g_view performDragOperation:info];
     [f.draggingPasteboard releaseGlobally];
     return ok;
+}
+
+// For tests: the same from a private pasteboard. `what` has f for the file, p for its data as a PNG, t for
+// its data as a TIFF and s for some text.
+uint32_t hemo_paste_test(const uint8_t *what, size_t what_len, const uint8_t *path, size_t len) {
+    NSString *w = [[NSString alloc] initWithBytes:what length:what_len encoding:NSUTF8StringEncoding];
+    NSString *file = [[NSString alloc] initWithBytes:path length:len encoding:NSUTF8StringEncoding];
+    NSPasteboard *p = [NSPasteboard pasteboardWithUniqueName];
+    NSPasteboardItem *item = [NSPasteboardItem new];
+    if ([w containsString:@"f"]) [item setString:[NSURL fileURLWithPath:file].absoluteString forType:NSPasteboardTypeFileURL];
+    if ([w containsString:@"p"]) [item setData:[NSData dataWithContentsOfFile:file] forType:NSPasteboardTypePNG];
+    if ([w containsString:@"t"]) [item setData:[[NSImage alloc] initWithContentsOfFile:file].TIFFRepresentation forType:NSPasteboardTypeTIFF];
+    if ([w containsString:@"s"]) [item setString:@"words" forType:NSPasteboardTypeString];
+    [p writeObjects:@[ item ]];
+    bool any = paste_from(p);
+    [p releaseGlobally];
+    return any;
 }
 
 // Moves a file or folder to the Trash, where it can be put back. Returns 1 when it did.

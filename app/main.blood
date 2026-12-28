@@ -8,6 +8,8 @@ extern service Shim {
     fn drops_install(host: u64) = "hemo_drops_install"
     fn drops_take(mut out: [u8]) -> u32 = "hemo_drops_take"
     fn drops_test(path: [u8]) -> u32 = "hemo_drops_test"
+    fn paste() -> u32 = "hemo_paste"
+    fn paste_test(what: [u8], path: [u8]) -> u32 = "hemo_paste_test"
     fn menu(lines: [u8]) -> u32 = "hemo_menu"
     fn menu_test(lines: [u8], mut out: [u8]) -> u32 = "hemo_menu_test"
     fn reveal(path: [u8]) -> u32 = "hemo_reveal"
@@ -819,7 +821,7 @@ fn State.open_prompt(mut s: State, move text: str) {
     s.settle()
 }
 
-/// Adds a dropped file to the next message.
+/// Adds a dropped or pasted file to the next message.
 fn State.attach(mut s: State, path: str) needs { std.sys.Fs } {
     for f in s.page.attached { if f.path == path { return } }
     let picture = is_picture(path)

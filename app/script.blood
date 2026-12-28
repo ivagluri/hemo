@@ -4,7 +4,7 @@
 /// engine), `waitask`, `sleep MS`, `size`, `shot FILE`, `dump FILE`, `syskey CODE FLAGS`, `drop PATH`, `sysdrop PATH`, `quit`. `\n` in TEXT is a newline.
 namespace app
 
-struct Script { steps: Vec<str> = [], at: u64 = 0, clip: str = "", pick: str = "", until: u64 = 0, settle: u64 = 0, said: u64 = 0, since: u64 = 0, patience: u64 = 8000000000, code: u8 = 0 }
+struct Script { steps: Vec<str> = [], at: u64 = 0, clip: str = "", pick: str = "", files: Vec<str> = [], until: u64 = 0, settle: u64 = 0, said: u64 = 0, since: u64 = 0, patience: u64 = 8000000000, code: u8 = 0 }
 
 fn Script.load(path: str) -> Script needs { std.sys.Fs, std.sys.Stdio } {
     let text: Option<str> = try std.sys.Fs.read_text(path)
@@ -50,6 +50,8 @@ fn Script.step(mut r: Script, mut s: State, mut w: ui.Scene<Msg>, sh: ui.Window,
         "waitname" => if s.card(s.page.id) is .Some(c) { if !c.named { return false } } else { return false }
         // The folder the next folder chooser gives.
         "pick" => r.pick = rest.clone()
+        // What the clipboard holds besides text: letters as `hemo_paste_test` has them, then a file.
+        "board" => r.files = if rest.is_empty() { [] } else { [word_of(rest), rest[word_of(rest).len() + 1..rest.len()].clone()] }
         // Right-clicks in the chat, on the first row holding the text, or at a point.
         "menuon" => {
             for i in 0..s.page.log.rows.len() {
@@ -175,6 +177,8 @@ fn Script.step(mut r: Script, mut s: State, mut w: ui.Scene<Msg>, sh: ui.Window,
     r.settle = 2
     false
 }
+
+fn word_of(s: str) -> str { s.split(" ")[0].clone() }
 
 /// Sends a message straight to the window, for what the test input can't do, such as the right button.
 fn on_script(mut s: State, move msg: Msg) { let _ = on(mut s, move msg, ui.Cmds.new<Msg>()) }
