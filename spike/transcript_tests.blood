@@ -1,0 +1,79 @@
+namespace spike.transcript_tests
+
+fn sample() -> str {
+    "# Title\n\nSome **bold** words and `code` that are long enough to wrap onto more rows.\n- a list item that also wraps because it is long\n```rust\nfn main() { let x = \"hi\"; }\n```\n日本語のテキスト and an emoji 🔥 here\nlast"
+}
+
+fn dump(t: spike.Transcript) -> str {
+    let out = ""
+    for r in t.rows { out.push("${r.indent}|${r.text}|${r.join}|${r.spans.len()}\n") }
+    out
+}
+
+test "streaming in any chunk size lays out the same rows as one feed" {
+    let whole = spike.Transcript.new(30, 20.0)
+    whole.feed(sample())
+    let chars: Vec<str> = []
+    for c in sample().chars() {
+        let one = ""
+        one.push_char(c)
+        chars.push(one)
+    }
+    for size in 1..12u64 {
+        let t = spike.Transcript.new(30, 20.0)
+        let chunk = ""
+        for i in 0..chars.len() {
+            chunk.push(chars[i])
+            if (i + 1) % size == 0 {
+                t.feed(chunk)
+                chunk = ""
+            }
+        }
+        t.feed(chunk)
+        assert dump(t) == dump(whole)
+        assert t.height() == whole.height()
+    }
+}
+
+test "rows fit the width" {
+    let t = spike.Transcript.new(30, 20.0)
+    t.feed(sample())
+    for r in t.rows { assert r.indent + spike.text_cols(r.text) <= 30 }
+}
+
+test "copying a wrapped paragraph joins its rows again" {
+    let t = spike.Transcript.new(20, 20.0)
+    t.feed("one two three four five six seven eight\nnext")
+    assert t.rows.len() > 2
+    let end = spike.Pos { row: t.rows.len() - 1, byte: 4 }
+    let start = spike.Pos { row: 0, byte: 0 }
+    assert t.text_between(start, end) == "one two three four five six seven eight\nnext"
+    assert t.text_between(end, start) == t.text_between(start, end)
+}
+
+test "a word longer than a row survives copying" {
+    let t = spike.Transcript.new(10, 20.0)
+    t.feed("abcdefghijklmnopqrstuvwxyz")
+    assert t.rows.len() == 3
+    assert t.text_between(spike.Pos { row: 0, byte: 0 }, spike.Pos { row: 2, byte: 6 }) == "abcdefghijklmnopqrstuvwxyz"
+}
+
+test "points map to characters, including wide ones" {
+    let t = spike.Transcript.new(40, 20.0)
+    t.feed("日本 ab\nsecond")
+    assert t.hit(0.4, 5.0) == spike.Pos { row: 0, byte: 0 }
+    assert t.hit(2.1, 5.0) == spike.Pos { row: 0, byte: 3 }
+    assert t.hit(99.0, 5.0) == spike.Pos { row: 0, byte: 9 }
+    assert t.hit(0.0, 25.0) == spike.Pos { row: 1, byte: 0 }
+    assert t.hit(3.0, 999.0) == spike.Pos { row: 1, byte: 6 }
+    assert t.hit(3.0, -9.0) == spike.Pos { row: 0, byte: 0 }
+}
+
+test "changing the width matches laying out at that width" {
+    let a = spike.Transcript.new(30, 20.0)
+    a.feed(sample())
+    a.set_cols(44)
+    let b = spike.Transcript.new(44, 20.0)
+    b.feed(sample())
+    assert dump(a) == dump(b)
+}

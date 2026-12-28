@@ -1,0 +1,285 @@
+/// Lays streamed Markdown out as monospaced rows, and maps points to text for selection.
+namespace spike
+
+@derive(Copy, Eq, Show)
+pub enum Tone { Text, Bold, Code, Head, Dim, Keyword, Str, Number, Comment, Func }
+
+@derive(Copy, Eq, Show)
+pub struct Span { pub start: u64, pub end: u64, pub tone: Tone }
+
+/// What copying puts between a row and the one before it.
+@derive(Copy, Eq, Show)
+pub enum Join { Newline, Space, Nothing }
+
+@derive(Copy, Eq, Show)
+pub enum RowKind { Text, Code, Image, Video }
+
+pub struct Row {
+    pub text: str
+    pub spans: Vec<Span>
+    pub kind: RowKind = .Text
+    pub join: Join = .Newline
+    /// Columns the row is shifted right by. Not part of the text.
+    pub indent: u64 = 0
+}
+
+/// A caret position: a row and a byte offset in its text.
+@derive(Copy, Eq, Show)
+pub struct Pos { pub row: u64, pub byte: u64 }
+
+pub fn Pos.before(a: Pos, b: Pos) -> bool { a.row < b.row || (a.row == b.row && a.byte < b.byte) }
+
+pub struct Transcript {
+    pub rows: Vec<Row> = []
+    /// `tops[i]` is where row `i` starts; one extra entry holds the total height.
+    pub tops: Vec<f32> = [0.0]
+    pub cols: u64 = 80
+    pub line_h: f32 = 20.0
+    pub media_h: f32 = 320.0
+    src: str = ""
+    /// Start in `src` of the unfinished last line, and the first row laid out from it.
+    tail: u64 = 0
+    tail_row: u64 = 0
+    fenced: bool = false
+    lexer: syntax.Lexer
+}
+
+pub fn Transcript.new(cols: u64, line_h: f32) -> Transcript {
+    Transcript { cols, line_h, lexer: syntax.start("") }
+}
+
+/// Columns a character takes: 2 for East Asian wide characters and emoji.
+pub fn char_cols(c: u32) -> u64 {
+    if c < 0x1100 { return 1 }
+    if c <= 0x115f || (c >= 0x2e80 && c <= 0xa4cf) || (c >= 0xac00 && c <= 0xd7a3)
+        || (c >= 0xf900 && c <= 0xfaff) || (c >= 0xfe30 && c <= 0xfe6f)
+        || (c >= 0xff00 && c <= 0xff60) || (c >= 0x1f300 && c <= 0x1faff) || (c >= 0x20000 && c <= 0x3fffd) { 2 } else { 1 }
+}
+
+pub fn text_cols(s: str) -> u64 {
+    let n: u64 = 0
+    for c in s.chars() { n += char_cols(c) }
+    n
+}
+
+pub fn Transcript.height(t: Transcript) -> f32 { t.tops[t.rows.len()] }
+
+pub fn Transcript.is_empty(t: Transcript) -> bool { t.src.is_empty() }
+
+fn Transcript.push_row(mut t: Transcript, move row: Row) {
+    let h = match row.kind { .Image | .Video => t.media_h + t.line_h, _ => t.line_h }
+    let top = t.tops[t.rows.len()]
+    t.tops.push(top + h)
+    t.rows.push(move row)
+}
+
+fn Transcript.drop_tail(mut t: Transcript) {
+    t.rows.truncate(t.tail_row)
+    t.tops.truncate(t.tail_row + 1)
+}
+
+/// Appends streamed text. Only the unfinished last line is laid out again.
+pub fn Transcript.feed(mut t: Transcript, more: str) {
+    t.src.push(more)
+    t.drop_tail()
+    loop (from: u64 = t.tail) {
+        let nl = t.src.find_from("\n", from) catch { NotFound { .. } => break }
+        let line = t.src[from..nl].clone()
+        t.lay_line(line, true)
+        t.tail = nl + 1
+        t.tail_row = t.rows.len()
+        continue(nl + 1)
+    }
+    if t.tail < t.src.len() {
+        let line = t.src[t.tail..t.src.len()].clone()
+        t.lay_line(line, false)
+    }
+}
+
+/// Lays everything out again for a new width.
+pub fn Transcript.set_cols(mut t: Transcript, cols: u64) {
+    if cols == t.cols || cols == 0 { return }
+    t.cols = cols
+    t.tail = 0
+    t.tail_row = 0
+    t.fenced = false
+    t.lexer = syntax.start("")
+    t.feed("")
+}
+
+fn tone_of(k: syntax.Tone) -> Tone {
+    match k {
+        .Keyword | .Type => .Keyword
+        .StringLit => .Str
+        .Number | .Constant => .Number
+        .Comment => .Comment
+        .Function => .Func
+        _ => .Code
+    }
+}
+
+/// Lays out one source line. `done` is false while its newline has not arrived.
+fn Transcript.lay_line(mut t: Transcript, line: str, done: bool) {
+    if line.starts_with("```") {
+        if done {
+            t.fenced = !t.fenced
+            if t.fenced { t.lexer = syntax.start(line[3..line.len()].trim()) }
+        }
+        let n = line.len()
+        t.push_row(Row { text: line.clone(), spans: [Span { start: 0, end: n, tone: .Dim }], kind: .Code })
+        return
+    }
+    if t.fenced {
+        let found: Vec<syntax.Span> = []
+        if done { syntax.lex_line(mut t.lexer, line, mut found) } else {
+            let probe = t.lexer.clone()
+            syntax.lex_line(mut probe, line, mut found)
+        }
+        let spans: Vec<Span> = []
+        for s in found { spans.push(Span { start: s.start, end: s.end, tone: tone_of(s.tone) }) }
+        t.wrap(line, spans, .Code, 0, 0)
+        return
+    }
+    if line.starts_with("![") && line.ends_with(")") {
+        let kind: RowKind = if line.contains(".mp4") { .Video } else { .Image }
+        let n = line.len()
+        t.push_row(Row { text: line.clone(), spans: [Span { start: 0, end: n, tone: .Dim }], kind })
+        return
+    }
+    if line.starts_with("#") {
+        let n = line.len()
+        t.wrap(line, [Span { start: 0, end: n, tone: .Head }], .Text, 0, 0)
+        return
+    }
+    let hang: u64 = if line.starts_with("- ") { 2 } else { 0 }
+    let text = ""
+    let spans: Vec<Span> = []
+    inline_spans(line, mut text, mut spans)
+    t.wrap(text, spans, .Text, 0, hang)
+}
+
+priv const STAR: u8 = '*'
+priv const TICK: u8 = '`'
+
+/// Strips `**bold**` and backtick markers from `line` into `out`, recording a span for each run.
+/// A marker with no partner stays as text.
+fn inline_spans(line: str, mut out: str, mut spans: Vec<Span>) {
+    loop (at: u64 = 0) {
+        if at >= line.len() { break }
+        let bold = line[at..line.len()].starts_with("**")
+        let code = line.byte(at) == TICK
+        if bold || code {
+            let mark = if bold { "**" } else { "`" }
+            let from = at + mark.len()
+            let close = line.find_from(mark, from) ?? 0
+            if close > from {
+                let start = out.len()
+                out.push(line[from..close])
+                spans.push(Span { start, end: out.len(), tone: if bold { .Bold } else { .Code } })
+                continue(close + mark.len())
+            }
+        }
+        let next = at + 1
+        while next < line.len() && line.byte(next) != STAR && line.byte(next) != TICK { next += 1 }
+        let start = out.len()
+        out.push(line[at..next])
+        spans.push(Span { start, end: out.len(), tone: .Text })
+        continue(next)
+    }
+}
+
+fn clip_spans(spans: [Span], from: u64, to: u64) -> Vec<Span> {
+    let out: Vec<Span> = []
+    for s in spans {
+        let a = std.num.max(s.start, from)
+        let b = std.num.min(s.end, to)
+        if a < b { out.push(Span { start: a - from, end: b - from, tone: s.tone }) }
+    }
+    out
+}
+
+/// Breaks `text` into rows at spaces, or inside a word that is longer than a row.
+fn Transcript.wrap(mut t: Transcript, text: str, spans: [Span], kind: RowKind, indent: u64, hang: u64) {
+    let start: u64 = 0
+    let at: u64 = 0
+    let col: u64 = indent
+    let space: Option<u64> = .None
+    let join: Join = .Newline
+    let inset = indent
+    while at < text.len() {
+        let c = std.text.decode_char(text, at)
+        let w = char_cols(c.c)
+        if col + w > t.cols && at > start {
+            let cut = at
+            let next = at
+            let next_join: Join = .Nothing
+            if c.c == 32 {
+                next = at + 1
+                next_join = .Space
+            } else if kind != .Code && space is .Some(s) {
+                cut = s
+                next = s + 1
+                next_join = .Space
+            }
+            t.push_row(Row { text: text[start..cut].clone(), spans: clip_spans(spans, start, cut), kind, join, indent: inset })
+            join = next_join
+            inset = indent + hang
+            start = next
+            at = next
+            col = inset
+            space = .None
+            continue
+        }
+        if c.c == ' ' && at > start { space = .Some(at) }
+        col += w
+        at += c.len
+    }
+    t.push_row(Row { text: text[start..text.len()].clone(), spans: clip_spans(spans, start, text.len()), kind, join, indent: inset })
+}
+
+/// The row at content height `y`, clamped to the first and last rows.
+pub fn Transcript.row_at(t: Transcript, y: f32) -> u64 {
+    let lo: u64 = 0
+    let hi = t.rows.len()
+    while lo + 1 < hi {
+        let mid = (lo + hi) / 2
+        if t.tops[mid] <= y { lo = mid } else { hi = mid }
+    }
+    lo
+}
+
+/// The caret position nearest a point, where `x` is in columns.
+pub fn Transcript.hit(t: Transcript, x: f32, y: f32) -> Pos {
+    if t.rows.is_empty() { return Pos { row: 0, byte: 0 } }
+    if y < 0.0 { return Pos { row: 0, byte: 0 } }
+    let row = t.row_at(y)
+    let text: view str = t.rows[row].text
+    if y >= t.height() { return Pos { row, byte: text.len() } }
+    let col = t.rows[row].indent.to_f32()
+    let at: u64 = 0
+    while at < text.len() {
+        let c = std.text.decode_char(text, at)
+        let w = char_cols(c.c).to_f32()
+        if x < col + w / 2.0 { break }
+        col += w
+        at += c.len
+    }
+    Pos { row, byte: at }
+}
+
+/// The text between two positions, in either order, with soft-wrapped rows joined again.
+pub fn Transcript.text_between(t: Transcript, a: Pos, b: Pos) -> str {
+    let (from, to) = if b.before(a) { (b, a) } else { (a, b) }
+    let out = ""
+    if t.rows.is_empty() { return out }
+    for i in from.row..=to.row {
+        if i > from.row {
+            match t.rows[i].join { .Newline => out.push("\n"), .Space => out.push(" "), .Nothing => {} }
+        }
+        let n = t.rows[i].text.len()
+        let s = if i == from.row { std.num.min(from.byte, n) } else { 0 }
+        let e = if i == to.row { std.num.min(to.byte, n) } else { n }
+        if s < e { out.push(t.rows[i].text[s..e]) }
+    }
+    out
+}

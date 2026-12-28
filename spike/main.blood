@@ -1,0 +1,465 @@
+/// The stage 0 window: streams a long fake reply, and lets you scroll, select, copy and drop files.
+/// `--auto DIR` drives it without a user, writes screenshots and measurements to DIR, then quits.
+namespace spike
+
+extern service Shim {
+    fn drop_install(host: u64) -> i32 = "hemo_drop_install"
+    fn drop_take(mut out: [u8]) -> u64 = "hemo_drop_take"
+    fn drop_selftest(path: [u8]) -> i32 = "hemo_drop_selftest"
+    fn video_open(path: [u8], w: u32, h: u32) -> i32 = "hemo_video_open"
+    fn video_play(on: u32) = "hemo_video_play"
+    fn video_frame(mut out: [u8]) -> u32 = "hemo_video_frame"
+    fn footprint() -> u64 = "hemo_footprint"
+    fn cpu_ns() -> u64 = "hemo_cpu_ns"
+}
+
+priv const W: f32 = 900.0
+priv const H: f32 = 700.0
+priv const HEAD_H: f32 = 30.0
+priv const FOOT_H: f32 = 74.0
+priv const PAD: f32 = 14.0
+priv const PT: f32 = 13.0
+priv const LINE_H: f32 = 19.0
+priv const MONO: u8 = 16
+priv const MONO_BOLD: u8 = 17
+priv const VIDEO_W: u64 = 1140
+priv const VIDEO_H: u64 = 640
+/// Characters streamed per second. Local models manage a few hundred.
+priv const DEFAULT_CPS: u64 = 4000
+
+pub enum Msg {
+    Press { x: f32, y: f32, clicks: u32 }
+    Drag { x: f32, y: f32 }
+    Release
+    Wheel { dy: f32 }
+    SelectAll
+    CopySelection
+    Input { text: str }
+    Quit
+}
+
+pub struct State {
+    log: Transcript
+    scroll: f32 = 0.0
+    /// Follow new text while scrolled to the end.
+    stick: bool = true
+    view_w: f32 = W
+    view_h: f32 = 596.0
+    char_w: f32 = 8.0
+    anchor: Pos = Pos { row: 0, byte: 0 }
+    focus: Pos = Pos { row: 0, byte: 0 }
+    dragging: bool = false
+    clip: Option<str> = .None
+    image: ui.ImageId
+    video: ui.ImageId
+    dropped: Vec<str> = []
+    input: str = ""
+    status: str = ""
+}
+
+fn State.max_scroll(s: State) -> f32 { std.num.max(s.log.height() - s.view_h, 0.0) }
+
+fn State.scroll_by(mut s: State, dy: f32) {
+    s.scroll = std.num.clamp(s.scroll + dy, 0.0, s.max_scroll())
+    s.stick = s.scroll >= s.max_scroll() - 1.0
+}
+
+fn State.video_visible(s: State) -> bool {
+    if s.log.rows.is_empty() { return false }
+    for i in s.log.row_at(s.scroll)..s.log.rows.len() {
+        if s.log.tops[i] > s.scroll + s.view_h { return false }
+        if s.log.rows[i].kind is .Video { return true }
+    }
+    false
+}
+
+fn State.pos_at(s: State, x: f32, y: f32) -> Pos {
+    s.log.hit((x - PAD) / s.char_w, y + s.scroll)
+}
+
+fn ink(t: Tone) -> ui.Color {
+    match t {
+        .Text => ui.Color.from_rgb(0xd6d6d6u32, 1.0)
+        .Bold => ui.Color.from_rgb(0xffffffu32, 1.0)
+        .Head => ui.Color.from_rgb(0xff7a7au32, 1.0)
+        .Code => ui.Color.from_rgb(0xe6c384u32, 1.0)
+        .Dim | .Comment => ui.Color.from_rgb(0x7a7a80u32, 1.0)
+        .Keyword => ui.Color.from_rgb(0xc792eau32, 1.0)
+        .Str => ui.Color.from_rgb(0xa5d6a7u32, 1.0)
+        .Number => ui.Color.from_rgb(0xf78c6cu32, 1.0)
+        .Func => ui.Color.from_rgb(0x82aaffu32, 1.0)
+    }
+}
+
+fn draw_row(s: State, i: u64, mut v: ui.View<Msg>) {
+    let row: view Row = s.log.rows[i]
+    let left = PAD + row.indent.to_f32() * s.char_w
+    if row.kind is .Code {
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: 0.0, y: 0.0, w: s.view_w, h: LINE_H + 1.0 }, fill: ui.Color.from_rgb(0x1b1b1fu32, 1.0) })
+    }
+    let (from, to) = if s.focus.before(s.anchor) { (s.focus, s.anchor) } else { (s.anchor, s.focus) }
+    if from != to && i >= from.row && i <= to.row {
+        let n = row.text.len()
+        let a = if i == from.row { std.num.min(from.byte, n) } else { 0 }
+        let b = if i == to.row { std.num.min(to.byte, n) } else { n }
+        let x = left + text_cols(row.text[0..a]).to_f32() * s.char_w
+        // A selected line break shows as half a column.
+        let extra: f32 = if i < to.row { 0.5 } else { 0.0 }
+        let w = (text_cols(row.text[a..b]).to_f32() + extra) * s.char_w
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x, y: 0.0, w, h: LINE_H }, fill: ui.Color.from_rgb(0x3d5a80u32, 1.0) })
+    }
+    let col: f32 = 0.0
+    for sp in row.spans {
+        let part = row.text[sp.start..sp.end]
+        let cols = text_cols(part).to_f32()
+        let face = if sp.tone is .Bold | .Head { MONO_BOLD } else { MONO }
+        let at = ui.Rect { x: left + col * s.char_w, y: 0.0, w: cols * s.char_w + 4.0, h: LINE_H }
+        let _ = v.paint_text(part, ui.PaintText { at, color: ink(sp.tone), font: ui.Font.sized(PT, face) })
+        col += cols
+    }
+}
+
+fn draw(s: State, mut v: ui.View<Msg>) {
+    let t = ui.Theme.dark()
+    let small = v.style(ui.Style { font: ui.Font.sized(11.0, MONO), color: .Some(t.muted) })
+    v.key(ui.KeyIn.Char { ch: 'c' }, ui.Mods { cmd: true }, .CopySelection)
+    v.key(ui.KeyIn.Char { ch: 'a' }, ui.Mods { cmd: true }, .SelectAll)
+    v.key(ui.KeyIn.Char { ch: 'q' }, ui.Mods { cmd: true }, .Quit)
+    v.col("root", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(t.bg) }) }) { mut v =>
+        v.row("head", ui.Box { h: .Fixed(HEAD_H), align: .Center, pad: ui.Insets.xy(PAD, 0.0) }) { mut v =>
+            v.text("status", s.status, small)
+        }
+        v.col("body", ui.Box { h: .Fill, style: v.style(ui.Style { clip_children: true }) }) { mut v =>
+            let count = s.log.rows.len()
+            if count > 0 {
+                let first = s.log.row_at(s.scroll)
+                let end = std.num.min(s.log.row_at(s.scroll + s.view_h) + 2, count)
+                let at = ui.ListAt { first, end, anchor: first, top: s.log.tops[first] - s.scroll, sticky: .None, count }
+                v.list("log", ui.Box { h: .Fill }, at) { mut v =>
+                    for i in first..end {
+                        let h = s.log.tops[i + 1] - s.log.tops[i]
+                        v.col_ix(i, ui.Box { h: .Fixed(h) }) { mut v =>
+                            draw_row(s, i, mut v)
+                            let kind = s.log.rows[i].kind
+                            if kind is .Image | .Video {
+                                v.spacer("gap", .Fill, .Fixed(LINE_H))
+                                let mh = s.log.media_h - 8.0
+                                let id = if kind is .Image { s.image } else { s.video }
+                                let ratio: f32 = if kind is .Image { 1.5 } else { 1.78125 }
+                                v.row("media", ui.Box { pad: ui.Insets.xy(PAD, 0.0) }) { mut v =>
+                                    v.image_styled("pic", ui.Size { w: mh * ratio, h: mh }, id, v.style(ui.Style { radius: 6.0 }))
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        v.on_input { move ev =>
+            match ev.kind {
+                .Down { button, clicks } if button == ui.Button.Left => .Send(.Press { x: ev.x, y: ev.y, clicks })
+                .Move if s.dragging => .Send(.Drag { x: ev.x, y: ev.y })
+                .Up { .. } => .Send(.Release)
+                .Wheel { dy, .. } => .Send(.Wheel { dy })
+                _ => .Pass
+            }
+        }
+        v.col("foot", ui.Box { h: .Fixed(FOOT_H), gap: 4.0, pad: ui.Insets.xy(PAD, 6.0) }) { mut v =>
+            v.field("input", "Message", s.input, ui.FieldSpec { h: .Fixed(32.0), font: .Some(ui.Font.sized(PT, MONO)) }) { move text => .Input { text: move text } }
+            let last = if s.dropped.is_empty() { "Drop a file anywhere in this window" } else { "Dropped: ${s.dropped[s.dropped.len() - 1]}" }
+            v.text("drops", last, small)
+        }
+    }
+}
+
+/// The word around `p`, for a double-click.
+fn word_at(t: Transcript, p: Pos) -> (Pos, Pos) {
+    if t.rows.is_empty() { return (p, p) }
+    let text: view str = t.rows[p.row].text
+    let a = p.byte
+    let b = p.byte
+    while a > 0 && text.byte(a - 1) != ' ' { a -= 1 }
+    while b < text.len() && text.byte(b) != ' ' { b += 1 }
+    (Pos { row: p.row, byte: a }, Pos { row: p.row, byte: b })
+}
+
+fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    match move msg {
+        .Press { x, y, clicks } => {
+            let p = s.pos_at(x, y)
+            s.dragging = true
+            if clicks == 2 {
+                let (a, b) = word_at(s.log, p)
+                s.anchor = a
+                s.focus = b
+            } else if clicks >= 3 && !s.log.rows.is_empty() {
+                s.anchor = Pos { row: p.row, byte: 0 }
+                s.focus = Pos { row: p.row, byte: s.log.rows[p.row].text.len() }
+            } else {
+                s.anchor = p
+                s.focus = p
+            }
+        }
+        .Drag { x, y } => {
+            // Dragging past an edge scrolls.
+            if y < 0.0 { s.scroll_by(y) } else if y > s.view_h { s.scroll_by(y - s.view_h) }
+            s.focus = s.pos_at(x, y)
+        }
+        .Release => s.dragging = false
+        .Wheel { dy } => s.scroll_by(dy)
+        .SelectAll => {
+            if !s.log.rows.is_empty() {
+                let last = s.log.rows.len() - 1
+                s.anchor = Pos { row: 0, byte: 0 }
+                s.focus = Pos { row: last, byte: s.log.rows[last].text.len() }
+            }
+        }
+        .CopySelection => s.clip = .Some(s.log.text_between(s.anchor, s.focus))
+        .Input { text } => s.input = move text
+        .Quit => cmds.quit()
+    }
+    move cmds
+}
+
+fn reply(n: u64) -> str {
+    let out = ""
+    for i in 0..n {
+        out.push("## Section ${i + 1}: streaming a formatted reply\n\nThis paragraph has **bold text**, some `inline code`, and enough words to wrap across several rows in a normal window, so selection has to join soft-wrapped rows back together when you copy it. 日本語 and emoji 🔥 take two columns.\n\n- a short list item\n- a longer list item that keeps going until it needs a second row, which should line up under the first word rather than the dash\n\n```rust\n// Highlighted by Blood's own lexer.\nfn fib(n: u64) -> u64 {\n    if n < 2 { return n; }\n    let label = \"fibonacci\";\n    fib(n - 1) + fib(n - 2) // ${i}\n}\n```\n\n")
+        if i == 0 { out.push("![A test picture](picture.png)\n\n") }
+        if i == 1 { out.push("![A test video](clip.mp4)\n\n") }
+    }
+    out.push("The end.")
+    out
+}
+
+/// Durations in nanoseconds, kept to report percentiles.
+struct Samples { ns: Vec<u64> = [] }
+
+fn Samples.report(mut p: Samples) -> str {
+    if p.ns.is_empty() { return "none" }
+    p.ns.sort()
+    let n = p.ns.len()
+    "n=$n p50=${us(p.ns[n / 2])} p99=${us(p.ns[n * 99 / 100])} max=${us(p.ns[n - 1])}"
+}
+
+fn us(ns: u64) -> str { "${ns / 1000}us" }
+
+fn load_picture(path: str, mut sh: ui.Window) -> ui.ImageId needs { std.sys.Fs, ui.WindowHost } {
+    let bytes = std.sys.Fs.read(path) catch { _ => return ui.ImageId.none() }
+    let pic = image.decode(bytes, image.Caps.default()) catch { _ => return ui.ImageId.none() }
+    let small = image.resize(pic, 960, 640) catch { _ => return ui.ImageId.none() }
+    sh.upload_image(small.pixels, 960, 640)
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let started = std.perf.now_ns()
+    let args = std.os.args()
+    let auto_dir = ""
+    let assets = "spike/assets"
+    let sections: u64 = 12
+    let cps = DEFAULT_CPS
+    let i: u64 = 0
+    while i + 1 < args.len() {
+        match args[i] {
+            "--auto" => auto_dir = args[i + 1].clone()
+            "--assets" => assets = args[i + 1].clone()
+            "--cps" => cps = std.num.parse_u64(args[i + 1]) ?? cps
+            "--sections" => sections = std.num.parse_u64(args[i + 1]) ?? sections
+            _ => {}
+        }
+        i += 2
+    }
+    provide { ui.WindowHost, Shim } { run(started, auto_dir, assets, sections, cps) }
+}
+
+fn run(started: u64, auto_dir: str, assets: str, sections: u64, cps: u64) -> u8 needs { ui.WindowHost, Shim, std.sys.Fs, std.sys.Stdio } {
+    let sh = ui.Window.open(W, H, "Hemo stage 0", ui.tokens.Theme.Dark, ui.SurfaceMode.Standard {})
+    if !sh.is_open() { return 2 }
+    defer sh.close()
+    if !sh.font(MONO, "Menlo", 0) || !sh.font(MONO_BOLD, "Menlo", 3) { return 3 }
+    let char_w = sh.measure_text("MMMMMMMMMMMMMMMMMMMM", PT, MONO, "") / 20.0
+    let slot = ui.ExternalSlot.new(1)
+    let video = match slot { .Some(x) => ui.ImageId.external(x), .None => ui.ImageId.none() }
+    let cols = ((W - PAD * 2.0) / char_w).to_u64()
+    let s = State { log: Transcript.new(cols, LINE_H), char_w, image: ui.ImageId.none(), video, view_h: H - HEAD_H - FOOT_H }
+    let w = ui.Scene.open<Msg>(256, W, H)
+    let no_event = ui.engine.HostEvent { kind: 0, mods: 0, a: 0, b: 0, t_ns: 0 }
+    let ev: buf<ui.engine.HostEvent> = std.buf.filled<ui.engine.HostEvent>(64, no_event)
+    let text = ui.OutlineText { advance: 8.0 }
+    let drop_ok = Shim.drop_install(sh.host_handle()) == 1
+
+    let t0 = std.perf.now_ns()
+    s.image = load_picture("$assets/picture.png", mut sh)
+    let picture_ns = std.perf.now_ns() - t0
+    let pixels: Vec<u8> = Vec.filled(VIDEO_W * VIDEO_H * 4, 0)
+    let video_ok = Shim.video_open("$assets/clip.mp4", VIDEO_W.to_u32(), VIDEO_H.to_u32()) == 1
+    Shim.video_play(1)
+
+    let source = reply(sections)
+    let sent: u64 = 0
+    let stream_start = std.perf.now_ns()
+    let first_frame_ns: u64 = 0
+    let stream_ns: u64 = 0
+    let feed_cost = Samples {}
+    let frame_cost = Samples {}
+    let work_cost = Samples {}
+    let scroll_gap = Samples {}
+    let video_frames: u64 = 0
+    let last_present: u64 = 0
+    let auto = !auto_dir.is_empty()
+    let phase: u64 = 0
+    let ticks: u64 = 0
+    let copied = ""
+    let drop_test = false
+    let video_shot = false
+    let video_playing = true
+    let relayout_ns: u64 = 0
+    let idle_cpu: u64 = 0
+    let idle_wall: u64 = 0
+    let idle_frames: u64 = 0
+    let frames: u64 = 0
+    let path_buf: Vec<u8> = Vec.filled(4096, 0)
+    let open = true
+
+    while open {
+        let streaming = sent < source.len()
+        let wait: u64 = if streaming || phase == 1 { 1 } else if s.video_visible() { 8 } else if phase == 2 { 8 } else { 250 }
+        open = {
+            let into: [ui.engine.HostEvent] = std.buf.slice_mut<ui.engine.HostEvent>(mut ev, 0, 64)
+            sh.poll_inputs_with(wait, mut into, mut w, mut s, text, draw, on)
+        }
+        if !open { break }
+        let now = std.perf.now_ns()
+
+        let vp = w.vp()
+        if vp.w != s.view_w || vp.h - HEAD_H - FOOT_H != s.view_h {
+            s.view_w = vp.w
+            s.view_h = vp.h - HEAD_H - FOOT_H
+            s.log.set_cols(((vp.w - PAD * 2.0) / char_w).to_u64())
+            s.scroll_by(0.0)
+            w.invalidate()
+        }
+        if streaming {
+            let due = std.num.min((now - stream_start) / 1000 * cps / 1000000, source.len())
+            due = source.floor_char_boundary(due)
+            if due > sent {
+                let a = std.perf.now_ns()
+                s.log.feed(source[sent..due])
+                feed_cost.ns.push(std.perf.now_ns() - a)
+                sent = due
+                if s.stick { s.scroll = s.max_scroll() }
+                w.invalidate()
+            }
+            if sent == source.len() { stream_ns = now - stream_start }
+        }
+        if s.clip is .Some(c) {
+            // A self-driven run must not replace what is on the real clipboard.
+            if auto { copied = c.clone() } else { let _ = sh.clipboard_write(c) }
+            s.clip = .None
+        }
+        loop {
+            let n = Shim.drop_take(mut path_buf.items.slice_mut(0, 4096))
+            if n == 0 { break }
+            let bytes = path_buf.slice(0, n)
+            s.dropped.push(std.text.from_utf8(bytes) ?? "(unreadable path)")
+            w.invalidate()
+        }
+        if s.video_visible() != video_playing {
+            video_playing = !video_playing
+            Shim.video_play(if video_playing { 1 } else { 0 })
+        }
+        if video_ok && video_playing && slot is .Some(x) {
+            if Shim.video_frame(mut pixels.items.slice_mut(0, VIDEO_W * VIDEO_H * 4)) == 1 {
+                let _ = sh.upload_external(x, pixels, VIDEO_W, VIDEO_H, ui.PixelOrder.Bgra8)
+                video_frames += 1
+                w.invalidate()
+            }
+        }
+        s.status = "${s.log.rows.len()} rows   ${if streaming { "streaming" } else { "idle" }}   ${Shim.footprint() / 1048576} MB   $video_frames video frames"
+
+        if auto && !streaming {
+            ticks += 1
+            if phase == 0 {
+                phase = 1
+                ticks = 0
+                s.scroll = 0.0
+                s.stick = false
+                last_present = 0
+            } else if phase == 1 {
+                // Scroll through the whole transcript at trackpad-fling speed.
+                w.input_with(mut s, .Wheel { x: 400.0, y: 300.0, dy: 60.0, precise: true }, draw, on)
+                if s.stick || ticks > 1200 {
+                    phase = 2
+                    ticks = 0
+                }
+            } else if phase == 2 {
+                // Drag from the first paragraph into the code block, then copy.
+                if ticks == 1 {
+                    s.scroll = 0.0
+                    w.invalidate()
+                }
+                if ticks == 5 { w.input_with(mut s, .Down { x: 120.0, y: HEAD_H + LINE_H * 2.5 }, draw, on) }
+                if ticks > 5 && ticks < 20 { w.input_with(mut s, .Move { x: 300.0, y: HEAD_H + LINE_H * 2.5 + (ticks - 5).to_f32() * 16.0 }, draw, on) }
+                if ticks == 20 { w.input_with(mut s, .Up { x: 300.0, y: HEAD_H + LINE_H * 14.0 }, draw, on) }
+                if ticks == 21 { w.input_with(mut s, .Key { key: ui.KeyIn.Char { ch: 'c' }, mods: ui.Mods { cmd: true } }, draw, on) }
+                if ticks == 22 { drop_test = Shim.drop_selftest("$assets/picture.png") == 1 }
+                if ticks == 26 { let _ = sh.screenshot("$auto_dir/1-select.png") }
+                if ticks == 27 {
+                    for i in 0..s.log.rows.len() {
+                        if s.log.rows[i].kind is .Image { s.scroll = s.log.tops[i] - 60.0 }
+                    }
+                    w.invalidate()
+                }
+                if ticks == 31 { let _ = sh.screenshot("$auto_dir/2-image.png") }
+                if ticks == 32 {
+                    for i in 0..s.log.rows.len() {
+                        if s.log.rows[i].kind is .Video { s.scroll = s.log.tops[i] - 60.0 }
+                    }
+                    w.invalidate()
+                }
+                if ticks >= 120 && ticks < 151 && !video_shot { video_shot = sh.screenshot("$auto_dir/3-video.png") }
+                if ticks == 151 {
+                    let b = std.perf.now_ns()
+                    let keep = s.log.cols
+                    s.log.set_cols(60)
+                    relayout_ns = std.perf.now_ns() - b
+                    s.log.set_cols(keep)
+                    s.scroll = s.max_scroll()
+                    w.invalidate()
+                }
+                if ticks == 160 {
+                    phase = 3
+                    idle_cpu = Shim.cpu_ns()
+                    idle_wall = now
+                    idle_frames = frames
+                }
+            } else if phase == 3 && now - idle_wall > 3000000000 {
+                let cpu = Shim.cpu_ns() - idle_cpu
+                let pct = cpu * 1000 / (now - idle_wall)
+                let r = "rows: ${s.log.rows.len()}  characters: ${source.len()}\n"
+                r.push("first frame after main: ${us(first_frame_ns)} (picture decode and resize ${us(picture_ns)})\n")
+                r.push("stream: ${us(stream_ns)}\nfeed cost: ${feed_cost.report()}\nframe build (layout and encode): ${work_cost.report()}\nframe build plus wait for display: ${frame_cost.report()}\n")
+                r.push("scroll frame gap: ${scroll_gap.report()}\nrelayout at a new width: ${us(relayout_ns)}\n")
+                r.push("video frames shown: $video_frames  screenshot with video: $video_shot\nidle CPU: ${pct / 10}.${pct % 10}% with ${frames - idle_frames} frames\n")
+                r.push("memory: ${Shim.footprint() / 1048576} MB\n")
+                r.push("drop installed: $drop_ok  drop handler: $drop_test  dropped: ${std.text.join(s.dropped, ", ")}\ncopied text:\n<<$copied>>\n")
+                std.sys.write_text("$auto_dir/report.txt", r) catch { _ => return 4 }
+                return 0
+            }
+        }
+        let a = std.perf.now_ns()
+        let kind = w.step_host_with(s, mut sh, draw)
+        let stepped = std.perf.now_ns()
+        if !(kind is ui.engine.FrameKind.Idle) {
+            let _ = sh.present(mut w, kind, w.wants_frame())
+            let done = std.perf.now_ns()
+            frames += 1
+            frame_cost.ns.push(done - a)
+            work_cost.ns.push(stepped - a)
+            if phase == 1 && last_present > 0 { scroll_gap.ns.push(done - last_present) }
+            last_present = done
+            if first_frame_ns == 0 { first_frame_ns = done - started }
+        }
+    }
+    0
+}

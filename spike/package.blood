@@ -1,0 +1,19 @@
+/// Stage 0 test window. Throwaway: it answers whether Blood's UI can carry a chat transcript.
+Package {
+    name: "spike"
+    entry: "spike.main"
+    deps: [
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+        Dep { name: "ui.tokens", source: .Blood }
+        Dep { name: "syntax", source: .Blood }
+        Dep { name: "image", source: .Blood }
+    ]
+    ffi: Ffi {
+        symbols: ["hemo_*"]
+        macos: Link {
+            c_sources: ["shim/hemo_shim.m"]
+            c_flags: ["-std=c23", "-fobjc-arc", "-Wall", "-Wextra"]
+            frameworks: ["AppKit", "AVFoundation", "CoreMedia", "CoreVideo", "Foundation"]
+        }
+    }
+}
