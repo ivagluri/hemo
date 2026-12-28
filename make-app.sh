@@ -4,6 +4,10 @@ set -eu
 cd "$(dirname "$0")"
 if [ "$(uname)" = Linux ]; then
     mkdir -p build
+    # The icon, with round corners, for a menu entry.
+    if command -v ffmpeg >/dev/null && [ app/icon/hemo.png -nt build/hemo.png ]; then
+        ffmpeg -v error -y -i app/icon/hemo.png -vf "crop=iw*0.86:ih*0.86,scale=1024:1024,format=rgba,geq=r='r(X,Y)':g='g(X,Y)':b='b(X,Y)':a='255*clip(230.5-hypot(max(abs(X-511.5)-281.5,0),max(abs(Y-511.5)-281.5,0)),0,1)',scale=256:256" build/hemo.png
+    fi
     exec blood build app.main -o build/Hemo
 fi
 blood build app.main -o build/hemo-app
