@@ -284,6 +284,7 @@ fn draw_row(s: State, i: u64, mut v: ui.View<Msg>) {
         let cols = text_cols(part).to_f32()
         let at = ui.Rect { x: left + col * s.char_w, y: 0.0, w: cols * s.char_w + 6.0, h: LINE_H }
         let _ = v.paint_text(part, ui.PaintText { at, color: ink(sp.tone), font: font(sp.tone is .Bold | .Head | .Title) })
+        if sp.tone is .Struck { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: left + col * s.char_w, y: LINE_H / 2.0, w: cols * s.char_w, h: 1.0 }, fill: ink(.Struck) }) }
         col += cols
     }
 }

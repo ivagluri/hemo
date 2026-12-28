@@ -296,8 +296,14 @@ fn Transcript.lay_markdown(mut t: Transcript, text: str, base: Tone, band: Band,
     // With words moved from the end, no blank lines stay behind.
     let end = lines.len()
     if !words.is_empty() { while end > 0 && (lines[end - 1].trim().is_empty() || words.any({ x => x.1 == end - 1 })) { end -= 1 } }
+    // Lines that a table has taken.
+    let past: u64 = 0
     for at in 0..end {
-        if words.any({ x => x.1 == at }) { continue }
+        if at < past || words.any({ x => x.1 == at }) { continue }
+        if !m.fenced && t.lay_table(m, lines.view_of()[0..end], at, band) is .Some(next) {
+            past = next
+            continue
+        }
         let raw = lines[at].clone()
         // A line that is only a link to a file on this computer is how the model gives the person that file.
         if !m.fenced && link_line(raw) is .Some(l) && !is_video(l.url) {
@@ -604,7 +610,7 @@ pub fn blocks_of(c: hemo.Chat) -> Vec<Block> {
             }
             "assistant" => {
                 if !e.reasoning.trim().is_empty() { out.push(Block { kind: .Thinking, text: e.reasoning.clone() }) }
-                if !e.text.trim().is_empty() { out.push(Block { kind: .Answer, text: e.text.clone() }) }
+                if !e.text.trim().is_empty() { out.push(Block { kind: .Answer, text: e.text.trim_start().clone() }) }
                 calls.clear()
                 for call in e.calls {
                     calls.push((call.id.clone(), out.len()))

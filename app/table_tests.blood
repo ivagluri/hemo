@@ -1,0 +1,31 @@
+namespace app.table_tests
+
+fn rows(text: str, cols: u64) -> str needs { std.sys.Fs } {
+    let t = app.Transcript { cols }
+    t.push(app.Block { kind: .Answer, text: text.clone() })
+    let out = ""
+    for r in t.rows { out.push("${r.text}\n") }
+    out
+}
+
+test "tables line up, with marks turned into tones" {
+    provide { std.sys.MemFs } {
+        let table = "Before\n| Name | Size |\n|:--|--:|\n| **a** | 1 |\n| 日本 | `x|y` |\n\nAfter"
+        assert rows(table, 60) == "Before\nName │ Size\n─────┼─────\na    │    1\n日本 │  x|y\n\nAfter\n"
+    }
+}
+
+test "wide columns wrap inside their cells, and every row fits" {
+    provide { std.sys.MemFs } {
+        let text = "| Directory | Purpose |\n|---|---|\n| **chrono_trigger** | GIFs for every character and a few of the scenes |\n| ff6 |"
+        for cols in 16..90u64 { for l in rows(text, cols).lines() { assert app.text_cols(l) <= cols } }
+        assert rows(text, 40) == "Directory      │ Purpose\n───────────────┼────────────────────────\nchrono_trigger │ GIFs for every\n               │ character and a few of\n               │ the scenes\nff6            │ \n"
+    }
+}
+
+test "what only looks like a table is left alone" {
+    provide { std.sys.MemFs } {
+        for text in ["a | b", "a | b\nc | d", "| a | b |\n|---|", "```\n| a | b |\n|---|---|\n```"] { assert !rows(text, 60).contains("│") }
+        assert rows("~~old~~ new ~/x", 60) == "old new ~/x\n"
+    }
+}

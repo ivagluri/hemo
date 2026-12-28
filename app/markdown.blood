@@ -14,6 +14,7 @@ pub fn Markdown.new(base: Tone) -> Markdown { Markdown { lexer: syntax.start("")
 priv const STAR: u8 = '*'
 priv const TICK: u8 = '`'
 priv const OPEN: u8 = '['
+priv const TILDE: u8 = '~'
 
 pub fn Piece.add(mut p: Piece, text: str, tone: Tone) {
     if text.is_empty() { return }
@@ -148,6 +149,13 @@ fn Markdown.inline(m: Markdown, s: str, mut p: Piece) {
                 at = close + 1
                 continue
             }
+        } else if c == TILDE && s[at..s.len()].starts_with("~~") {
+            let close = s.find_from("~~", at + 2) ?? 0
+            if close > at + 2 {
+                p.add(s[at + 2..close], .Struck)
+                at = close + 2
+                continue
+            }
         } else if c == TICK {
             let close = s.find_from("`", at + 1) ?? 0
             if close > at + 1 {
@@ -164,7 +172,7 @@ fn Markdown.inline(m: Markdown, s: str, mut p: Piece) {
             }
         }
         let next = at + 1
-        while next < s.len() && s.byte(next) != STAR && s.byte(next) != TICK && s.byte(next) != OPEN { next += 1 }
+        while next < s.len() && s.byte(next) != STAR && s.byte(next) != TICK && s.byte(next) != OPEN && s.byte(next) != TILDE { next += 1 }
         p.add(s[at..next], m.base)
         at = next
     }

@@ -1,0 +1,146 @@
+/// Markdown tables, laid out on the grid.
+namespace app
+
+@derive(Copy, Eq)
+pub enum Side { Left, Middle, Right }
+
+/// How the columns of a table line up, from the line under its heading. `.None` when `line` is not one.
+pub fn table_rule(line: str) -> Option<Vec<Side>> {
+    if !line.contains("|") || !line.contains("-") { return .None }
+    let out: Vec<Side> = []
+    for c in cells_of(line) {
+        let l = c.starts_with(":")
+        let r = c.ends_with(":")
+        if c.replace(":", "").replace("-", "").len() > 0 || !c.contains("-") { return .None }
+        out.push(if l && r { .Middle } else if r { .Right } else { .Left })
+    }
+    .Some(out)
+}
+
+/// The cells of a table's line. A bar in code or after a backslash is part of a cell.
+pub fn cells_of(line: str) -> Vec<str> {
+    let t = line.trim().clone()
+    if t.starts_with("|") { t = t[1..t.len()].clone() }
+    let out: Vec<str> = []
+    let cell = ""
+    let code = false
+    let at: u64 = 0
+    while at < t.len() {
+        let next = glyph_at(t, at).end
+        let part = t[at..next].clone()
+        if part == "\\" && next < t.len() && t.byte(next) == '|' {
+            cell.push("|")
+            at = next + 1
+            continue
+        }
+        if part == "`" { code = !code }
+        if part == "|" && !code { out.push(std.mem.take(mut cell).trim().clone()) } else { cell.push(part) }
+        at = next
+    }
+    // The bar that ends a line starts no cell.
+    if !cell.trim().is_empty() { out.push(cell.trim().clone()) }
+    out
+}
+
+/// Column widths that fit in `cols` with a line between each two. `.None` when there is no room for that.
+pub fn fit_columns(wide: Vec<u64>, cols: u64) -> Option<Vec<u64>> {
+    let n = wide.len()
+    if n == 0 || cols < n * 8 { return .None }
+    let room = cols - (n - 1) * 3
+    let out = wide.clone()
+    loop {
+        let sum: u64 = 0
+        let most: u64 = 0
+        for i in 0..n {
+            sum += out[i]
+            if out[i] > out[most] { most = i }
+        }
+        if sum <= room { return .Some(out) }
+        out[most] -= 1
+    }
+}
+
+/// Breaks a cell into lines at most `cols` wide, at spaces where it can.
+fn break_cell(p: Piece, cols: u64) -> Vec<Piece> {
+    let out: Vec<Piece> = []
+    let start: u64 = 0
+    while start < p.text.len() {
+        let at = start
+        let used: u64 = 0
+        let space: Option<u64> = .None
+        while at < p.text.len() {
+            let g = glyph_at(p.text, at)
+            if used + g.cols > cols && at > start { break }
+            if p.text.byte(at) == 32 { space = .Some(at) }
+            used += g.cols
+            at = g.end
+        }
+        let end = at
+        let next = at
+        if at < p.text.len() {
+            if p.text.byte(at) == 32 { next = at + 1 } else if space is .Some(x) && x > start {
+                end = x
+                next = x + 1
+            }
+        }
+        out.push(Piece { text: p.text[start..end].clone(), spans: clip_spans(p.spans, start, end) })
+        start = next
+    }
+    if out.is_empty() { out.push(Piece {}) }
+    out
+}
+
+/// Lays out the table whose heading is `lines[at]`. Gives the line after it, or `.None` if none starts there.
+fn Transcript.lay_table(mut t: Transcript, m: Markdown, lines: [str], at: u64, band: Band) -> Option<u64> {
+    if at + 1 >= lines.len || !lines[at].contains("|") { return .None }
+    let .Some(sides) = table_rule(lines[at + 1]) else { return .None }
+    let n = sides.len()
+    if cells_of(lines[at]).len() != n { return .None }
+    let rows: Vec<Vec<Piece>> = []
+    let end = at
+    while end < lines.len && lines[end].contains("|") {
+        if end != at + 1 {
+            let cells = cells_of(lines[end])
+            let row: Vec<Piece> = []
+            for i in 0..n {
+                let p = Piece {}
+                if i < cells.len() { m.inline(cells[i], mut p) }
+                if end == at { for sp in mut p.spans { sp.tone = .Head } }
+                row.push(move p)
+            }
+            rows.push(move row)
+        }
+        end += 1
+    }
+    let wide: Vec<u64> = Vec.filled(n, 1)
+    for row in rows { for i in 0..n { wide[i] = std.num.max(wide[i], text_cols(row[i].text)) } }
+    let .Some(cols) = fit_columns(wide, t.cols) else { return .None }
+    for r in 0..rows.len() {
+        let parts: Vec<Vec<Piece>> = []
+        let tall: u64 = 1
+        for i in 0..n {
+            let broken = break_cell(rows[r][i], cols[i])
+            tall = std.num.max(tall, broken.len())
+            parts.push(move broken)
+        }
+        for k in 0..tall {
+            let out = Piece {}
+            for i in 0..n {
+                if i > 0 { out.add(" │ ", .Dim) }
+                let used = if k < parts[i].len() { text_cols(parts[i][k].text) } else { 0 }
+                let spare = cols[i] - std.num.min(used, cols[i])
+                let before = match sides[i] { .Left => 0, .Middle => spare / 2, .Right => spare }
+                out.add(" ".repeat(before), .Text)
+                if k < parts[i].len() { for sp in parts[i][k].spans { out.add(parts[i][k].text[sp.start..sp.end], sp.tone) } }
+                if i + 1 < n { out.add(" ".repeat(spare - before), .Text) }
+            }
+            t.push_row(Row { text: out.text.clone(), spans: out.spans.clone(), band })
+        }
+        if r == 0 {
+            let rule = ""
+            for i in 0..n { rule.push("${if i > 0 { "─┼─" } else { "" }}${"─".repeat(cols[i])}") }
+            t.push_row(Row { text: rule.clone(), spans: [Span { start: 0, end: rule.len(), tone: .Dim }], band })
+        }
+    }
+    .Some(end)
+}

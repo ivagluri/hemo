@@ -2,7 +2,7 @@
 namespace app
 
 @derive(Copy, Eq, Show)
-pub enum Tone { Text, Bold, Italic, Code, Head, Dim, Mark, Link, Keyword, Str, Number, Comment, Func, User, Title, Added, Removed, Warn }
+pub enum Tone { Text, Bold, Italic, Code, Head, Dim, Mark, Link, Keyword, Str, Number, Comment, Func, User, Title, Added, Removed, Warn, Struck }
 
 /// The background a block sits on.
 @derive(Copy, Eq, Show)
@@ -18,7 +18,7 @@ pub const MEDIA_INDENT: u64 = 4
 pub fn ink(t: Tone) -> ui.Color {
     let rgb: u32 = match t {
         .Text => 0xd8dcd8, .Bold => 0xffffff, .Italic => 0xc4ccd4, .Code | .Mark => 0xd98bd9, .Head => 0xd9c46a
-        .Dim | .Comment => 0x8a8f8a, .Link => 0x7ab0ff, .Keyword => 0xc792ea, .Str => 0xa5d6a7, .Number => 0xf78c6c
+        .Struck | .Dim | .Comment => 0x8a8f8a, .Link => 0x7ab0ff, .Keyword => 0xc792ea, .Str => 0xa5d6a7, .Number => 0xf78c6c
         .Func => 0x82aaff, .User => 0xe6ecff, .Title => 0x7ee787, .Added => 0x7ee787, .Removed => 0xff8f8f, .Warn => 0xf0b45a
     }
     ui.Color.from_rgb(rgb, 1.0)
