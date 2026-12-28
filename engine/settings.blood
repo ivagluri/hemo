@@ -133,6 +133,27 @@ pub fn writable_roots(folder: str) -> Vec<str> needs { std.sys.Fs, std.sys.Env }
     out
 }
 
-pub fn system_prompt(folder: str, date: str) -> str {
-    "You are Hemo, an assistant on the user's own computer. You can chat, and you can use tools to work with files and run commands.\n\n- Use tools when the task needs them. For ordinary questions, just answer.\n- Look before you change: read a file before editing it, and check that a change worked.\n- Do what was asked, no more. Say so if something failed or you are unsure.\n- Keep answers short. Write Markdown. To show a picture or video, write ![description](</absolute/path>) on its own line.\n\nWorking folder: $folder\nDate: $date"
+/// What the system prompt says until the person writes their own.
+pub fn default_prompt() -> str {
+    "You are Hemo, an assistant on the user's own computer. You can chat, and you can use tools to work with files and run commands.\n\n- Use tools when the task needs them. For ordinary questions, just answer.\n- Look before you change: read a file before editing it, and check that a change worked.\n- Do what was asked, no more. Say so if something failed or you are unsure.\n- Keep answers short. Write Markdown. To show a picture or video, write ![description](</absolute/path>) on its own line."
+}
+
+/// Where the person's own prompt is kept: in plain sight, as Markdown.
+pub fn prompt_path(home: str) -> str { "$home/Hemo/System prompt.md" }
+
+/// The person's prompt, or the default when they have not written one.
+pub fn load_prompt(home: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let path = prompt_path(home)
+    if !std.sys.Fs.exists(path)? { return default_prompt() }
+    std.sys.Fs.read_text(path)?
+}
+
+pub fn save_prompt(home: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all("$home/Hemo")?
+    std.sys.write_text(prompt_path(home), text)?
+}
+
+/// The whole system message: the prompt, then the facts every chat needs.
+pub fn system_prompt(prompt: str, folder: str, date: str) -> str {
+    "${prompt.trim()}\n\nWorking folder: $folder\nCommands already run in the working folder, so use relative paths there.\nDate: $date".trim().clone()
 }

@@ -11,8 +11,9 @@ test "folder names come from the message, without anything unsafe" {
 
 test "a taken folder name gets a number" {
     provide { std.sys.MemFs } {
-        assert app.new_folder("/h/Hemo", "2026-12-28", "hi")? == "/h/Hemo/2026-12-28 hi"
-        assert app.new_folder("/h/Hemo", "2026-12-28", "hi")? == "/h/Hemo/2026-12-28 hi 2"
+        assert app.new_folder("/h/Hemo", "2026-12-28", "hi")? == "/h/Hemo/2026-12-28-hi"
+        assert app.new_folder("/h/Hemo", "2026-12-28", "hi")? == "/h/Hemo/2026-12-28-hi-2"
         assert app.new_folder("/h/Hemo", "2026-12-28", "//")? == "/h/Hemo/2026-12-28"
+        assert app.new_folder("/h/Hemo", "2026-12-28", "hello? (a & b); 日本")? == "/h/Hemo/2026-12-28-hello-a-b-日本"
     }
 }

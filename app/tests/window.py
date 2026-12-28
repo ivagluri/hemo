@@ -108,8 +108,25 @@ try:
     assert d["undo"][0]["box"] == "hello brave new world" and d["ime"][0]["box"] == "" and d["ime2"][0]["box"] == "日本", d
     assert d["full"][0]["full"] == "true" and d["full"][0]["box"] == ""
 
+    # Editing the system prompt.
+    saved = T + "/home/Hemo/System prompt.md"
+    assert not os.path.exists(saved)
+    d = play([
+        "type half a message", "key , cmd", "sleep 200", dump("edit"), f"shot {SHOTS}/7-prompt.png", "type EXTRA", "key escape", "sleep 50", dump("warn"),
+        "type  MORE", "key escape", "sleep 50", dump("warn2"), "key escape", "sleep 50", dump("left"),
+        "key a cmd", "type /prompt", "key enter", "sleep 200", "key a cmd", "type Be a pirate.\\nAlways.", "key s cmd", "sleep 200", dump("saved"),
+        "type hello", "key enter", "wait",
+    ], "--folder", T + "/work")
+    assert d["edit"][0]["editing"] == "true" and d["edit"][0]["box"].startswith("You are Hemo"), d["edit"]
+    assert all(d[k][0]["editing"] == "true" and "Not saved" in d[k][0]["notice"] for k in ("warn", "warn2")), (d["warn"], d["warn2"])
+    assert d["left"][0]["editing"] == "false" and d["left"][0]["box"] == "half a message", d["left"]
+    assert d["saved"][0]["editing"] == "false" and open(saved).read() == "Be a pirate.\nAlways."
+    system = json.loads(open(T + "/requests").read().strip().split("\n")[-1])
+    system = system.get("body", system)["messages"][0]
+    assert system["role"] == "system" and system["content"].startswith("Be a pirate.\nAlways.\n\nWorking folder: "), system
+
     # Selecting in the chat copies.
-    d = play(["type hello", "key enter", "wait", "sleep 100", "drag 16 20 300 30", dump("copy")], "--folder", T + "/work")
+    d = play(["type hello", "key enter", "wait", "sleep 100", "drag 16 50 300 60", dump("copy")], "--folder", T + "/work")
     assert d["copy"][0]["clip"] == "hello", d["copy"]
     print("ok: window")
 finally:

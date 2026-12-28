@@ -1,5 +1,5 @@
-"""Checks that a video shows its first frame, plays and pauses. Briefly shows a small panel, because
-video frames don't draw off screen. usage: video.py PATH_TO_APP"""
+"""Checks what only works on screen: video, and macOS's own shortcuts such as Fn-E. Briefly shows a
+panel that can't take the keyboard or mouse. usage: on_screen.py PATH_TO_APP"""
 import json, os, shutil, subprocess, sys, tempfile
 
 APP, ROOT = os.path.abspath(sys.argv[1]), os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -13,7 +13,12 @@ with open(T + "/data/chats/one/log.jsonl", "w") as f:
 with open(T + "/data/settings.toml", "w") as f:
     f.write('default_model="f/m"\n[[provider]]\nname="f"\nbase_url="http://127.0.0.1:1/v1"\n[[provider.model]]\nid="m"\n')
 shots = ["first", "still", "play1", "play2", "pause1", "pause2"]
-steps = ["sleep 700", "shot first", "sleep 300", "shot still", "click 300 250", "sleep 600", "shot play1", "sleep 300", "shot play2", "click 300 250", "sleep 300", "shot pause1", "sleep 300", "shot pause2", "quit"]
+steps = ["sleep 700", "shot first", "sleep 300", "shot still", "click 300 250", "sleep 600", "shot play1", "sleep 300", "shot play2", "click 300 250", "sleep 300", "shot pause1", "sleep 300", "shot pause2"]
+# Fn-E, Fn-D, Control-Command-Space, then a plain E.
+keys = [(101, 0x800000), (100, 0x800000), (32, 0x140000), (101, 0)]
+for i, (key, flags) in enumerate(keys):
+    steps += [f"syskey {key} {flags}", "sleep 150", f"dump {T}/key{i}"]
+steps.append("quit")
 with open(T + "/s", "w") as f:
     f.write("\n".join(s.replace("shot ", f"shot {T}/") for s in steps) + "\n")
 
@@ -28,11 +33,13 @@ try:
     env = dict(os.environ, HEMO_HOME=T + "/data")
     p = subprocess.run([APP, "--script", T + "/s", "--panel", "yes", "--resume", "one"], env=env, capture_output=True, text=True, timeout=25)
     assert p.returncode == 0, p.stderr
+    ran = [dict(x.split("=", 1) for x in open(f"{T}/key{i}").read().split("\n---")[0].split("\n"))["menu"] for i in range(4)]
+    assert ran == ["orderFrontCharacterPalette:", "startDictation:", "orderFrontCharacterPalette:", ""], ran
     px = {n: pixels(n) for n in shots}
     assert max(px["first"]) > 200, "no first frame"
     assert px["first"] == px["still"], "it moves before it is clicked"
     assert px["play1"] != px["first"] and px["play1"] != px["play2"], "it does not play"
     assert px["pause1"] == px["pause2"], "it does not pause"
-    print("ok: video")
+    print("ok: on screen")
 finally:
     shutil.rmtree(T)

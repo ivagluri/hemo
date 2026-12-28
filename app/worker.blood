@@ -130,6 +130,12 @@ fn reopen(root: str, id: str) -> Option<hemo.Chat> needs { std.sys.Fs, std.sys.C
 fn one_turn(boot: Boot, move c: hemo.Chat, text: str, news: std.sync.Channel<News>, answers: std.sync.Channel<bool>, stop: std.sync.Shared<std.sync.Atomic<bool>>, host: u64) -> hemo.Turn
     needs { http.Client, hemo.Sandbox, std.tasks.Tasks, std.sys.Fs, std.sys.Process, std.sys.Clock, Wake } fails { TurnError } {
     if !boot.key_problem.is_empty() { fail TurnError { why: boot.key_problem.clone() } }
+    // Read each time, so an edited prompt counts from the next message.
+    let prompt = hemo.load_prompt(boot.home) catch {
+        std.sys.IoError { kind, .. } => fail TurnError { why: "Can't read ${hemo.prompt_path(boot.home)}: $kind" }
+        std.Malformed { .. } => fail TurnError { why: "${hemo.prompt_path(boot.home)} is not valid text." }
+    }
+    c.use_prompt(prompt) catch { std.sys.IoError { kind, .. } => fail TurnError { why: "Could not save the chat: $kind" } }
     let folder = c.events[0].folder.clone()
     // A chat's own folder may have been cleaned up while it was empty.
     let made = try std.sys.Fs.make_dir_all(folder)
@@ -175,7 +181,7 @@ fn begin(boot: Boot, text: str, full: bool) -> hemo.Chat needs { std.sys.Fs, std
     let ns = (now.ns % 1000000000).to_u64() + 1000000000
     let tail = std.text.show(ns)
     let id = "${date[0..19].clone().replace(":", "").replace("T", "-")}-${tail[1..10]}"
-    let c = hemo.Chat.create(boot.root, id, folder, "${boot.provider.name}/${boot.model.id}", hemo.system_prompt(folder, date[0..10]))?
+    let c = hemo.Chat.create(boot.root, id, folder, "${boot.provider.name}/${boot.model.id}", hemo.system_prompt(hemo.default_prompt(), folder, date[0..10]))?
     if full { c.append(hemo.Event { kind: "mode", text: "full" })? }
     c
 }
@@ -183,9 +189,9 @@ fn begin(boot: Boot, text: str, full: bool) -> hemo.Chat needs { std.sys.Fs, std
 /// Makes `base/<date> <first words>`, adding a number if it is taken.
 pub fn new_folder(base: str, date: str, text: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
     std.sys.Fs.make_dir_all(base)?
-    let name = "$date ${folder_words(text)}".trim().clone()
+    let name = plain_name("$date ${folder_words(text)}")
     for n in 1..1000u64 {
-        let path = if n == 1 { "$base/$name" } else { "$base/$name $n" }
+        let path = if n == 1 { "$base/$name" } else { "$base/$name-$n" }
         let made = try std.sys.Fs.create_dir(path)
         match made {
             .Ok(_) => return path
@@ -195,7 +201,21 @@ pub fn new_folder(base: str, date: str, text: str) -> str needs { std.sys.Fs } f
     fail std.sys.io(.Exists, "$base/$name")
 }
 
-/// The first few words of a message, safe to use in a folder name.
+/// Joins words with dashes and drops what a shell treats specially. Small models forget to quote.
+fn plain_name(words: str) -> str {
+    let out = ""
+    let gap = false
+    for c in words.chars() {
+        let ok = c > 127 || (c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || c == '-' || c == '_' || c == '.'
+        if !ok { gap = true; continue }
+        if gap && !out.is_empty() { out.push("-") }
+        gap = false
+        out.push_char(c)
+    }
+    out
+}
+
+/// The first few words of a message, for a title or a folder name.
 pub fn folder_words(text: str) -> str {
     let out = ""
     let gap = false

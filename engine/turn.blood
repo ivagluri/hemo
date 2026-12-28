@@ -19,6 +19,9 @@ pub enum End { Done, Stopped, Failed(str) }
 /// The chat comes back however the turn ended.
 pub struct Turn { pub chat: Chat, pub end: End }
 
+/// How many of the latest calls to look at for a model going round in circles.
+const LOOP_WINDOW: u64 = 8
+
 const HOUR_MS: u64 = 3600000
 
 /// Runs one turn. Fails only when the chat log can't be written, because going on would lose work.
@@ -28,6 +31,7 @@ pub fn run_turn(move c: Chat, move s: Setup, text: str) -> Turn
     let tools = tool_list(s.model.images)
     let tries: u64 = 0
     let steps: u64 = 0
+    let recent: Vec<str> = []
     while steps < s.max_steps {
         if Front.stopped() { return Turn { chat: move c, end: .Stopped } }
         let r = Reply {}
@@ -69,6 +73,13 @@ pub fn run_turn(move c: Chat, move s: Setup, text: str) -> Turn
                 s.place.full_access = c.is_full_access()
                 run_tool(s.place, call)
             }
+            recent.push("${call.name}\n${call.args}\n${out.text}")
+            if recent.len() > LOOP_WINDOW { let _ = recent.remove(0) catch { NotFound { .. } => "" } }
+            let same: u64 = 0
+            for r in recent { if r == recent[recent.len() - 1] { same += 1 } }
+            if same >= 3 {
+                out.text.push("\n[This exact call has now given this same result $same times. Do something different, or tell the user what is wrong.]")
+            }
             let took_ms = (std.perf.now_ns() - from) / 1000000
             Front.show(.ToolEnd {
                 name: call.name.clone(), text: out.text.clone(), failed: out.failed, took_ms, pictures: out.pictures.clone()
@@ -78,8 +89,19 @@ pub fn run_turn(move c: Chat, move s: Setup, text: str) -> Turn
                 text: out.text.clone(), failed: out.failed, took_ms, pictures: out.pictures.clone()
             })?
         }
+        if is_circling(recent) {
+            return Turn { chat: move c, end: .Failed("Stopped: the model kept repeating the same calls and getting the same results. Send a message to go on.") }
+        }
     }
     Turn { chat: move c, end: .Failed("Stopped after ${s.max_steps} steps in one turn. Send a message to go on.") }
+}
+
+/// Whether the latest calls were only one or two different ones, over and over, with nothing new coming back.
+fn is_circling(recent: Vec<str>) -> bool {
+    if recent.len() < LOOP_WINDOW { return false }
+    let kinds: Vec<str> = []
+    for r in recent { if !kinds.contains(r) { kinds.push(r.clone()) } }
+    kinds.len() <= 2
 }
 
 /// Waits, giving up early when the person presses stop.

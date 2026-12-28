@@ -105,7 +105,7 @@ pub fn request_body(c: Chat, model: str, effort: str, tools: str) -> str needs {
         if e.kind != "result" { flush_pictures(mut pictures, mut out, mut first) }
         let m = ""
         match e.kind {
-            "chat" => m.push("{\"role\":\"system\",\"content\":${q(e.text)}}")
+            "chat" => m.push("{\"role\":\"system\",\"content\":${q(c.system())}}")
             "user" => m.push("{\"role\":\"user\",\"content\":${q(e.text)}}")
             "assistant" => {
                 if !e.text.is_empty() || !e.calls.is_empty() {

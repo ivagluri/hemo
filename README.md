@@ -28,7 +28,7 @@ security add-generic-password -a "$USER" -s omlx-api-key -w
 blood test && blood check && blood lint
 python3 console/tests/end_to_end.py build/hemo   # the built program against a fake model server
 python3 app/tests/window.py build/hemo-app DIR   # the window, off screen; screenshots go in DIR
-python3 app/tests/video.py build/hemo-app        # shows a small panel for a few seconds; needs ffmpeg
+python3 app/tests/on_screen.py build/hemo-app    # shows a small panel for a few seconds; needs ffmpeg
 ```
 
 ## What the sandbox does and doesn't do

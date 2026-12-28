@@ -5,6 +5,9 @@ extern service Shim {
     fn video_open(path: [u8], max_w: u32, max_h: u32) -> u64 = "hemo_video_open"
     fn video_play(on: u32) = "hemo_video_play"
     fn video_frame(mut out: [u8]) -> u32 = "hemo_video_frame"
+    fn keys_install() = "hemo_keys_install"
+    fn keys_post(ch: u32, mods: u32) = "hemo_keys_post"
+    fn keys_ran(mut out: [u8]) -> u32 = "hemo_keys_ran"
 }
 
 priv const W: f32 = 940.0
@@ -12,6 +15,10 @@ priv const H: f32 = 760.0
 priv const MONO: u8 = 16
 priv const MONO_BOLD: u8 = 17
 priv const STATUS_H: f32 = 46.0
+/// The strip at the top that holds the window's own buttons. Every other `y` here starts below it.
+pub const TOP: f32 = 30.0
+/// The strip above the text while the system prompt is being edited.
+priv const EDIT_H: f32 = 78.0
 /// Space above and below the text in the message box, rules included.
 priv const BOX_PAD: f32 = 10.0
 priv const BOX_LINES: u64 = 12
@@ -27,6 +34,10 @@ pub enum Msg {
     Composing(str)
     Answer(bool)
     Latest
+    /// Save the system prompt, leave it alone, or put the default text in the editor.
+    SavePrompt
+    LeavePrompt
+    DefaultPrompt
     Quit
 }
 
@@ -35,7 +46,7 @@ enum Drag { None, Log, Box }
 
 /// Things only the window loop can do, asked for while handling a message.
 /// Laying out rows is one of them, because it reads pictures from disk.
-struct Wants { copy: Option<str> = .None, paste: bool = false, jobs: Vec<Job> = [], stop: bool = false, answer: Option<bool> = .None, media: Option<u64> = .None }
+struct Wants { copy: Option<str> = .None, paste: bool = false, jobs: Vec<Job> = [], stop: bool = false, answer: Option<bool> = .None, media: Option<u64> = .None, open_prompt: bool = false, save_prompt: Option<str> = .None }
 
 @derive(Copy)
 struct Film { media: u64, w: u64, h: u64, playing: bool = false, shown: bool = false }
@@ -78,11 +89,27 @@ pub struct State {
     chat_dir: str = ""
     /// A message on its way to the engine.
     sending: Option<str> = .None
+    /// The message box while the system prompt is edited in its place.
+    parked: Option<Composer> = .None
+    /// The system prompt as last saved.
+    saved_prompt: str = ""
+    /// The unsaved text that Esc or Cmd-Q last warned about. Pressed again, it is discarded.
+    warned: Option<str> = .None
+    /// Shown in place of the notice until it times out.
+    say: Option<str> = .None
 }
 
-fn State.box_lines(s: State) -> u64 { std.num.clamp(lines_of(s.shown_text(), s.composer.cols).len(), 1, BOX_LINES) }
+fn State.editing(s: State) -> bool { s.parked is .Some(_) }
+
+/// How many lines the box may show.
+fn State.box_max(s: State) -> u64 {
+    if !s.editing() { return BOX_LINES }
+    std.num.max((s.view_h - TOP - EDIT_H - STATUS_H - BOX_PAD * 2.0) / LINE_H, 3.0).to_u64()
+}
+
+fn State.box_lines(s: State) -> u64 { if s.editing() { s.box_max() } else { std.num.clamp(lines_of(s.shown_text(), s.composer.cols).len(), 1, BOX_LINES) } }
 fn State.box_h(s: State) -> f32 { s.box_lines().to_f32() * LINE_H + BOX_PAD * 2.0 }
-fn State.log_h(s: State) -> f32 { std.num.max(s.view_h - s.box_h() - STATUS_H, 40.0) }
+fn State.log_h(s: State) -> f32 { std.num.max(s.view_h - TOP - s.box_h() - STATUS_H, 40.0) }
 fn State.max_scroll(s: State) -> f32 { std.num.max(s.log.height() + 12.0 - s.log_h(), 0.0) }
 
 fn State.scroll_to(mut s: State, y: f32) {
@@ -112,8 +139,9 @@ fn State.follow_caret(mut s: State) {
     let lines = lines_of(s.shown_text(), s.composer.cols)
     let at = line_at(lines, s.shown_caret())
     if at < s.box_top { s.box_top = at }
-    if at >= s.box_top + BOX_LINES { s.box_top = at + 1 - BOX_LINES }
-    s.box_top = std.num.min(s.box_top, lines.len() - s.box_lines())
+    let room = s.box_max()
+    if at >= s.box_top + room { s.box_top = at + 1 - room }
+    s.box_top = if lines.len() > s.box_lines() { std.num.min(s.box_top, lines.len() - s.box_lines()) } else { 0 }
 }
 
 /// Where pictures and videos start.
@@ -191,7 +219,10 @@ fn button(mut v: ui.View<Msg>, key: str, label: str, color: ui.Color, move msg: 
 fn draw(s: State, mut v: ui.View<Msg>) {
     let log_h = s.log_h()
     v.col("root", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(window_bg()) }) }) { mut v =>
-        v.stack("log", ui.Box { h: .Fixed(log_h), style: v.style(ui.Style { clip_children: true }) }) { mut v =>
+        v.row("top", ui.Box { h: .Fixed(TOP), align: .Center, justify: .Center }) { mut v =>
+            v.text("title", if s.editing() { "System prompt" } else { s.title.clone() }, v.style(small(.Dim)))
+        }
+        if s.editing() { draw_prompt_bar(s, log_h, mut v) } else { v.stack("log", ui.Box { h: .Fixed(log_h), style: v.style(ui.Style { clip_children: true }) }) { mut v =>
             let count = s.log.rows.len()
             if count > 0 {
                 let first = s.log.row_at(s.scroll)
@@ -222,20 +253,32 @@ fn draw(s: State, mut v: ui.View<Msg>) {
                     v.button_styled("latest", "↓ Jump to latest  ⌘↓", st, .Latest)
                 }
             }
-        }
+        } }
         draw_box(s, mut v)
         draw_status(s, mut v)
     }
     v.on_input { move ev =>
         match ev.kind {
-            .Down { button, clicks } if button == ui.Button.Left => .Send(.Press { x: ev.x, y: ev.y, clicks, shift: ev.mods.shift })
-            .Move if s.drag != .None => .Send(.Drag { x: ev.x, y: ev.y })
-            .Up { .. } => .Send(.Release { x: ev.x, y: ev.y })
-            .Wheel { dy, .. } => .Send(.Wheel { x: ev.x, y: ev.y, dy })
+            .Down { button, clicks } if button == ui.Button.Left => .Send(.Press { x: ev.x, y: ev.y - TOP, clicks, shift: ev.mods.shift })
+            .Move if s.drag != .None => .Send(.Drag { x: ev.x, y: ev.y - TOP })
+            .Up { .. } => .Send(.Release { x: ev.x, y: ev.y - TOP })
+            .Wheel { dy, .. } => .Send(.Wheel { x: ev.x, y: ev.y - TOP, dy })
             .Key { key, .. } => if handles(key, ev.mods) { .Send(.Key { key, mods: ev.mods }) } else { .Pass }
             .Text { text } => .Send(.Text(text.clone()))
             .Composing { text, .. } => .Send(.Composing(text.clone()))
             _ => .Pass
+        }
+    }
+}
+
+/// What sits above the text while the system prompt is edited.
+fn draw_prompt_bar(s: State, h: f32, mut v: ui.View<Msg>) {
+    v.col("prompt", ui.Box { h: .Fixed(h), gap: 8.0, justify: .End, pad: ui.Insets.xy(PAD, 8.0) }) { mut v =>
+        v.text("about", "Used by every chat from its next message. The working folder and date are added for you.", v.style(small(.Dim)))
+        v.row("buttons", ui.Box { gap: 12.0, align: .Center }) { mut v =>
+            button(mut v, "save", "Save  ⌘S", ink(.Added), .SavePrompt)
+            button(mut v, "leave", "Cancel  esc", ink(.Dim), .LeavePrompt)
+            button(mut v, "default", "Default text", ink(.Dim), .DefaultPrompt)
         }
     }
 }
@@ -293,7 +336,7 @@ fn draw_status(s: State, mut v: ui.View<Msg>) {
     let warn = v.style(small(.Warn))
     v.col("status", ui.Box { h: .Fixed(STATUS_H), gap: 2.0, pad: ui.Insets.xy(PAD, 5.0) }) { mut v =>
         v.row("one", ui.Box { gap: 12.0 }) { mut v =>
-            let place = if s.folder.is_empty() { "A new folder in ~/Hemo" } else if !s.home.is_empty() && s.folder.starts_with("${s.home}/") { "~${s.folder[s.home.len()..s.folder.len()]}" } else { s.folder.clone() }
+            let place = if s.editing() { "~/Hemo/System prompt.md" } else if s.folder.is_empty() { "A new folder in ~/Hemo" } else if !s.home.is_empty() && s.folder.starts_with("${s.home}/") { "~${s.folder[s.home.len()..s.folder.len()]}" } else { s.folder.clone() }
             v.text("folder", place, dim)
             v.space()
             if !s.notice.is_empty() {
@@ -323,7 +366,7 @@ fn draw_status(s: State, mut v: ui.View<Msg>) {
 /// Whether the window acts on a key. Others go on to the system, such as Cmd-H.
 fn handles(key: ui.KeyIn, m: ui.Mods) -> bool {
     match key {
-        .Char { ch } => if m.cmd { "acvxzyqt".contains(letter(ch)) } else { m.ctrl && "aekuwotc".contains(letter(ch)) }
+        .Char { ch } => if m.cmd { "acvxzyqts,".contains(letter(ch)) } else { m.ctrl && "aekuwotc".contains(letter(ch)) }
         .F { .. } | .Hotkey { .. } | .Insert => false
         _ => true
     }
@@ -343,7 +386,7 @@ fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
         .Drag { x, y } => s.dragged(x, y)
         .Release { x, y } => s.released(x, y)
         .Wheel { y, dy, .. } => {
-            if y < s.log_h() { s.scroll_to(s.scroll + dy) } else {
+            if y < s.log_h() && !s.editing() { s.scroll_to(s.scroll + dy) } else {
                 let lines = lines_of(s.shown_text(), s.composer.cols).len()
                 if dy > 0.0 && s.box_top + s.box_lines() < lines { s.box_top += 1 } else if dy < 0.0 && s.box_top > 0 { s.box_top -= 1 }
             }
@@ -356,6 +399,13 @@ fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
         .Key { key, mods } => if s.key(key, mods) { cmds.quit() }
         .Answer(yes) => s.answer(yes)
         .Latest => s.scroll_to(1.0e9)
+        .SavePrompt => s.wants.save_prompt = .Some(s.composer.text.clone())
+        .LeavePrompt => s.leave_prompt()
+        .DefaultPrompt => {
+            // Through the editor, so it can be undone.
+            s.composer.select_all()
+            s.composer.insert(hemo.default_prompt())
+        }
         .Quit => cmds.quit()
     }
     if edits { s.follow_caret() }
@@ -373,6 +423,8 @@ fn State.press(mut s: State, x: f32, y: f32, clicks: u32, shift: bool) {
         }
         return
     }
+    // The title strip belongs to the window.
+    if y < 0.0 || s.editing() { return }
     let p = s.pos_at(x, y - 6.0)
     s.drag = .Log
     if s.log.rows.is_empty() { return }
@@ -438,7 +490,9 @@ fn State.key(mut s: State, key: ui.KeyIn, m: ui.Mods) -> bool {
     let ch = match key { .Char { ch } => letter(ch), _ => "" }
     if !ch.is_empty() && m.cmd {
         match ch {
-            "q" => return true
+            "q" => return s.may_drop_edits()
+            "s" => if s.editing() { s.wants.save_prompt = .Some(s.composer.text.clone()) }
+            "," => s.wants.open_prompt = !s.editing()
             "a" => s.composer.select_all()
             "c" => { let t = s.composer.selected(); if t.is_empty() { s.copy_log() } else { s.wants.copy = .Some(move t) } }
             "x" => { let t = s.composer.selected(); if !t.is_empty() { s.wants.copy = .Some(move t); s.composer.delete(.Left) } }
@@ -464,9 +518,20 @@ fn State.key(mut s: State, key: ui.KeyIn, m: ui.Mods) -> bool {
         }
         return false
     }
+    if s.editing() {
+        match key {
+            .PageUp | .PageDown => {
+                for _ in 1..s.box_max() { s.composer.move_to(if key is .PageUp { .Up } else { .Down }, m.shift) }
+                return false
+            }
+            .Home => { s.composer.move_to(.Start, m.shift); return false }
+            .End => { s.composer.move_to(.End, m.shift); return false }
+            _ => {}
+        }
+    }
     match key {
-        .Enter => if m.shift || m.opt { s.composer.insert("\n") } else { s.send() }
-        .Escape => if s.asking is .Some(_) { s.answer(false) } else if s.running { s.wants.stop = true } else { s.composer.anchor = s.composer.caret }
+        .Enter => if m.shift || m.opt || s.editing() { s.composer.insert("\n") } else { s.send() }
+        .Escape => if s.editing() { s.leave_prompt() } else if s.asking is .Some(_) { s.answer(false) } else if s.running { s.wants.stop = true } else { s.composer.anchor = s.composer.caret }
         .Backspace => s.composer.delete(if m.cmd { .LineStart } else if by_word { .WordLeft } else { .Left })
         .Delete => s.composer.delete(if m.cmd { .LineEnd } else if by_word { .WordRight } else { .Right })
         .Left => s.composer.move_to(if m.cmd { .LineStart } else if by_word { .WordLeft } else { .Left }, m.shift)
@@ -487,10 +552,48 @@ fn State.key(mut s: State, key: ui.KeyIn, m: ui.Mods) -> bool {
     false
 }
 
+/// Whether nothing would be lost. With unsaved edits it says so the first time, and agrees the second.
+fn State.may_drop_edits(mut s: State) -> bool {
+    if !s.editing() || s.composer.text == s.saved_prompt { return true }
+    if s.warned is .Some(t) && t == s.composer.text { return true }
+    s.warned = .Some(s.composer.text.clone())
+    s.say = .Some("Not saved. ⌘S saves, the same key again discards.")
+    false
+}
+
+fn State.leave_prompt(mut s: State) { if s.may_drop_edits() { s.close_prompt() } }
+
+/// Puts the message box back as it was.
+fn State.close_prompt(mut s: State) {
+    let back = std.mem.take(mut s.parked)
+    if move back is .Some(c) {
+        c.cols = s.composer.cols
+        s.composer = move c
+    }
+    s.box_top = 0
+    s.follow_caret()
+    s.settle()
+}
+
+fn State.open_prompt(mut s: State, move text: str) {
+    if s.editing() { return }
+    let cols = s.composer.cols
+    let editor = Composer { text: text.clone(), cols }
+    s.parked = .Some(std.mem.replace(mut s.composer, move editor))
+    s.saved_prompt = move text
+    s.warned = .None
+    s.box_top = 0
+    s.settle()
+}
+
 fn State.send(mut s: State) {
     if s.running { return }
     let .Some(text) = s.composer.take() else { return }
     s.box_top = 0
+    if text == "/prompt" {
+        s.wants.open_prompt = true
+        return
+    }
     if text == "/permission" {
         s.wants.jobs.push(.Full(!s.full))
         return

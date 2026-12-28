@@ -1,7 +1,7 @@
 /// Drives the window from a file, for tests and screenshots. One step per line:
 /// `type TEXT`, `key NAME [cmd|shift|opt|ctrl]...`, `compose TEXT`, `click X Y [CLICKS]`,
 /// `drag X0 Y0 X1 Y1`, `find TEXT` (clicks the first row holding it), `wheel DY`, `wait` (for the
-/// engine), `waitask`, `sleep MS`, `size`, `shot FILE`, `dump FILE`, `quit`. `\n` in TEXT is a newline.
+/// engine), `waitask`, `sleep MS`, `size`, `shot FILE`, `dump FILE`, `syskey CODE FLAGS`, `quit`. `\n` in TEXT is a newline.
 namespace app
 
 struct Script { steps: Vec<str> = [], at: u64 = 0, clip: str = "", until: u64 = 0, settle: u64 = 0, said: u64 = 0, since: u64 = 0, code: u8 = 0 }
@@ -14,7 +14,7 @@ fn Script.load(path: str) -> Script needs { std.sys.Fs, std.sys.Stdio } {
 }
 
 /// Runs the next step if it is time. True means quit.
-fn Script.step(mut r: Script, mut s: State, mut w: ui.Scene<Msg>, sh: ui.Window, now: u64) -> bool needs { std.sys.Fs, std.sys.Stdio, ui.WindowHost } {
+fn Script.step(mut r: Script, mut s: State, mut w: ui.Scene<Msg>, sh: ui.Window, now: u64) -> bool needs { std.sys.Fs, std.sys.Stdio, ui.WindowHost, Shim } {
     if now < r.until { return false }
     // Let the last step reach the screen first.
     if r.settle > 0 {
@@ -65,7 +65,7 @@ fn Script.step(mut r: Script, mut s: State, mut w: ui.Scene<Msg>, sh: ui.Window,
                 if s.log.rows[i].text.contains(rest) {
                     // Bring it on screen, as a person would.
                     if s.log.tops[i] < s.scroll || s.log.tops[i] > s.scroll + s.log_h() - 40.0 { s.scroll_to(s.log.tops[i] - 60.0) }
-                    let y = s.log.tops[i] - s.scroll + 6.0 + LINE_H / 2.0
+                    let y = s.log.tops[i] - s.scroll + TOP + 6.0 + LINE_H / 2.0
                     w.input_with(mut s, .Down { x: PAD + 20.0, y }, draw, on)
                     w.input_with(mut s, .Up { x: PAD + 20.0, y }, draw, on)
                     break
@@ -79,9 +79,14 @@ fn Script.step(mut r: Script, mut s: State, mut w: ui.Scene<Msg>, sh: ui.Window,
             let mods = ui.Mods { cmd: has, shift: parts.contains("shift"), opt: parts.contains("opt"), ctrl: parts.contains("ctrl") }
             w.input_with(mut s, .Key { key: key_named(parts[0]), mods }, draw, on)
         }
+        // The Unicode number of a key, then the flags macOS would send with it.
+        "syskey" => Shim.keys_post(n[0].to_u32(), n[1].to_u32())
         "shot" => if !sh.screenshot(rest) { r.code = 5 }
         "dump" => {
-            let out = "folder=${s.folder}\nbox=${s.composer.text}\nselected=${s.composer.selected()}\nclip=${r.clip}\nrunning=${s.running}\nfull=${s.full}\nstick=${s.stick}\n---\n"
+            let ran: Vec<u8> = Vec.filled(64, 0)
+            let len = Shim.keys_ran(mut ran.items.slice_mut(0, 64)).to_u64()
+            let menu = std.text.from_utf8(ran.slice(0, len)) catch { std.Malformed { .. } => "?" }
+            let out = "menu=$menu\nnotice=${s.notice}\nediting=${s.editing()}\nfolder=${s.folder}\nbox=${s.composer.text}\nselected=${s.composer.selected()}\nclip=${r.clip}\nrunning=${s.running}\nfull=${s.full}\nstick=${s.stick}\n---\n"
             for row in s.log.rows { if !row.text.is_empty() { out.push("${row.band}|${row.text}\n") } }
             std.sys.write_text(rest, out) catch { std.sys.IoError { .. } => r.code = 6 }
         }
