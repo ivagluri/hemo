@@ -29,6 +29,28 @@ fn weight(e: Event) -> u64 {
     n / 4 + e.pictures.len() * 1000 + 8
 }
 
+/// About how many tokens of a reply were thinking: its share of what the server counted.
+fn thought(e: Event) -> u64 {
+    if e.kind != "assistant" || e.reasoning.is_empty() { return 0 }
+    if e.completion_tokens == 0 { return e.reasoning.len() / 4 }
+    let rest = e.text.len()
+    for c in e.calls { rest += c.name.len() + c.args.len() }
+    e.completion_tokens * e.reasoning.len() / (e.reasoning.len() + rest)
+}
+
+/// The person's last message. Thinking goes to the model only after it.
+fn Chat.last_said(c: Chat) -> u64 {
+    let i = c.events.len()
+    while i > 0 {
+        i -= 1
+        if c.events[i].kind == "user" { return i }
+    }
+    0
+}
+
+/// About how many tokens an event takes in the next request, with its thinking if that still goes along.
+fn Chat.weighs(c: Chat, i: u64, last: u64) -> u64 { weight(c.events[i]) + (if i > last { thought(c.events[i]) } else { 0 }) }
+
 /// About how many tokens the next request takes: what the server counted last, and an estimate of what came since.
 pub fn Chat.size(c: Chat) -> u64 {
     let (start, at) = c.kept()
@@ -37,23 +59,65 @@ pub fn Chat.size(c: Chat) -> u64 {
     let counted: Option<u64> = .None
     let since: u64 = 0
     let tools: u64 = 0
+    // Thinking in what was counted, which the next message from the person takes out.
+    let thinking: u64 = 0
     for i in 0..c.events.len() {
         let e: view Event = c.events[i]
         if e.kind == "tools" {
             if i >= first && e.text.len() > tools { since += (e.text.len() - tools) / 4 }
             tools = e.text.len()
         }
-        if i < first { continue }
+        // What was kept from before a compaction still has its thinking.
+        if i >= start { thinking += thought(e) }
+        if i < first {
+            if e.kind == "user" { thinking = 0 }
+            continue
+        }
         if e.kind == "assistant" && e.prompt_tokens > 0 {
             counted = .Some(e.prompt_tokens + e.completion_tokens)
             since = 0
         } else { since += weight(e) }
+        if e.kind == "user" {
+            if counted is .Some(n) { counted = .Some(n - std.num.min(n, thinking)) }
+            thinking = 0
+        }
     }
     if counted is .Some(n) { return n + since }
     let all = c.system().len() / 4 + c.tools(true).len() / 4
     if at is .Some(i) { all += c.events[i].text.len() / 4 }
-    for i in start..c.events.len() { all += weight(c.events[i]) }
+    let last = c.last_said()
+    for i in start..c.events.len() { all += c.weighs(i, last) }
     all
+}
+
+/// Thinking too small to mention when it is left out, in tokens.
+const LITTLE: u64 = 10000
+
+/// What the person sees when the message at `at`, or the next one, takes a lot of thinking out of what the model gets.
+pub fn Chat.left_out(c: Chat, at: u64) -> Option<Context> {
+    let sum: u64 = 0
+    let i = at
+    while i > 0 && c.events[i - 1].kind != "user" {
+        i -= 1
+        // The rest went when the chat was compacted.
+        if c.events[i].kind == "compact" {
+            for k in std.num.max(c.events[i].from, c.said_before(i))..i { sum += thought(c.events[k]) }
+            break
+        }
+        sum += thought(c.events[i])
+    }
+    if sum < LITTLE { return .None }
+    .Some(Context {
+        line: "About ${tokens(sum * 4)} tokens of earlier thinking left out", mark: true
+        text: "With each new message from you, the model no longer gets its own thinking from before it. It keeps your messages, its answers, its tool calls and their results. The thinking is still in this chat for you."
+    })
+}
+
+/// The first event after the person's last message before `at`.
+fn Chat.said_before(c: Chat, at: u64) -> u64 {
+    let i = at
+    while i > 0 && c.events[i - 1].kind != "user" { i -= 1 }
+    i
 }
 
 /// The first event to keep as it is: as many of the latest as fit in `room` tokens. `.None` when too little lies
@@ -61,12 +125,13 @@ pub fn Chat.size(c: Chat) -> u64 {
 fn Chat.cut(c: Chat, room: u64, least: u64, by_hand: bool) -> Option<u64> {
     let (start, _) = c.kept()
     let n = c.events.len()
+    let last = c.last_said()
     let best = n
     let sum: u64 = 0
     let i = n
     while i > start {
         i -= 1
-        sum += weight(c.events[i])
+        sum += c.weighs(i, last)
         if sum > room { break }
         if c.events[i].kind == "user" || c.events[i].kind == "assistant" { best = i }
     }
@@ -81,7 +146,8 @@ fn Chat.cut(c: Chat, room: u64, least: u64, by_hand: bool) -> Option<u64> {
 
 fn Chat.older(c: Chat, from: u64, to: u64) -> u64 {
     let n: u64 = 0
-    for i in from..to { n += weight(c.events[i]) }
+    let last = c.last_said()
+    for i in from..to { n += c.weighs(i, last) }
     n
 }
 
@@ -98,9 +164,9 @@ pub fn compact(mut c: Chat, s: Setup, by_hand: bool) -> bool needs { http.Client
     let summary = ""
     let why = "The model wrote no summary."
     // Asked at the end of the chat as it stands, a server need not read all of it again. That needs room for the reply.
-    if c.size() + std.num.min(context / 10, 4000) <= context || s.model.context == 0 {
-        let whole = c.clone()
-        whole.events.push(Event { kind: "user", text: ASK })
+    let whole = c.clone()
+    whole.events.push(Event { kind: "user", text: ASK })
+    if whole.size() + std.num.min(context / 10, 4000) <= context || s.model.context == 0 {
         let r = Reply {}
         let sent = try stream(s, request_body(whole, s.model.id, s.effort, c.tools(s.model.images), s.model.images), mut r, false)
         if sent is .Err(e) { why = e.text.clone() } else { summary = r.text.trim().clone() }
@@ -121,7 +187,10 @@ pub fn compact(mut c: Chat, s: Setup, by_hand: bool) -> bool needs { http.Client
     for i in 0..c.events.len() { if c.events[i].kind == "user" { asked = .Some(i) } }
     // In the middle of a long turn, what the person asked for must not depend on the summary.
     if asked is .Some(i) && i < from { text.push("\n\nThe user's last message, word for word:\n\n${c.events[i].said()}") }
-    let e = Event { kind: "compact", text, from, count: gone, model: s.model.id.clone() }
+    let e = Event { kind: "compact", text, from, count: gone, model: s.model.id.clone(), prompt_tokens: c.size() }
+    let then = c.clone()
+    then.events.push(e.clone())
+    e.completion_tokens = then.size()
     c.append(move e)?
     Front.show(.Compacted(compact_context(c.events[c.events.len() - 1])))
     Front.show(.Usage { prompt: c.size(), completion: 0 })
@@ -130,7 +199,8 @@ pub fn compact(mut c: Chat, s: Setup, by_hand: bool) -> bool needs { http.Client
 
 /// What the person sees for a `compact` event.
 pub fn compact_context(e: Event) -> Context {
-    Context { line: "Context: summary in place of ${e.count} earlier ${if e.count == 1 { "message" } else { "messages" }} (about ${tokens(e.text.len())} tokens)", text: e.text.clone() }
+    let sizes = if e.completion_tokens > 0 { ", ${tokens(e.prompt_tokens * 4)} → ${tokens(e.completion_tokens * 4)} tokens" } else { "" }
+    Context { line: "Compacted: ${e.count} earlier ${if e.count == 1 { "message" } else { "messages" }} summarized$sizes", text: e.text.clone(), mark: true }
 }
 
 /// The chat as plain text, at most `most` bytes of its end, with long results cut.

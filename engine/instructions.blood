@@ -26,7 +26,8 @@ pub fn find_instructions(folder: str) -> str needs { std.sys.Fs } {
 }
 
 /// Something given to the model that the person did not write: what it was, in a line, and the exact text.
-pub struct Context { pub line: str, pub text: str }
+/// `mark` is for a change in what the model has, which the person should not miss.
+pub struct Context { pub line: str, pub text: str, pub mark: bool = false }
 
 /// What a system message and a list of tools give the model that the ones before them did not.
 pub fn context_changes(before: str, now: str, tools_before: str = "", tools_now: str = "") -> Option<Context> {

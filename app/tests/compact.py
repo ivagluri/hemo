@@ -14,12 +14,12 @@ def saved():
 try:
     # The fake server always counts 10,516 tokens. That is 87% of this model, so it compacts in the middle of the turn.
     settings({"id": "m", "context": 12000})
-    d = play(["type run seq 1 5000", "key enter", "wait", dump("end"), f"shot {SHOTS}/k1-auto.png", "find Context: summary", "sleep 50", dump("open"), f"shot {SHOTS}/k2-open.png"], *WORK)
+    d = play(["type run seq 1 5000", "key enter", "wait", dump("end"), f"shot {SHOTS}/k1-auto.png", "find Compacted: ", "sleep 50", dump("open"), f"shot {SHOTS}/k2-open.png"], *WORK)
     a = asked()
     assert len(a) == 3 and MARK in a[1][-1]["content"] and [m["role"] for m in a[2]] == ["system", "user"], [len(a), a[-1]]
     assert "SUMMARY of 1 messages" in a[2][1]["content"] and "word for word:\n\nrun seq 1 5000" in a[2][1]["content"], a[2][1]
     rows = d["end"][1]
-    assert "None|Context: summary in place of 2 earlier messages" in rows and "User|run seq 1 5000" in rows and "Tool|5000" in rows and "SUMMARY of" not in rows.split("reply to")[0], rows
+    assert "None|── Compacted: 2 earlier messages summarized, " in rows and "User|run seq 1 5000" in rows and "Tool|5000" in rows and "SUMMARY of" not in rows.split("reply to")[0], rows
     assert "Thinking|SUMMARY of 1 messages" in d["open"][1] and "What mattered" not in d["open"][1], d["open"][1]
     chat = [x for x in os.listdir(T + "/data") if "seq-1-5000" in x][0]
     e = play([dump("again")], "--resume", chat)
@@ -32,10 +32,18 @@ try:
         "type third", "key enter", "wait", dump("after"), "type /compact", "key enter", "sleep 100", "key escape", "wait", dump("stopped"),
     ], *WORK)
     assert "nothing to compact" in d["none"][0]["notice"] and "Compacting the chat…" in d["busy"][1] and d["busy"][0]["waiting"] == "true", d["busy"]
-    assert "Context: summary in place of 2 earlier messages" in d["done"][1] and "User|hello" in d["done"][1] and d["done"][0]["running"] == "false", d["done"][1]
+    assert "── Compacted: 2 earlier messages summarized, " in d["done"][1] and "User|hello" in d["done"][1] and d["done"][0]["running"] == "false", d["done"][1]
     last = [m for m in asked() if MARK not in str(m[-1]["content"])][-1]
     assert [m["role"] for m in last] == ["system", "user", "assistant", "user"] and last[1]["content"].endswith("The chat goes on:\n\nagain") and last[-1]["content"] == "third", last
     assert "Could not compact the chat: Stopped." in d["stopped"][1] and "None|Stopped." in d["stopped"][1], d["stopped"][1]
+
+    # Thinking that the next message takes out says so, and a small amount does not.
+    d = play(["type ponder", "key enter", "wait", "type hello", "key enter", "wait", dump("left"), f"shot {SHOTS}/k6-left-out.png", "type more", "key enter", "wait", dump("more"), "find thinking left out", "sleep 50", dump("why")], *WORK)
+    assert "of earlier thinking left out ──" in d["left"][1] and d["left"][1].index("left out") < d["left"][1].index("User|hello") and d["more"][1].count("left out") == 1, d["more"][1]
+    assert "no longer gets its own thinking" in d["why"][1] and "Hmm." not in str(asked()[-1]), d["why"][1]
+    chat = max((x for x in os.listdir(T + "/data") if os.path.exists(f"{T}/data/{x}/chat.jsonl")), key=lambda x: os.path.getmtime(f"{T}/data/{x}/chat.jsonl"))
+    e = play([dump("again")], "--resume", chat)
+    assert e["again"][1].strip() == d["more"][1].strip(), e["again"][1]
 
     # When it fails, it says so and the chat goes on as it was.
     open(T + "/requests.nosummary", "w").close()

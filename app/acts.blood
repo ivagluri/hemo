@@ -61,7 +61,11 @@ fn State.load_page(mut s: State, root: str, id: str) -> Option<Page> needs { std
         }
     }
     for e in c.events {
-        if e.prompt_tokens > 0 {
+        // After a compaction, what is left of the chat counts.
+        if e.kind == "compact" && e.completion_tokens > 0 {
+            p.prompt = e.completion_tokens
+            p.completion = 0
+        } else if e.kind == "assistant" && e.prompt_tokens > 0 {
             p.prompt = e.prompt_tokens
             p.completion = e.completion_tokens
         }

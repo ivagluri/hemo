@@ -94,6 +94,9 @@ class H(BaseHTTPRequestHandler):
                 for part in SHOWCASE.replace("DIR", ask[5:]).splitlines(True):
                     self.event({"content": part})
                 self.event({}, "stop")
+            elif ask == "ponder":
+                self.event({"reasoning_content": "Hmm. " * 4000})
+                self.event({"content": "42"}, "stop")
             elif ask.startswith("answer "):
                 self.event({"content": ask[7:]}, "stop")
             elif ask.startswith("free ") and not answered:
@@ -120,7 +123,7 @@ class H(BaseHTTPRequestHandler):
                 self.event({"reasoning_content": "Thinking."})
                 self.event({"content": "日本 "})
                 self.event({"content": f"reply to {ask} \x1b[31m"}, "stop")
-            self.chunk("data: " + json.dumps({"choices": [], "usage": {"prompt_tokens": 9600, "completion_tokens": 916}}) + "\n\n")
+            self.chunk("data: " + json.dumps({"choices": [], "usage": {"prompt_tokens": 9600, "completion_tokens": 20000 if ask == "ponder" else 916}}) + "\n\n")
             self.chunk("data: [DONE]\n\n")
             self.wfile.write(b"0\r\n\r\n")
         except (BrokenPipeError, ConnectionResetError):

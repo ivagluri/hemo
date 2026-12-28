@@ -160,6 +160,7 @@ fn run_call(s: Setup, call: Call, have: Vec<str>, mut fresh: Vec<str>) -> Outcom
 /// Adds what the person said to the chat. A picture that can't be used is said to be missing.
 fn Chat.say(mut c: Chat, s: Setup, m: Message) needs { std.sys.Fs, std.sys.Clock, Front } fails { std.sys.IoError } {
     let text = m.text.clone()
+    if c.left_out(c.events.len()) is .Some(x) { Front.show(.Meant(x)) }
     let given = ""
     if meant(Places { folder: s.place.folder.clone(), hemo: s.place.hemo.clone(), home: s.place.home.clone(), others: s.other_agents }, m.text) is .Some(x) {
         given = x.1.clone()

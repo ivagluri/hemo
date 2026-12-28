@@ -45,6 +45,8 @@ pub struct Block {
     pub pictures: Vec<str> = []
     /// The pictures show only when the block is open, because the answer has them at full quality.
     pub tucked: bool = false
+    /// Context: drawn as a line across the chat, because it should not be missed.
+    pub mark: bool = false
 }
 
 @derive(Copy, Eq)
@@ -171,6 +173,11 @@ fn Transcript.lay_block(mut t: Transcript, i: u64) needs { std.sys.Fs } {
                 // As it was sent, not as Markdown.
                 t.lay_plain(b.text, .Dim, .Thinking, .None, OPEN_LINES)
                 t.space(.Thinking, 6.0)
+            } else if b.mark {
+                let used = text_cols(b.title) + 4
+                let line = "── ${b.title} ${"─".repeat(if t.cols > used { t.cols - used } else { 0 })}"
+                let (from, to) = ("── ".len(), "── ".len() + b.title.len())
+                t.wrap(line, [Span { start: 0, end: from, tone: .Dim }, Span { start: from, end: to, tone: .Head }, Span { start: to, end: line.len(), tone: .Dim }], 0, .None, .Toggle(i))
             } else { t.lay_plain(b.title, .Dim, .None, .Toggle(i), 1) }
         }
         .Thinking => {
@@ -575,7 +582,7 @@ pub fn Block.finish(mut b: Block, name: str, text: str, failed: bool, took_ms: u
 }
 
 /// What the model was given, as a block.
-pub fn context_block(x: hemo.Context) -> Block { Block { kind: .Context, title: x.line.clone(), text: x.text.clone() } }
+pub fn context_block(x: hemo.Context) -> Block { Block { kind: .Context, title: x.line.clone(), text: x.text.clone(), mark: x.mark } }
 
 /// The blocks of a saved chat.
 pub fn blocks_of(c: hemo.Chat) -> Vec<Block> {
@@ -587,7 +594,8 @@ pub fn blocks_of(c: hemo.Chat) -> Vec<Block> {
     // The same for its tools.
     let had_tools = ""
     let has_tools = ""
-    for e in c.events {
+    for n in 0..c.events.len() {
+        let e: view hemo.Event = c.events[n]
         match e.kind {
             "chat" | "system" => has = e.text.clone()
             "tools" => {
@@ -603,6 +611,7 @@ pub fn blocks_of(c: hemo.Chat) -> Vec<Block> {
                 if hemo.context_changes(had, has, had_tools, has_tools) is .Some(x) { out.push(context_block(x)) }
                 had_tools = has_tools.clone()
                 had = has.clone()
+                if c.left_out(n) is .Some(x) { out.push(context_block(x)) }
                 if !e.given.is_empty() { out.push(context_block(hemo.recipe_context(e))) }
                 let b = Block { kind: .User, text: e.text.clone() }
                 for p in e.pictures { b.pictures.push("${c.dir}/${p.file}") }

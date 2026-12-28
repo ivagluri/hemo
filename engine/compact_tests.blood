@@ -64,7 +64,7 @@ fn compacts(log: std.sync.Mutex<Vec<str>>) fails { std.sys.IoError, std.Malforme
         assert hemo.Chat.open("/data", "one")?.events == t.chat.events
     }
     let lines = log.with { mut all => all.clone() }
-    assert lines[0] == "compacting" && lines[1].starts_with("Context: summary in place of 4 earlier messages") && !lines[1].contains("leaked")
+    assert lines[0] == "compacting" && lines[1].starts_with("Compacted: 4 earlier messages summarized, ") && !lines[1].contains("leaked")
 }
 
 test "what is measured decides, and a big result counts before it is sent" {
@@ -122,7 +122,42 @@ fn overfull(log: std.sync.Mutex<Vec<str>>) fails { std.sys.IoError, std.Malforme
         assert body.contains("Result of bash: result 3") && body.contains("Assistant called bash") && !body.contains("\"tools\"") && !body.contains("max_tokens")
     }
     let lines = log.with { mut all => all.clone() }
-    assert lines[1].starts_with("failed: ") && lines[1].contains("no") && lines[3].starts_with("Context: summary")
+    assert lines[1].starts_with("failed: ") && lines[1].contains("no") && lines[3].starts_with("Compacted: ")
+}
+
+/// One long turn of 20 steps: each thinks 1000 tokens, does little, and is counted as the server would.
+fn thinker() -> hemo.Chat needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all("/work")?
+    let c = hemo.Chat.create("/data", "one", "/work", "m", "System.")?
+    c.append(hemo.Event { kind: "user", text: "look into it" })?
+    for i in 0..20u64 {
+        c.append(hemo.Event { kind: "assistant", reasoning: "h".repeat(3998), calls: [hemo.Call { id: "c$i", name: "x", args: "y" }], prompt_tokens: 500 + i * 1000, completion_tokens: 1000 })?
+        c.append(hemo.Event { kind: "result", call: "c$i", name: "x", text: "ok" })?
+    }
+    c
+}
+
+test "a turn that is nearly all thinking can be compacted, and its thinking goes with the next message" {
+    let log = std.sync.Mutex.new<Vec<str>>([])
+    defer { let _ = std.sync.Mutex.into_inner(move log) }
+    thinks(log)?
+}
+
+fn thinks(log: std.sync.Mutex<Vec<str>>) fails { std.sys.IoError } {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Process.Test, hemo.Sandbox.Seatbelt, hemo.servers_tests.Off, Watch(log), http.Client.Stub(http.ClientStubConfig.empty()) } {
+        http.ClientStubCtrl.on_post(URL, 200, says("SUMMARY"))
+        let c = thinker()?
+        assert c.size() > 20000 && c.left_out(c.events.len()) is .Some(x) && x.line == "About 19.9k tokens of earlier thinking left out" && x.mark
+        // The next message takes it out, so there is no reason to compact.
+        let next = c.clone()
+        next.events.push(hemo.Event { kind: "user", text: "and now?" })
+        assert next.size() < 1500 && next.left_out(2) is .None
+        // In the middle of the turn there is, and it keeps the latest steps with their thinking.
+        assert hemo.compact(mut c, setup(24000), false)?
+        let e = c.events[c.events.len() - 1].clone()
+        assert e.kind == "compact" && e.from > 30 && e.prompt_tokens > 20000 && e.completion_tokens > 3000 && e.completion_tokens < 8000
+        assert c.left_out(c.events.len()) is .None
+    }
 }
 
 test "percentages are read as people write them" {

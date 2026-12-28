@@ -84,9 +84,13 @@ The user wants you to use the skill <name>. Paths in it start from <folder>.
 
 The Context line above your message opens to the whole of it.
 
+## What Hemo leaves out
+
+With each new message from you, the model no longer gets its own thinking from before it. That is what models are trained for, and it can be most of a long chat. From about 10,000 tokens a line across the chat says so.
+
 ## Small notes
 
-In place of the older messages after compacting, which the Context line shows:
+In place of the older messages after compacting, which the line across the chat opens to:
 
 ```text
 This chat was shortened. This is your summary of the earlier part:

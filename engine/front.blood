@@ -14,7 +14,7 @@ pub enum Show {
     Notice(str)
     /// The model gets this from now on, besides what it had.
     Given(Context)
-    /// What the model gets for the person's last message, which started a command or a skill.
+    /// About the person's last message: what the model gets for a command or a skill, or no longer gets.
     Meant(Context)
     /// The older part of the chat is being summarized, then what came of it.
     Compacting

@@ -20,7 +20,7 @@ pub struct Picture { pub file: str, pub mime: str }
 /// An empty `folder`, there or in `chat`, is the chat's own directory, wherever that has been moved.
 /// - `system`: `text`, which replaces the system prompt from the next request on.
 /// - `compact`: `text`, what the model gets in place of every message before event number `from`, counted from 0,
-///   and `count`, how many of those there were.
+///   `count`, how many of those there were, and in the token counts about how big the chat was before and after.
 /// - `tools`: `text`, the tools the model gets from the next request on, as a JSON array. `name` is `load_tools` when the model loaded some.
 @derive(std.Json, std.Eq)
 pub struct Event {
