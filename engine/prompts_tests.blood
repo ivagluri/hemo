@@ -28,9 +28,9 @@ test "the file as written changes nothing, and any of it can be turned on as it 
 test "blanks are filled in once, and an empty one takes its line along" {
     let w = hemo.read_prompts("title = 'Name {message} not {reply}'")?
     assert w.text("title", [("message", "{reply} {x}"), ("reply", "$$5")]) == "Name {reply} {x} not $$5"
-    let mine = hemo.system_message(hemo.Prompts {}, "", "", "", "/w", "D", false)
+    let mine = hemo.system_message(hemo.Prompts {}, hemo.SystemParts { prompt: "", folder: "/w", date: "D", own: false })
     assert mine.text.starts_with("Working folder: /w\n") && !mine.text.contains("record") && !mine.text.contains("\n\n") && mine.text.ends_with("Date: D")
-    let own = hemo.system_message(hemo.Prompts {}, "P", "R", "S", "/w", "D", true)
+    let own = hemo.system_message(hemo.Prompts {}, hemo.SystemParts { prompt: "P", rules: "R", skills: "S", folder: "/w", date: "D", own: true })
     assert own.text.starts_with("P\n\nR\n\nS\n\nWorking folder: /w\n") && own.text.contains("there.\nIn it, chat.jsonl") && own.parts == [3, 6, 9]
 }
 
@@ -46,7 +46,7 @@ test "mistakes in it are named" {
 test "changes reach the tools, their descriptions and the system message, whose parts are still told apart" {
     let w = hemo.read_prompts("max_lines = 7\ntool_read_limit = 'At most {most}!'\nfacts = 'You are in {folder}.'\nproject_intro = 'Rules:'\nskills_intro = 'Abilities:'\nserver_line = 10")?
     assert hemo.tool_list(true, w).contains("At most 7!") && hemo.tool_list(true).contains("Default 2000.")
-    let s = hemo.system_message(w, "P", "Rules:\n\n<instructions file=\"A.md\">\nx\n</instructions>", "Abilities:\n\n- a (/a): b", "/w", "D", false)
+    let s = hemo.system_message(w, hemo.SystemParts { prompt: "P", rules: "Rules:\n\n<instructions file=\"A.md\">\nx\n</instructions>", skills: "Abilities:\n\n- a (/a): b", folder: "/w", date: "D", own: false })
     assert s.text.ends_with("You are in /w.")
     let got = hemo.context_changes("", s.text, "", "", [], s.parts)
     assert got is .Some(x) && x.line.starts_with("Context: system prompt, A.md, skill a, what Hemo adds (")

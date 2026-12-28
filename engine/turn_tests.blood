@@ -97,10 +97,10 @@ fn away() -> http.StubRoute {
 
 test "a server that can't be reached is started once, by the person's command" {
     provide { std.sys.Host } {
-        let temp = std.sys.Fs.resolve(std.sys.Env.var_non_empty("TMPDIR") ?? "/tmp")?
-        let base = "$temp/hemo-start-${std.perf.now_ns()}"
+        let temp = std.r#test.TempDir.with_prefix("hemo")?
+        defer std.r#test.TempDir.close(move temp)?
+        let base = std.sys.Fs.resolve(temp.path())?
         std.sys.Fs.make_dir_all("$base/home")?
-        defer std.sys.Fs.remove_tree(base) catch { _ => () }
         provide { hemo.Sandbox.Native, hemo.servers_tests.Off, Quiet, http.Client.Stub(http.ClientStubConfig.empty()) } {
             let s = setup()
             s.place = hemo.Place { folder: "$base/home", roots: ["$base/home"], chat_dir: "$base/one", home: "$base/home", env: ["PATH=/usr/bin:/bin"] }

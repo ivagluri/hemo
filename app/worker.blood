@@ -350,8 +350,9 @@ fn begin(boot: Boot, job: Job, w: hemo.Prompts) -> hemo.Chat needs { std.sys.Fs,
 fn begin_private(boot: Boot, job: Job, w: hemo.Prompts) -> hemo.Chat needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
     make_private(boot.private)?
     let dir = "${boot.private}/${job.page}"
+    let own = job.folder.is_empty()
     let date = std.time.format_rfc3339(std.sys.Clock.wall())[0..10].clone()
-    let first = hemo.system_message(w, hemo.default_prompt(), "", "", if job.folder.is_empty() { dir } else { job.folder }, date, job.folder.is_empty())
+    let first = hemo.system_message(w, hemo.SystemParts { prompt: hemo.default_prompt(), folder: if own { dir.clone() } else { job.folder.clone() }, date, own })
     let c = hemo.Chat.unsaved("private/${job.page}", dir, job.folder, "${job.provider.name}/${job.model.id}", first)?
     if job.full { c.append(hemo.Event { kind: "mode", text: "full" })? }
     c
@@ -372,7 +373,7 @@ pub fn sweep_private(temp: str) needs { std.sys.Fs, std.sys.Process } {
     let all = std.sys.Fs.list(temp) catch { std.sys.IoError { .. } => return }
     for d in all {
         if !(d.kind is .Dir) || !d.name.starts_with(PRIVATE) { continue }
-        let pid = std.num.parse_u64(d.name[PRIVATE.len()..d.name.len()]) catch { _ => continue }
+        let pid = std.num.parse_u64(d.name[PRIVATE.len()..d.name.len()]) catch { std.Malformed { .. } => continue, std.Overflow { .. } => continue }
         let there = try std.sys.Process.kill(pid, 0)
         if there is .Err(e) && e.code == std.os.ESRCH { std.sys.Fs.remove_tree("$temp/${d.name}") catch { std.sys.IoError { .. } => {} } }
     }
@@ -385,7 +386,7 @@ pub fn new_chat(root: str, words: str, folder: str, model: str, w: hemo.Prompts 
     for n in 1..10000u64 {
         let id = if n == 1 { name.clone() } else { "$name-$n" }
         let works = if folder.is_empty() { "$root/$id" } else { folder.clone() }
-        let first = hemo.system_message(w, hemo.default_prompt(), "", "", works, date, folder.is_empty())
+        let first = hemo.system_message(w, hemo.SystemParts { prompt: hemo.default_prompt(), folder: works, date: date.clone(), own: folder.is_empty() })
         let made = try hemo.Chat.create(root, id, folder, model, first.text, first.parts)
         match move made {
             .Ok(c) => return c

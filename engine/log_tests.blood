@@ -66,7 +66,7 @@ test "a chat that works in its own folder still does after the folder is renamed
 
 test "a chat that is not saved leaves no log, and goes on from what is held" {
     provide { std.sys.MemFs, std.sys.Clock.Fixed } {
-        let first = hemo.system_message(hemo.Prompts {}, "P", "", "", "/t/1", "D", true)
+        let first = hemo.system_message(hemo.Prompts {}, hemo.SystemParts { prompt: "P", folder: "/t/1", date: "D", own: true })
         let c = hemo.Chat.unsaved("private/1", "/t/1", "", "m", first)?
         c.append(hemo.Event { kind: "user", text: "secret" })?
         c.use_prompt("Q")?

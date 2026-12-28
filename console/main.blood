@@ -208,7 +208,7 @@ fn go(args: Vec<str>) -> u8
             let ms = std.text.show((now.ns / 1000000 % 1000).to_u64() + 1000)
             let stamp = "${date[0..19].clone().replace(":", "").replace("T", "-")}-${ms[1..4]}"
             let fresh = "$stamp-${random_tag()?}"
-            let first = hemo.system_message(hemo.load_prompts(data)?, hemo.load_prompt(data)?, "", "", folder, date[0..10], false)
+            let first = hemo.system_message(hemo.load_prompts(data)?, hemo.SystemParts { prompt: hemo.load_prompt(data)?, folder: folder.clone(), date: date[0..10].clone(), own: false })
             hemo.Chat.create(root, fresh, folder, name, first.text, first.parts)?
         }
     }

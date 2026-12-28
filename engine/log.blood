@@ -209,7 +209,10 @@ pub fn Chat.system(c: Chat) -> str {
 
 /// Switches the chat to `prompt`, its folder's instructions and `skills`, if it was started or last used with others.
 pub fn Chat.use_prompt(mut c: Chat, prompt: str, skills: str = "", w: Prompts = Prompts {}) needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
-    let now = system_message(w, prompt, find_instructions(c.folder(), w), skills, c.folder(), c.events[0].at[0..10], c.folder() == c.dir)
+    let now = system_message(w, SystemParts {
+        prompt: prompt.clone(), rules: find_instructions(c.folder(), w), skills: skills.clone()
+        folder: c.folder(), date: c.events[0].at[0..10].clone(), own: c.folder() == c.dir
+    })
     if now.text != c.system() { c.append(Event { kind: "system", text: now.text.clone(), parts: now.parts.clone() })? }
 }
 

@@ -50,16 +50,21 @@ fn run_start(command: str, p: Place) -> Outcome needs { std.sys.Fs, std.sys.Proc
     while status is .None {
         if Front.stopped() {
             std.sys.IoChild.abort(move child)
-            std.sys.Fs.remove(file) catch { _ => () }
+            std.sys.Fs.remove(file) catch { std.sys.IoError { .. } => {} }
             return failed("Stopped by the user.")
         }
-        status = child.wait_within(20000000) catch { _ => .None }
+        status = child.wait_within(20000000) catch { std.sys.IoError { .. } => {
+            // Pressing stop also breaks off a wait. Anything else would fail for ever.
+            if Front.stopped() { continue }
+            break
+        } }
     }
     // Not aborted, because that would also stop a server it left running.
     let _ = std.sys.IoChild.wait(move child)?
     let text = tail_text(std.sys.Fs.read(file)?, p.prompts.number("max_output")).trim_end().clone()
-    std.sys.Fs.remove(file) catch { _ => () }
-    std.sys.Fs.remove(dir) catch { _ => () }
+    std.sys.Fs.remove(file) catch { std.sys.IoError { .. } => {} }
+    // The folder goes too unless it holds something else.
+    std.sys.Fs.remove(dir) catch { std.sys.IoError { .. } => {} }
     let ok = status is .Some(.Code { code: 0 })
     let ended = match status { .Some(.Code { code }) => "Exit status $code", .Some(.Signal { number }) => "Ended by signal $number", _ => "Ended with an unknown status" }
     Outcome { text: if text.is_empty() { "[$ended]" } else { "$text\n[$ended]" }, failed: !ok }
