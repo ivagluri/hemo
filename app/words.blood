@@ -12,7 +12,7 @@ enum Drawn { Plain, Wide, Emoji }
 
 /// Where one line of text goes in its group.
 @derive(Copy)
-struct Pen { x: f32, y: f32, w: f32, h: f32, char_w: f32, size: f32 = PT, bold: bool = false, tone: Tone = .Text }
+struct Pen { x: f32, y: f32, w: f32, h: f32, char_w: f32, size: f32 = PT, bold: bool = false, italic: bool = false, tone: Tone = .Text }
 
 /// An emoji to put over the space left for it.
 @derive(Copy)
@@ -56,7 +56,7 @@ fn face_for(text: str, bold: bool) -> u8 {
 /// Draws one line on the open group. Emoji go into `marks`, for `draw_marks` once all the group's text is drawn.
 fn State.write(s: State, mut v: ui.View<Msg>, mut marks: Vec<Mark>, text: str, p: Pen) {
     let color = ink(p.tone)
-    let face = if p.bold { MONO_BOLD } else { MONO }
+    let face = if p.italic && s.slanted { if p.bold { MONO_BOTH } else { MONO_ITALIC } } else if p.bold { MONO_BOLD } else { MONO }
     if is_plain(text) {
         let _ = v.paint_text(text, ui.PaintText { at: ui.Rect { x: p.x, y: p.y, w: p.w, h: p.h }, color, font: ui.Font.sized(p.size, face) })
         return

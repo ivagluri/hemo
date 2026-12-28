@@ -250,6 +250,8 @@ fn start(o: Options) -> u8
         let _ = sh.font(WIDE, family(), 0)
         let _ = sh.font(WIDE_BOLD, family(), 3)
     }
+    let (italic, both) = slanted_families()
+    let slanted = sh.font(MONO_ITALIC, italic, 0) && sh.font(MONO_BOTH, both, 3)
     Shim.keys_install()
     let char_w = char_width(mut sh)
     let found = look(o)
@@ -259,7 +261,7 @@ fn start(o: Options) -> u8
     let slot = ui.ExternalSlot.new(1)
     let s = State {
         page: Page { key: 0 }, shelf: found.shelf.clone(), settings: found.settings.clone(), env: found.env.clone(), keys: found.keys.clone(), start_folder: found.folder.clone()
-        char_w, images: Map.new(), emoji: Map.new(), home: b.home.clone()
+        char_w, slanted, images: Map.new(), emoji: Map.new(), home: b.home.clone()
         film_image: match slot { .Some(x) => if std.os.target() is .Linux { ui.ImageId.none() } else { ui.ImageId.external(x) }, .None => ui.ImageId.none() }
     }
     let first = s.fresh("")

@@ -29,6 +29,8 @@ priv const W: f32 = 1180.0
 priv const H: f32 = 760.0
 priv const MONO: u8 = 16
 priv const MONO_BOLD: u8 = 17
+priv const MONO_ITALIC: u8 = 20
+priv const MONO_BOTH: u8 = 21
 priv const STATUS_H: f32 = 46.0
 /// The strip at the top that holds the window's own buttons. Every other `y` here starts below it.
 pub const TOP: f32 = 30.0
@@ -159,6 +161,8 @@ pub struct State {
     view_w: f32 = W
     view_h: f32 = H
     char_w: f32
+    /// Whether there is a slanted font. Without one, italic text is only a tone.
+    slanted: bool = false
     /// The size the window is drawn at now, in percent.
     zoom: u64 = 100
     drag: Drag = .None
@@ -275,18 +279,24 @@ fn font(bold: bool) -> ui.Font { ui.Font.sized(PT, if bold { MONO_BOLD } else { 
 fn draw_row(s: State, i: u64, mut v: ui.View<Msg>) {
     let row: view Row = s.page.log.rows[i]
     let left = PAD + row.indent.to_f32() * s.char_w
+    // Larger text has wider columns.
+    let char_w = s.char_w * row.size / PT
+    let line_h = LINE_H * row.size / PT
     if band_color(row.band) is .Some(fill) {
         // One point taller, so no gap shows between rows.
         let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: 6.0, y: 0.0, w: s.view_w - 12.0, h: row.h + 1.0 }, fill })
+    }
+    for k in 0..row.quote {
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: PAD + ((k * QUOTE_COLS).to_f32() + 0.3) * s.char_w, y: 0.0, w: 2.0, h: row.h + 1.0 }, fill: ink(.Mark) })
     }
     let (from, to) = if s.page.focus.before(s.page.anchor) { (s.page.focus, s.page.anchor) } else { (s.page.anchor, s.page.focus) }
     if from != to && i >= from.row && i <= to.row && !(row.text.is_empty() && row.join is .Nothing) {
         let n = row.text.len()
         let a = if i == from.row { std.num.min(from.byte, n) } else { 0 }
         let b = if i == to.row { std.num.min(to.byte, n) } else { n }
-        let x = left + text_cols(row.text[0..a]).to_f32() * s.char_w
+        let x = left + text_cols(row.text[0..a]).to_f32() * char_w
         let extra: f32 = if i < to.row { 0.5 } else { 0.0 }
-        let w = (text_cols(row.text[a..b]).to_f32() + extra) * s.char_w
+        let w = (text_cols(row.text[a..b]).to_f32() + extra) * char_w
         let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x, y: 0.0, w, h: row.h }, fill: selection_color() })
     }
     let col: f32 = 0.0
@@ -294,8 +304,8 @@ fn draw_row(s: State, i: u64, mut v: ui.View<Msg>) {
     for sp in row.spans {
         let part: view str = row.text[sp.start..sp.end]
         let cols = text_cols(part).to_f32()
-        s.write(mut v, mut marks, part, Pen { x: left + col * s.char_w, y: 0.0, w: cols * s.char_w + 6.0, h: LINE_H, char_w: s.char_w, tone: sp.tone, bold: sp.tone is .Bold | .Head | .Title })
-        if sp.tone is .Struck { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: left + col * s.char_w, y: LINE_H / 2.0, w: cols * s.char_w, h: 1.0 }, fill: ink(.Struck) }) }
+        s.write(mut v, mut marks, part, Pen { x: left + col * char_w, y: 0.0, w: cols * char_w + 6.0, h: line_h, char_w, size: row.size, tone: sp.tone, bold: row.size > PT || sp.tone is .Bold | .Both | .Head | .Title, italic: sp.tone is .Italic | .Both })
+        if sp.tone is .Struck { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: left + col * char_w, y: line_h / 2.0, w: cols * char_w, h: 1.0 }, fill: ink(.Struck) }) }
         col += cols
     }
     draw_marks(marks, mut v)

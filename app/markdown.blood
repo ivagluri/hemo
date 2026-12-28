@@ -4,10 +4,12 @@ namespace app
 @derive(Copy, Eq, Show)
 pub struct Span { pub start: u64, pub end: u64, pub tone: Tone }
 
-/// One source line ready for wrapping. `hang` is how far its wrapped rows are indented.
-pub struct Piece { pub text: str = "", pub spans: Vec<Span> = [], pub hang: u64 = 0, pub code: bool = false, pub media: str = "" }
+/// One source line ready for wrapping. `hang` is how far its wrapped rows are indented, `quote` how many quotes it is
+/// in, and `rule` a line across the chat.
+pub struct Piece { pub text: str = "", pub spans: Vec<Span> = [], pub hang: u64 = 0, pub code: bool = false, pub media: str = "", pub size: f32 = PT, pub quote: u64 = 0, pub rule: bool = false }
 
-pub struct Markdown { fenced: bool = false, lexer: syntax.Lexer, base: Tone = .Text }
+/// `fence` is the mark that opened the code being read, such as three backticks, and `fence_quote` the quotes it is in.
+pub struct Markdown { fenced: bool = false, fence: str = "", fence_quote: u64 = 0, lexer: syntax.Lexer, base: Tone = .Text }
 
 pub fn Markdown.new(base: Tone) -> Markdown { Markdown { lexer: syntax.start(""), base } }
 
@@ -15,27 +17,74 @@ priv const STAR: u8 = '*'
 priv const TICK: u8 = '`'
 priv const OPEN: u8 = '['
 priv const TILDE: u8 = '~'
+priv const UNDER: u8 = '_'
+priv const SLASH: u8 = '\\'
+priv const LESS: u8 = '<'
 
 pub fn Piece.add(mut p: Piece, text: str, tone: Tone) {
     if text.is_empty() { return }
     let start = p.text.len()
     p.text.push(text)
+    if p.spans.len() > 0 && p.spans[p.spans.len() - 1].tone == tone {
+        p.spans[p.spans.len() - 1].end = p.text.len()
+        return
+    }
     p.spans.push(Span { start, end: p.text.len(), tone })
 }
 
+/// How many times `c` stands in a row from `at`.
+fn run_len(s: str, at: u64, c: u8) -> u64 {
+    let n: u64 = 0
+    while at + n < s.len() && s.byte(at + n) == c { n += 1 }
+    n
+}
+
+/// The mark that opens or closes code on this line, or `""`.
+fn fence_of(body: str) -> str {
+    if body.is_empty() || (body.byte(0) != TICK && body.byte(0) != TILDE) { return "" }
+    let n = run_len(body, 0, body.byte(0))
+    // Backticks later on the line make it code within a line.
+    if n < 3 || (body.byte(0) == TICK && body[n..body.len()].contains("`")) { "" } else { body[0..n].clone() }
+}
+
+/// Whether the line is only a rule, such as `---` or `* * *`.
+fn is_rule(body: str) -> bool {
+    let bare = body.replace(" ", "")
+    bare.len() >= 3 && (bare.byte(0) == '-' || bare.byte(0) == STAR || bare.byte(0) == UNDER) && run_len(bare, 0, bare.byte(0)) == bare.len()
+}
+
 /// Lays out the next line. Returns `.None` for a line that shows nothing, such as a code fence.
-pub fn Markdown.line(mut m: Markdown, raw: str) -> Option<Piece> {
+pub fn Markdown.line(mut m: Markdown, source: str) -> Option<Piece> {
     let p = Piece {}
+    let raw = source.clone()
+    // In code, only the marks of the quote that the code is in count.
+    while !m.fenced || p.quote < m.fence_quote {
+        let rest = raw.trim_start().clone()
+        if rest != ">" && !rest.starts_with("> ") && !rest.starts_with(">>") { break }
+        p.quote += 1
+        let skip: u64 = if rest.starts_with("> ") { 2 } else { 1 }
+        raw = rest[skip..rest.len()].clone()
+    }
+    // Code in a quote ends with it.
+    if m.fenced && p.quote < m.fence_quote { m.fenced = false; m.fence_quote = 0 }
     let line = raw.trim_end().clone()
-    let lead: u64 = 0
-    while lead < line.len() && line.byte(lead) == 32 { lead += 1 }
+    let lead = run_len(line, 0, 32)
     let body = line[lead..line.len()].clone()
-    if body.starts_with("```") {
-        m.fenced = !m.fenced
-        if m.fenced { m.lexer = syntax.start(body[3..body.len()].trim()) }
+    let fence = fence_of(body)
+    if !m.fenced && !fence.is_empty() {
+        m.fenced = true
+        m.lexer = syntax.start(body[fence.len()..body.len()].trim())
+        m.fence_quote = p.quote
+        m.fence = fence
         return .None
     }
     if m.fenced {
+        // Closed by the same mark, or a longer one, with nothing after it.
+        if fence.starts_with(m.fence) && fence.len() == body.len() {
+            m.fenced = false
+            m.fence_quote = 0
+            return .None
+        }
         p.code = true
         let found: Vec<syntax.Span> = []
         syntax.lex_line(mut m.lexer, raw, mut found)
@@ -56,31 +105,36 @@ pub fn Markdown.line(mut m: Markdown, raw: str) -> Option<Piece> {
         if link_parts(body) is .Some(l) { p.add(l.label, .Dim) }
         return .Some(move p)
     }
-    let hashes: u64 = 0
-    while hashes < body.len() && body.byte(hashes) == '#' { hashes += 1 }
+    let hashes = run_len(body, 0, '#')
     if hashes > 0 && hashes <= 6 && hashes < body.len() && body.byte(hashes) == 32 {
-        let inner = Piece {}
-        m.inline(body[hashes + 1..body.len()], mut inner)
-        p.add(inner.text, .Head)
+        let title = body[hashes + 1..body.len()].trim().clone()
+        // Some close a heading with the same marks.
+        let end = title.len()
+        while end > 0 && title.byte(end - 1) == '#' { end -= 1 }
+        if end < title.len() && (end == 0 || title.byte(end - 1) == 32) { title = title[0..end].trim().clone() }
+        // Thinking is set small, headings and all.
+        if m.base == .Text { p.size = head_size(hashes) }
+        marks(title, .Head, mut p)
         return .Some(move p)
     }
-    if body == "---" || body == "***" || body == "___" {
-        p.add("────────────────────", .Dim)
+    if is_rule(body) {
+        p.rule = true
         return .Some(move p)
     }
     p.add(line[0..lead], m.base)
     let mark = marker_len(body)
-    if mark > 0 {
+    let said = body[mark..body.len()].clone()
+    let done = said.starts_with("[x] ") || said.starts_with("[X] ")
+    if mark == 2 && (done || said.starts_with("[ ] ")) {
+        // A task has its box in place of the list's mark.
+        p.add(if done { "[x] " } else { "[ ] " }, if done { .Title } else { .Mark })
+        p.hang = lead + 4
+        said = said[4..said.len()].clone()
+    } else if mark > 0 {
         p.add(body[0..mark], .Mark)
         p.hang = lead + mark
-        m.inline(body[mark..body.len()], mut p)
-    } else if body.starts_with("> ") {
-        p.add("│ ", .Mark)
-        p.hang = lead + 2
-        m.inline(body[2..body.len()], mut p)
-    } else {
-        m.inline(body, mut p)
     }
+    m.inline(said, mut p)
     .Some(move p)
 }
 
@@ -129,51 +183,123 @@ fn link_parts(s: str) -> Option<LinkParts> {
 
 /// Adds `s` with its bold, italic, code and link marks turned into tones. A mark with no partner
 /// stays as text.
-fn Markdown.inline(m: Markdown, s: str, mut p: Piece) {
+fn Markdown.inline(m: Markdown, s: str, mut p: Piece) { marks(s, m.base, mut p) }
+
+/// The tone of text in `tone` that is also made bold or italic. A heading, a link or struck text stays what it is.
+fn also(tone: Tone, more: Tone) -> Tone {
+    match tone {
+        .Head | .Link | .Struck | .Both => tone
+        .Bold | .Italic => if tone == more { tone } else { .Both }
+        _ => more
+    }
+}
+
+fn in_word(c: u8) -> bool { (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c >= 128 }
+/// What a backslash makes plain.
+fn is_sign(c: u8) -> bool { c > 32 && c < 127 && !in_word(c) }
+
+/// Where the code that opens at `at` with `n` backticks closes.
+fn code_end(s: str, at: u64, n: u64) -> Option<u64> {
+    let i = at + n
+    while i < s.len() {
+        let k = run_len(s, i, TICK)
+        if k == n { return .Some(i) }
+        i += std.num.max(k, 1)
+    }
+    .None
+}
+
+/// Whether a word goes on at `at`, also after a dot, as in `__init__.py`.
+fn goes_on(s: str, at: u64) -> bool { at < s.len() && (in_word(s.byte(at)) || (s.byte(at) == '.' && at + 1 < s.len() && in_word(s.byte(at + 1)))) }
+
+/// Where `n` of the mark `c` close what they opened, looking from `from`. Those in code or after a backslash don't count.
+fn closing(s: str, from: u64, c: u8, n: u64) -> Option<u64> {
+    let i = from
+    while i < s.len() {
+        let b = s.byte(i)
+        if b == SLASH { i += 2; continue }
+        if b == TICK {
+            let k = run_len(s, i, TICK)
+            i = match code_end(s, i, k) { .Some(e) => e + k, .None => i + k }
+            continue
+        }
+        if b != c { i += 1; continue }
+        let k = run_len(s, i, c)
+        // Two are a mark of their own, so they don't close one, and one doesn't close two.
+        let fits = if n == 1 { k == 1 || k == 3 } else { k >= n }
+        if fits && i > from && s.byte(i - 1) != 32 && (c != UNDER || !goes_on(s, i + k)) { return .Some(i + k - n) }
+        i += k
+    }
+    .None
+}
+
+/// Adds `s` in `tone`, with the marks in it turned into tones.
+fn marks(s: str, tone: Tone, mut p: Piece) {
     let at: u64 = 0
     while at < s.len() {
         let c = s.byte(at)
-        if c == STAR && s[at..s.len()].starts_with("**") {
-            let close = s.find_from("**", at + 2) ?? 0
-            if close > at + 2 {
-                let inner = Piece {}
-                m.inline(s[at + 2..close], mut inner)
-                for sp in inner.spans { p.add(inner.text[sp.start..sp.end], if sp.tone == m.base { .Bold } else { sp.tone }) }
-                at = close + 2
+        let n = run_len(s, at, c)
+        if c == SLASH && at + 1 < s.len() && is_sign(s.byte(at + 1)) {
+            p.add(s[at + 1..at + 2], tone)
+            at += 2
+            continue
+        }
+        if c == STAR || c == UNDER {
+            // Within a word, as in a file's name, a low line is only that.
+            let opens = n <= 3 && at + n < s.len() && s.byte(at + n) != 32 && (c == STAR || at == 0 || !in_word(s.byte(at - 1)))
+            let found: Option<(u64, u64)> = .None
+            if opens {
+                let ways: Vec<u64> = if n == 3 { [3, 1, 2] } else { [n] }
+                for k in ways {
+                    if found is .None && closing(s, at + n, c, k) is .Some(e) { found = .Some((k, e)) }
+                }
+            }
+            if found is .Some(f) {
+                let (k, end) = f
+                marks(s[at + k..end], also(tone, match k { 1 => .Italic, 2 => .Bold, _ => .Both }), mut p)
+                at = end + k
                 continue
             }
-        } else if c == STAR && at + 1 < s.len() && s.byte(at + 1) != 32 {
-            let close = s.find_from("*", at + 1) ?? 0
-            if close > at + 1 && s.byte(close - 1) != 32 {
-                p.add(s[at + 1..close], .Italic)
-                at = close + 1
-                continue
-            }
-        } else if c == TILDE && s[at..s.len()].starts_with("~~") {
-            let close = s.find_from("~~", at + 2) ?? 0
-            if close > at + 2 {
-                p.add(s[at + 2..close], .Struck)
-                at = close + 2
+        } else if c == TILDE && n == 2 {
+            if closing(s, at + 2, TILDE, 2) is .Some(end) {
+                marks(s[at + 2..end], if tone == .Head { tone } else { .Struck }, mut p)
+                at = end + 2
                 continue
             }
         } else if c == TICK {
-            let close = s.find_from("`", at + 1) ?? 0
-            if close > at + 1 {
-                p.add(s[at + 1..close], .Code)
-                at = close + 1
+            if code_end(s, at, n) is .Some(end) {
+                let code = s[at + n..end].clone()
+                // A space on both sides is there to keep backticks apart.
+                if code.len() > 2 && code.starts_with(" ") && code.ends_with(" ") { code = code[1..code.len() - 1].clone() }
+                p.add(code, .Code)
+                at = end + n
                 continue
             }
         } else if c == OPEN {
             if link_parts(s[at..s.len()]) is .Some(l) && !l.label.contains("[") {
-                p.add(l.label, .Link)
+                marks(l.label, .Link, mut p)
                 if l.url != l.label { p.add(" (${l.url})", .Dim) }
                 at += l.end
                 continue
             }
+        } else if c == LESS {
+            let end = s.find_from(">", at) catch { NotFound { .. } => 0 }
+            if end > at {
+                let url = s[at + 1..end].clone()
+                if (url.starts_with("http://") || url.starts_with("https://")) && !url.contains(" ") {
+                    p.add(url, .Link)
+                    at = end + 1
+                    continue
+                }
+            }
         }
-        let next = at + 1
-        while next < s.len() && s.byte(next) != STAR && s.byte(next) != TICK && s.byte(next) != OPEN && s.byte(next) != TILDE { next += 1 }
-        p.add(s[at..next], m.base)
+        let next = at + (if c == STAR || c == UNDER || c == TICK || c == TILDE { n } else { 1 })
+        while next < s.len() {
+            let b = s.byte(next)
+            if b == STAR || b == UNDER || b == TICK || b == OPEN || b == TILDE || b == SLASH || b == LESS { break }
+            next += 1
+        }
+        p.add(s[at..next], tone)
         at = next
     }
 }

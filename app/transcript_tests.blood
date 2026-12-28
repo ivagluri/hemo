@@ -27,6 +27,42 @@ test "Markdown marks become tones" {
     }
 }
 
+test "marks inside marks, and signs that are not marks" {
+    provide { std.sys.MemFs } {
+        for (text, want) in [
+            ("***a***", "Tone.Both:a;"), ("**a *b***", "Tone.Bold:a ;Tone.Both:b;"), ("*a **b***", "Tone.Italic:a ;Tone.Both:b;"), ("***a** b*", "Tone.Both:a;Tone.Italic: b;")
+            ("_a_ __b__", "Tone.Italic:a;Tone.Text: ;Tone.Bold:b;"), ("a_b_c __init__.py", "Tone.Text:a_b_c __init__.py;"), ("\\*a\\* 1\\.", "Tone.Text:*a* 1.;")
+            ("`` a`b `` `*c*`", "Tone.Code:a`b;Tone.Text: ;Tone.Code:*c*;"), ("[`f`](u)", "Tone.Code:f;Tone.Dim: (u);"), ("<https://a_b_c>", "Tone.Link:https://a_b_c;"), ("a < b > c ~ d", "Tone.Text:a < b > c ~ d;")
+            ("*a", "Tone.Text:*a;"), ("**", "Tone.Text:**;"), ("a\\", "Tone.Text:a\\;"), ("### A `b` ###", "Tone.Head:A ;Tone.Code:b;"), ("- [x] a", "Tone.Title:[x] ;Tone.Text:a;")
+        ] { assert tones(of(.Answer, text, 80), 0) == want }
+    }
+}
+
+test "a heading is larger, wraps sooner, and can be selected" {
+    provide { std.sys.MemFs } {
+        let t = of(.Answer, "# abcdefgh ijklmnop\n##### small\ntext", 20)
+        assert dump(t) == "0|abcdefgh\n0|ijklmnop\n0|small\n0|text\n"
+        assert t.rows[0].size > t.rows[2].size && t.rows[2].size == app.PT && t.rows[0].h > app.LINE_H && t.tops[2] == t.rows[0].h * 2.0
+        // Columns are wider in it.
+        assert t.hit(4.0 * t.rows[0].size / app.PT, 1.0) == app.Pos { row: 0, byte: 4 } && t.hit(4.0, t.tops[3] + 1.0) == app.Pos { row: 3, byte: 4 }
+        // Thinking stays small.
+        let quiet = of(.Thinking, "# a", 20)
+        quiet.toggle(0)
+        assert !quiet.rows.any({ r => r.size > app.PT })
+    }
+}
+
+test "quotes have bars, and code ends where it should" {
+    provide { std.sys.MemFs } {
+        let t = of(.Answer, "> one two three\n>\n>> - a\n> ```\n> > b\n> ```\nc", 12)
+        assert dump(t) == "2|one two\n2|three\n2|\n4|- a\n2|> b\n0|c\n"
+        assert [r.quote for r in t.rows] == [1, 1, 1, 2, 1, 0]
+        assert dump(of(.Answer, "~~~\n```\n~~~\n````md\n```\n````\n* * *", 5)) == "0|```\n0|```\n0|─────\n"
+        // Code that a quote leaves open ends with the quote.
+        assert t.text_between(app.Pos {}, app.Pos { row: 1, byte: 5 }) == "one two three" && of(.Answer, "> ```\n> a\nb", 9).rows[1].band == .None
+    }
+}
+
 test "wrapped list items line up under their text" {
     provide { std.sys.MemFs } {
         assert dump(of(.Answer, "- one two three\n  12. four five six", 12)) == "0|- one two\n2|three\n0|  12. four\n6|five\n6|six\n"

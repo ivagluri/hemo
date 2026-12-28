@@ -17,6 +17,10 @@ pub struct Row {
     pub indent: u64 = 0
     pub band: Band = .None
     pub h: f32 = LINE_H
+    /// The size of the text, larger in headings.
+    pub size: f32 = PT
+    /// How many quotes the row is in, each with a bar on the left.
+    pub quote: u64 = 0
     pub action: Action = .None
 }
 
@@ -71,6 +75,8 @@ pub struct Transcript {
     starts: Vec<u64> = []
 }
 
+/// Columns that a quote's bar takes.
+pub const QUOTE_COLS: u64 = 2
 /// Output lines a closed tool shows.
 const CLOSED_LINES: u64 = 5
 const OPEN_LINES: u64 = 2000
@@ -338,12 +344,33 @@ fn Transcript.lay_markdown(mut t: Transcript, text: str, base: Tone, band: Band,
         }
         let .Some(p) = m.line(raw) else { continue }
         if p.media.is_empty() {
-            t.wrap(p.text, p.spans, p.hang, if p.code && band is .None { .Code } else { band }, .None)
+            t.lay_piece(p, if p.code && band is .None { .Code } else { band })
             continue
         }
         t.lay_media(p.media, band)
         t.lay_caption(if p.text.trim().is_empty() { file_name(p.media) } else { p.text.clone() }, band)
         for (k, n) in words { if k == at { t.lay_caption(bare(lines[n]), band) } }
+    }
+}
+
+/// A line of Markdown: a heading in its size, a quote with room for its bars.
+fn Transcript.lay_piece(mut t: Transcript, p: Piece, band: Band) {
+    let from = t.rows.len()
+    let cols = t.cols
+    let bars = if p.quote * 4 <= cols { p.quote * QUOTE_COLS } else { 0 }
+    t.cols = std.num.max(((cols - bars).to_f32() * PT / p.size).to_u64(), 4)
+    if p.rule {
+        let line = "─".repeat(t.cols)
+        t.wrap(line, [Span { start: 0, end: line.len(), tone: .Dim }], 0, band, .None)
+    } else { t.wrap(p.text, p.spans, p.hang, band, .None) }
+    t.cols = cols
+    for k in from..t.rows.len() {
+        t.rows[k].indent += bars
+        t.rows[k].quote = bars / QUOTE_COLS
+        t.rows[k].size = p.size
+        // `tops` already has a row of the usual height for each.
+        t.rows[k].h = (LINE_H * p.size / PT).ceil()
+        t.tops[k + 1] = t.tops[k] + t.rows[k].h
     }
 }
 
@@ -532,11 +559,12 @@ pub fn Transcript.hit(t: Transcript, x: f32, y: f32) -> Pos {
     let text: view str = t.rows[row].text
     if y >= t.height() { return Pos { row, byte: text.len() } }
     let col = t.rows[row].indent.to_f32()
+    let wide = t.rows[row].size / PT
     let at: u64 = 0
     while at < text.len() {
         let g = glyph_at(text, at)
-        if x < col + g.cols.to_f32() / 2.0 { break }
-        col += g.cols.to_f32()
+        if x < col + g.cols.to_f32() * wide / 2.0 { break }
+        col += g.cols.to_f32() * wide
         at = g.end
     }
     Pos { row, byte: at }

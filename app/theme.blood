@@ -2,7 +2,7 @@
 namespace app
 
 @derive(Copy, Eq, Show)
-pub enum Tone { Text, Bold, Italic, Code, Head, Dim, Mark, Link, Keyword, Str, Number, Comment, Func, User, Title, Added, Removed, Warn, Struck }
+pub enum Tone { Text, Bold, Italic, Both, Code, Head, Dim, Mark, Link, Keyword, Str, Number, Comment, Func, User, Title, Added, Removed, Warn, Struck }
 
 /// The background a block sits on.
 @derive(Copy, Eq, Show)
@@ -10,6 +10,9 @@ pub enum Band { None, User, Tool, Failed, Thinking, Ask, Code }
 
 pub const PT: f32 = 13.0
 pub const LINE_H: f32 = 19.0
+
+/// The size of a heading's text, from the largest, 1, to 6.
+pub fn head_size(level: u64) -> f32 { match level { 1 => 21.0, 2 => 18.0, 3 => 15.5, 4 => 14.0, _ => PT } }
 pub const PAD: f32 = 16.0
 pub const MEDIA_H: f32 = 320.0
 /// Columns that pictures, videos and their captions are set in from the text.
@@ -17,6 +20,9 @@ pub const MEDIA_INDENT: u64 = 4
 
 /// The monospaced font everything is drawn in.
 pub fn family() -> str { if std.os.target() is .Linux { "DejaVu Sans Mono" } else { "Menlo" } }
+
+/// The same font slanted, normal and bold.
+fn slanted_families() -> (str, str) { if std.os.target() is .Linux { ("DejaVuSansMono-Oblique", "DejaVuSansMono-BoldOblique") } else { ("Menlo-Italic", "Menlo-BoldItalic") } }
 
 /// The font for Chinese, Japanese and Korean on Linux, from Debian's `fonts-noto-cjk`.
 pub const WIDE_FAMILY: str = "Noto Sans Mono CJK JP"
@@ -29,7 +35,7 @@ pub fn show_in(what: str) -> str { "$what in ${if std.os.target() is .Linux { "F
 
 pub fn ink(t: Tone) -> ui.Color {
     let rgb: u32 = match t {
-        .Text => 0xd8dcd8, .Bold => 0xffffff, .Italic => 0xc4ccd4, .Code | .Mark => 0xd98bd9, .Head => 0xd9c46a
+        .Text => 0xd8dcd8, .Bold | .Both => 0xffffff, .Italic => 0xc4ccd4, .Code | .Mark => 0xd98bd9, .Head => 0xd9c46a
         .Struck | .Dim | .Comment => 0x8a8f8a, .Link => 0x7ab0ff, .Keyword => 0xc792ea, .Str => 0xa5d6a7, .Number => 0xf78c6c
         .Func => 0x82aaff, .User => 0xe6ecff, .Title => 0x7ee787, .Added => 0x7ee787, .Removed => 0xff8f8f, .Warn => 0xf0b45a
     }
