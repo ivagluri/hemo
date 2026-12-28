@@ -4,10 +4,26 @@ namespace hemo
 @derive(std.Json)
 pub struct ModelRow {
     pub id: str
-    /// 0 when nobody has said.
+    /// What the person typed, or 0 to go by the server.
     pub context: u64 = 0
+    /// Whether it sees pictures. Counts when true, or when the person has set it.
     pub images: bool = false
+    pub images_set: bool = false
+    /// What the server said last: 0 and false when it did not.
+    pub server_context: u64 = 0
+    pub server_images: bool = false
 }
+
+/// A model as a server lists it.
+pub struct Listed { pub id: str, pub context: u64 = 0, pub images: bool = false }
+
+/// The context size in force, or 0 when neither the person nor the server has said.
+pub fn ModelRow.size(m: ModelRow) -> u64 { if m.context > 0 { m.context } else { m.server_context } }
+
+pub fn ModelRow.sees(m: ModelRow) -> bool { m.images || (!m.images_set && m.server_images) }
+
+/// Whether the person has set anything about it.
+pub fn ModelRow.is_set(m: ModelRow) -> bool { m.context > 0 || m.images || m.images_set }
 
 @derive(std.Json)
 pub struct ProviderRow {
@@ -51,13 +67,23 @@ pub fn save_settings(data: str, s: Settings) needs { std.sys.Fs } fails { std.sy
     std.sys.write_text(settings_path(data), std.json.format_pretty(std.json.encode(s)) catch { _ => std.json.encode(s) })?
 }
 
-/// Adds the models a server has that the provider does not list yet.
-pub fn ProviderRow.add_models(mut p: ProviderRow, ids: Vec<str>) {
-    for id in ids {
+/// Brings the list up to date with the server's. A model it no longer has stays only if the person set something
+/// about it. An empty answer changes nothing, because a server can be asked before it is ready.
+pub fn ProviderRow.refresh(mut p: ProviderRow, listed: Vec<Listed>) {
+    if listed.is_empty() { return }
+    let kept: Vec<ModelRow> = []
+    for m in p.model { if m.is_set() || listed.any({ x => x.id == m.id }) { kept.push(m.clone()) } }
+    for x in listed {
         let known = false
-        for m in p.model { if m.id == id { known = true } }
-        if !known { p.model.push(ModelRow { id: id.clone() }) }
+        for m in mut kept {
+            if m.id != x.id { continue }
+            known = true
+            m.server_context = x.context
+            m.server_images = x.images
+        }
+        if !known { kept.push(ModelRow { id: x.id.clone(), server_context: x.context, server_images: x.images }) }
     }
+    p.model = move kept
 }
 
 /// An address as typed, made whole: no spaces or last slash, and a scheme if there was none.

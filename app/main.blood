@@ -68,10 +68,10 @@ enum Drag { None, Log, Box }
 
 /// Things only the window loop can do, asked for while handling a message.
 /// Laying out rows is one of them, because it reads pictures from disk.
-struct Wants { copy: Option<str> = .None, paste: bool = false, acts: Vec<Act> = [], stop: bool = false, answer: Option<bool> = .None, media: Option<u64> = .None, save_prompt: Option<str> = .None, read: Option<u64> = .None, unwait: Vec<(u64, bool)> = [] }
+struct Wants { copy: Option<str> = .None, paste: bool = false, acts: Vec<Act> = [], stop: bool = false, answer: Option<bool> = .None, media: Option<u64> = .None, save_prompt: Option<str> = .None, read: Vec<u64> = [], unwait: Vec<(u64, bool)> = [] }
 
 /// Whether something is still to be done.
-fn Wants.waiting(w: Wants) -> bool { w.copy is .Some(_) || w.paste || !w.acts.is_empty() || w.stop || w.answer is .Some(_) || w.media is .Some(_) || w.save_prompt is .Some(_) || w.read is .Some(_) || !w.unwait.is_empty() }
+fn Wants.waiting(w: Wants) -> bool { w.copy is .Some(_) || w.paste || !w.acts.is_empty() || w.stop || w.answer is .Some(_) || w.media is .Some(_) || w.save_prompt is .Some(_) || !w.read.is_empty() || !w.unwait.is_empty() }
 
 @derive(Copy)
 struct Film { media: u64, w: u64, h: u64, playing: bool = false, shown: bool = false }
@@ -488,11 +488,11 @@ fn draw_status(s: State, mut v: ui.View<Msg>) {
             v.text("access", if s.page.full { "full access" } else { "sandboxed" }, if s.page.full { warn } else { dim })
             if s.page.prompt > 0 {
                 v.text("tokens", "↑${short_count(s.page.prompt)} ↓${short_count(s.page.completion)}", bright)
-                if row.context > 0 {
-                    let mille = std.num.min((s.page.prompt + s.page.completion) * 1000 / row.context, 1000)
+                if row.size() > 0 {
+                    let mille = std.num.min((s.page.prompt + s.page.completion) * 1000 / row.size(), 1000)
                     let bar = ""
                     for k in 0..10u64 { bar.push(if k * 100 < mille { "█" } else { "░" }) }
-                    v.text("bar", "$bar ${mille / 10}.${mille % 10}%/${short_count(row.context)}", if mille > 850 { warn } else { bright })
+                    v.text("bar", "$bar ${mille / 10}.${mille % 10}%/${short_count(row.size())}", if mille > 850 { warn } else { bright })
                 }
             }
             v.space()
@@ -823,7 +823,7 @@ fn State.open_prompt(mut s: State, move text: str) {
 fn State.attach(mut s: State, path: str) needs { std.sys.Fs } {
     for f in s.page.attached { if f.path == path { return } }
     let picture = is_picture(path)
-    let sees = s.model_row().images
+    let sees = s.model_row().sees()
     if picture && !sees { s.say = .Some("${s.model_row().id} can't see pictures, so it gets the file's path") }
     s.page.attached.push(Attached { path: path.clone(), picture: picture && sees })
     s.settle()

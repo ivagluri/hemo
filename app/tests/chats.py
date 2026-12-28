@@ -55,7 +55,7 @@ try:
     ])
     assert "/model" in d["slash"][0]["picker"] and "/delete" in d["slash"][0]["picker"]
     assert d["mo"][0]["picker"] == "Commands: mo / /model / /move / ", d["mo"][0]["picker"]
-    assert d["models"][0]["picker"] == "Model:  / m / eyes / " and d["set"][0]["model"] == "fake/eyes" and d["set"][0]["picker"] == ""
+    assert d["models"][0]["picker"] == "Model:  / m / eyes / org/eyes / " and d["set"][0]["model"] == "fake/eyes" and d["set"][0]["picker"] == ""
     assert d["new"][0]["model"] == "fake/eyes" and d["new"][0]["effort"] == "high" and d["path"][0]["box"] == "/Users/x", d["path"][0]
 
     # The mouse gets menus: the status line, the chat, and the message box.
@@ -65,7 +65,7 @@ try:
         "type some words", "menuat 60 690", dump("box"), "choose Select All", "sleep 50", "menuat 60 690", "choose Cut", "sleep 50", dump("cut"),
         "menuat 60 690", "choose Paste", "sleep 50", dump("pasted"),
     ])
-    assert d["model"][0]["mac"] in ("m|eyes*|", "m*|eyes|"), d["model"][0]
+    assert d["model"][0]["mac"] in ("m|eyes*|org/eyes|", "m*|eyes|org/eyes|"), d["model"][0]
     assert d["chosen"][0]["model"] == "fake/m" and d["copied"][0]["clip"] == "said hi 2", d["copied"][0]
     assert d["answer"][0]["mac"] == "Copy~|Copy Answer|" and d["box"][0]["mac"] == "Cut~|Copy~|Paste|-|Select All|", d["box"][0]["mac"]
     assert d["cut"][0]["box"] == "" and d["pasted"][0]["box"] == "some words"

@@ -46,7 +46,7 @@ pub enum Said {
     Problem(str)
     /// The model gets these waiting messages now, as one.
     Took { ids: Vec<u64>, text: str, pictures: Vec<str> }
-    Models { provider: hemo.ProviderRow, got: Result<Vec<str>, str> }
+    Models { provider: hemo.ProviderRow, got: Result<Vec<hemo.Listed>, str> }
     Path(Option<str>)
 }
 
@@ -189,11 +189,11 @@ fn one_job(boot: Boot, jobs: std.sync.Channel<Work>, news: std.sync.Channel<News
     if ran is .Err(e) { tell(news, host, job.page, .Ended(.Failed(e.why))) }
 }
 
-fn ask_models(p: hemo.ProviderRow, env_key: str) -> Result<Vec<str>, str> needs { http.Client, std.sys.Process } {
+fn ask_models(p: hemo.ProviderRow, env_key: str) -> Result<Vec<hemo.Listed>, str> needs { http.Client, std.sys.Process } {
     let key = env_key.clone()
     if !p.key_command.is_empty() { key = hemo.run_key_command(p) catch { hemo.BadSettings { why } => return .Err(why) } }
     let got = try hemo.list_models(p.base_url, key)
-    match got { .Ok(ids) => .Ok(ids), .Err(e) => .Err(e.text) }
+    match got { .Ok(listed) => .Ok(listed), .Err(e) => .Err(e.text) }
 }
 
 fn one_turn(boot: Boot, job: Job, news: std.sync.Channel<News>, flag: std.sync.Atomic<u64>, mail: std.sync.Mutex<Vec<Steer>>, host: u64)
@@ -226,7 +226,7 @@ fn one_turn(boot: Boot, job: Job, news: std.sync.Channel<News>, flag: std.sync.A
     let words = job.text.clone()
     let setup = hemo.Setup {
         attached: job.pictures.clone(), base_url: job.provider.base_url.clone(), key
-        model: hemo.Model { id: job.model.id.clone(), context: job.model.context, images: job.model.images }
+        model: hemo.Model { id: job.model.id.clone(), context: job.model.size(), images: job.model.sees() }
         effort: job.effort.clone()
         place: hemo.Place { folder: real, roots, chat_dir: c.dir.clone(), hemo: std.sys.Fs.resolve(boot.root) catch { std.sys.IoError { .. } => boot.root.clone() }, home: boot.home.clone(), env: job.env.clone() }
     }

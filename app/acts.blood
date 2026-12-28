@@ -156,7 +156,7 @@ fn State.act(mut s: State, move a: Act, reach: Reach, flags: Vec<std.sync.Atomic
                 for m in row.model {
                     let name = "${row.name}/${m.id}"
                     if name == s.page.model { p.at = p.items.len() }
-                    p.items.push(Item { label: m.id.clone(), detail: "${row.name}${if m.context > 0 { ", ${short_count(m.context)} context" } else { "" }}${if m.images { ", sees pictures" } else { "" }}", act: .SetModel(name) })
+                    p.items.push(Item { label: m.id.clone(), detail: "${row.name}${if m.size() > 0 { ", ${short_count(m.size())} context" } else { "" }}${if m.sees() { ", sees pictures" } else { "" }}", act: .SetModel(name) })
                 }
             }
             s.picker = .Some(move p)

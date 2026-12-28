@@ -72,22 +72,60 @@ fn take_json(mut r: Reply, data: str) -> Delta fails { ModelError, std.json.Bad 
     d
 }
 
-/// The ids in a server's reply to `GET /models`.
-pub fn model_ids(body: str) -> Vec<str> fails { ModelError } {
+/// The models in a server's reply to `GET /models`. The standard gives only names, and servers add the rest in
+/// places of their own, so all the usual ones are tried.
+pub fn model_list(body: str) -> Vec<Listed> fails { ModelError } {
     let v = std.json.Value.parse(body) catch { _ => .Null }
     let .Some(data) = v.get_view("data") else { fail ModelError { text: "The server's list of models can't be read." } }
-    let out: Vec<str> = []
+    let out: Vec<Listed> = []
     let i: u64 = 0
     while data.at_view(i) is .Some(m) {
         i += 1
         let id = text_at(m, "id")
-        if !id.is_empty() && !out.contains(id) { out.push(id) }
+        if id.is_empty() || out.any({ x => x.id == id }) { continue }
+        let images = takes_pictures(m)
+        // llama.cpp says it in a second list, by the same name.
+        if v.get_view("models") is .Some(more) {
+            let k: u64 = 0
+            while more.at_view(k) is .Some(n) {
+                k += 1
+                if (text_at(n, "model") == id || text_at(n, "name") == id) && takes_pictures(n) { images = true }
+            }
+        }
+        out.push(Listed { id, context: context_of(m), images })
     }
     out
 }
 
+fn context_of(m: std.json.Value) -> u64 {
+    for key in ["max_model_len", "context_length", "context_window", "max_context_length", "n_ctx"] {
+        let n = num_at(m, key, 0)
+        if n > 0 { return n }
+    }
+    // The size it runs with comes before the most it was trained for.
+    if m.get_view("meta") is .Some(meta) { return num_at(meta, "n_ctx", num_at(meta, "n_ctx_train", 0)) }
+    0
+}
+
+fn takes_pictures(m: std.json.Value) -> bool {
+    if text_at(m, "model_type") == "vlm" || text_at(m, "type") == "vlm" { return true }
+    if m.get_view("architecture") is .Some(a) && names(a, "input_modalities", "image") { return true }
+    names(m, "input_modalities", "image") || names(m, "capabilities", "vision") || names(m, "capabilities", "multimodal")
+}
+
+/// Whether the list at `key` holds `word`.
+fn names(m: std.json.Value, key: str, word: str) -> bool {
+    let .Some(list) = m.get_view(key) else { return false }
+    let i: u64 = 0
+    while list.at_view(i) is .Some(x) {
+        i += 1
+        if x is .Str { value } && value == word { return true }
+    }
+    false
+}
+
 /// Asks a server which models it has.
-pub fn list_models(base_url: str, key: str) -> Vec<str> needs { http.Client } fails { ModelError } {
+pub fn list_models(base_url: str, key: str) -> Vec<Listed> needs { http.Client } fails { ModelError } {
     let req = http.ClientRequest.get("$base_url/models")
         .with_timeout(http.ClientTimeout { connect_ms: 5000, headers_ms: 15000, total_ms: 20000, idle_ms: 15000 })
         .with_max_response_bytes(16777216)
@@ -98,7 +136,7 @@ pub fn list_models(base_url: str, key: str) -> Vec<str> needs { http.Client } fa
         if r.status == 404 { e.text.push(" Most addresses end in /v1.") }
         fail e
     }
-    model_ids(lossy(r.body))?
+    model_list(lossy(r.body))?
 }
 
 /// The string at `key`, or `""` when it is missing, null or another type.

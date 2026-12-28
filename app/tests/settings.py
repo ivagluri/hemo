@@ -28,14 +28,15 @@ try:
     assert ">+ Add a server" in P["first"] and P["blank"].endswith("typing: "), (P["first"], P["blank"])
     assert "must use https" in P["refused"] and P["again"].endswith("typing: http://example.com/v1"), (P["refused"], P["again"])
     assert "404" in P["lost"] and "/v1" in P["lost"].split("404")[1], P["lost"]
-    assert "org/eyes" in P["models"] and "404" not in P["models"], P["models"]
+    # What the server says about a model is there without typing: org/eyes has a size and sees pictures.
+    assert "m  not set  [ ]" in P["models"] and "org/eyes  65536  [x]" in P["models"] and "404" not in P["models"], P["models"]
     assert "don't have" in P["badkey"] and "sesame" not in P["typing"] and d["copy"][0]["clip"] == "", (P["badkey"], P["typing"])
     assert "Kept safe" in P["kept"] and "131072" in P["set"], (P["kept"], P["set"])
     assert P["list"].count("2 models") == 1 and P["closed"] == "", P["list"]
     assert d["sent"][0]["waiting"] == "true" and d["answered"][0]["waiting"] == "false" and "said hello" in d["answered"][1], d["answered"]
     s = saved()
     assert len(s) == 1 and s[0]["base_url"] == URL and s[0]["name"] == URL[7:-3] and "sesame" not in open(FILE).read(), s
-    assert [(m["id"], m["context"], m["images"]) for m in s[0]["model"]] == [("m", 131072, True), ("org/eyes", 0, True)], s
+    assert [(m["id"], m["context"], m["images"]) for m in s[0]["model"]] == [("m", 131072, True), ("org/eyes", 0, False)] and s[0]["model"][1]["images_set"], s  # both ticks were changed by hand
     gets = [json.loads(x) for x in open(T + "/requests.get")]
     assert gets[-1] == {"path": "/v1/models", "auth": "Bearer sk-sesame"}, gets
     posts = [json.loads(x) for x in open(T + "/requests")]
@@ -49,6 +50,19 @@ try:
               "key , cmd", "sleep 50", "key enter", "sleep 400", "key tab", "key tab", "key a cmd", "type 4096", "key q cmd"])
     assert URL in d["open"][0]["prefs"] and "typing: " in d["key"][0]["prefs"] and d["chat"][0]["prefs"] == "", d["key"][0]
     assert saved()[0]["model"][0]["context"] == 4096, saved()
+
+    # The lists follow the server without opening its page: at start, and each time the settings open.
+    with open(FILE) as f:
+        old = json.load(f)
+    old["provider"][0]["model"] = [{"id": "gone"}, {"id": "m", "context": 4096}]
+    json.dump(old, open(FILE, "w"))
+    json.dump([{"id": "m", "max_model_len": 9000}, {"id": "fresh", "max_model_len": 128000, "model_type": "vlm"}], open(T + "/requests.models", "w"))
+    play(["sleep 500"])
+    m = saved()[0]["model"]
+    assert [x["id"] for x in m] == ["m", "fresh"] and m[0]["context"] == 4096 and m[1]["server_context"] == 128000 and m[1]["server_images"], m
+    n = len(open(T + "/requests.get").readlines())
+    d = play(["sleep 500", "key , cmd", "sleep 500", dump("fresh"), "key escape", "type /model", "key enter", "sleep 50", f"shot {SHOTS}/s5-picker.png"])
+    assert "2 models" in d["fresh"][0]["prefs"] and len(open(T + "/requests.get").readlines()) == n + 2, d["fresh"][0]
 
     # Removing takes two presses, and the key goes too. A server never filled in leaves nothing.
     d = play(["key , cmd", "sleep 50", "key enter", "sleep 400", "key tab shift", "key tab shift", dump("at"), "key enter", "sleep 50", dump("sure"), "key enter", "sleep 50", dump("gone"),

@@ -1,5 +1,5 @@
 """A fake chat completions server. Replies depend on the last user message."""
-import json, sys, time
+import json, os, sys, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 
@@ -43,7 +43,11 @@ class H(BaseHTTPRequestHandler):
         with open(sys.argv[1] + ".get", "a") as f:
             f.write(json.dumps({"path": self.path, "auth": self.headers.get("Authorization")}) + "\n")
         ok = self.path == "/v1/models"
-        body = json.dumps({"object": "list", "data": [{"id": "m"}, {"id": "org/eyes"}]} if ok else {"error": {"message": "No such page."}}).encode()
+        models = [{"id": "m"}, {"id": "org/eyes", "meta": {"n_ctx": 65536}, "architecture": {"input_modalities": ["text", "image"]}}]
+        # A test can change what the server has.
+        if os.path.exists(sys.argv[1] + ".models"):
+            models = json.load(open(sys.argv[1] + ".models"))
+        body = json.dumps({"object": "list", "data": models} if ok else {"error": {"message": "No such page."}}).encode()
         self.send_response(200 if ok else 404)
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()

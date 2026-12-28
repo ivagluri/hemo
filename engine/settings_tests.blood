@@ -29,11 +29,31 @@ test "what a person types is made whole" {
     assert hemo.parse_size("") == .Some(0) && hemo.parse_size("lots") is .None && hemo.parse_size("99999999999999m") is .None
 }
 
-test "a server's models join the list once, keeping what was set" {
-    let p = hemo.ProviderRow { name: "a", base_url: "", model: [hemo.ModelRow { id: "x", context: 5 }] }
-    p.add_models(hemo.model_ids("{\"data\":[{\"id\":\"x\"},{\"id\":\"y\"},{\"id\":\"y\"},{}]}")?)
-    assert p.model.len() == 2 && p.model[0].context == 5 && p.model[1].id == "y"
-    assert (try hemo.model_ids("<html>")).is_err() && hemo.model_ids("{\"data\":[]}")?.is_empty()
+test "servers say context and pictures in different ways" {
+    let omlx = hemo.model_list("{\"data\":[{\"id\":\"a\",\"model_type\":\"vlm\",\"max_model_len\":128000},{\"id\":\"b\",\"model_type\":\"llm\",\"max_model_len\":4096},{\"id\":\"b\"},{}]}")?
+    assert omlx.len() == 2 && omlx[0].context == 128000 && omlx[0].images && omlx[1].context == 4096 && !omlx[1].images
+    let basalt = hemo.model_list("{\"data\":[{\"id\":\"a\",\"meta\":{\"n_ctx\":262144},\"architecture\":{\"input_modalities\":[\"text\",\"image\"]}},{\"id\":\"b\",\"meta\":{\"n_ctx\":73728},\"architecture\":{\"input_modalities\":[\"text\"]}}],\"models\":[]}")?
+    assert basalt[0].context == 262144 && basalt[0].images && basalt[1].context == 73728 && !basalt[1].images
+    let llama = hemo.model_list("{\"models\":[{\"name\":\"a\",\"model\":\"a\",\"capabilities\":[\"completion\",\"multimodal\"]}],\"data\":[{\"id\":\"a\",\"meta\":{\"n_ctx_train\":65536}}]}")?
+    assert llama[0].context == 65536 && llama[0].images
+    let bare = hemo.model_list("{\"data\":[{\"id\":\"a\"}]}")?
+    assert bare[0].context == 0 && !bare[0].images
+    assert (try hemo.model_list("<html>")).is_err() && hemo.model_list("{\"data\":[]}")?.is_empty()
+}
+
+test "the list follows the server, and what the person set wins" {
+    let p = hemo.ProviderRow { name: "a", base_url: "", model: [hemo.ModelRow { id: "mine", context: 5 }, hemo.ModelRow { id: "gone" }, hemo.ModelRow { id: "gone but set", images: true }] }
+    p.refresh([])
+    assert p.model.len() == 3
+    p.refresh([hemo.Listed { id: "new", context: 100, images: true }, hemo.Listed { id: "mine", context: 9, images: true }])
+    assert p.model.len() == 3 && p.model[0].id == "mine" && p.model[1].id == "gone but set" && p.model[2].id == "new"
+    assert p.model[0].size() == 5 && p.model[0].sees() && p.model[2].size() == 100 && p.model[2].sees()
+    // Set to blind by hand, then the typed size cleared.
+    p.model[0].images_set = true
+    p.model[0].context = 0
+    assert !p.model[0].sees() && p.model[0].size() == 9
+    p.refresh([hemo.Listed { id: "mine", context: 12, images: true }])
+    assert !p.model[0].sees() && p.model[0].size() == 12 && p.model.len() == 2
 }
 
 test "a new key is kept outside the settings, and odd ones are refused" {

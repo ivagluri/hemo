@@ -42,7 +42,7 @@ fn field_text(s: hemo.Settings, at: Option<u64>, stop: Stop) -> str {
     if i >= s.provider.len() { return "" }
     match stop {
         .Url => s.provider[i].base_url.clone()
-        .Context(k) => if k < s.provider[i].model.len() && s.provider[i].model[k].context > 0 { "${s.provider[i].model[k].context}" } else { "" }
+        .Context(k) => if k < s.provider[i].model.len() && s.provider[i].model[k].size() > 0 { "${s.provider[i].model[k].size()}" } else { "" }
         _ => ""
     }
 }
@@ -88,8 +88,8 @@ pub fn Prefs.rows(p: Prefs, s: hemo.Settings, cols: u64) -> Vec<Vec<Cell>> {
         let gone = match p.server { .Some(have) => !have.contains(m.id), .None => false }
         let row: Vec<Cell> = [
             Cell { col: 0, text: cut(m.id, ids), tone: if gone { .Dim } else { .Text } }
-            Cell { col: size, text: if m.context > 0 { "${m.context}" } else { "not set" }, tone: if m.context > 0 { .Text } else { .Dim }, stop: .Some(.Context(k)), cols: SIZE_COLS }
-            Cell { col: sees, text: if m.images { "[x]" } else { "[ ]" }, stop: .Some(.Sees(k)), cols: 3 }
+            Cell { col: size, text: if m.size() > 0 { "${m.size()}" } else { "not set" }, tone: if m.context > 0 { .Text } else { .Dim }, stop: .Some(.Context(k)), cols: SIZE_COLS }
+            Cell { col: sees, text: if m.sees() { "[x]" } else { "[ ]" }, tone: if m.images || m.images_set { .Text } else { .Dim }, stop: .Some(.Sees(k)), cols: 3 }
         ]
         if gone { row.push(Cell { col: sees + 5, text: "not on the server", tone: .Warn }) }
         out.push(move row)
@@ -272,7 +272,11 @@ fn State.open_prefs(mut s: State) {
     if s.editing() { s.close_prompt() }
     s.picker = .None
     s.prefs = .Some(Prefs { focus: if s.settings.provider.is_empty() { .Add } else { .Provider(0) } })
+    s.read_all()
 }
+
+/// Brings every server's list up to date. One that does not answer keeps the list it had.
+fn State.read_all(mut s: State) { for i in 0..s.settings.provider.len() { s.read_models(i) } }
 
 /// Closes the settings, first saving the field being edited.
 fn State.close_prefs(mut s: State) needs { std.sys.Fs, std.sys.Clock, hemo.Keyring } {
@@ -348,7 +352,7 @@ fn State.set_field(mut s: State, i: u64, stop: Stop, text: str) -> str needs { s
         }
         .Context(k) => {
             let .Some(n) = hemo.parse_size(text) else { return "Write the context as a number of tokens, such as 131072 or 128k." }
-            if k < s.settings.provider[i].model.len() { s.settings.provider[i].model[k].context = n }
+            if k < s.settings.provider[i].model.len() { s.settings.provider[i].model[k].context = if n == s.settings.provider[i].model[k].server_context { 0 } else { n } }
         }
         _ => {}
     }
@@ -387,7 +391,9 @@ fn State.pref_act(mut s: State, stop: Stop) needs { std.sys.Fs, hemo.Keyring } {
     if p.at is .None || at >= s.settings.provider.len() { return }
     match stop {
         .Sees(k) => if k < s.settings.provider[at].model.len() {
-            s.settings.provider[at].model[k].images = !s.settings.provider[at].model[k].images
+            let on = !s.settings.provider[at].model[k].sees()
+            s.settings.provider[at].model[k].images = on
+            s.settings.provider[at].model[k].images_set = true
             s.keep_settings()
         }
         .Remove => {
@@ -415,7 +421,7 @@ fn State.open_provider(mut s: State, i: u64) {
 /// Asks the loop to read a provider's models from its server.
 fn State.read_models(mut s: State, i: u64) {
     if s.settings.provider[i].base_url.is_empty() { return }
-    s.wants.read = .Some(i)
+    if !s.wants.read.contains(i) { s.wants.read.push(i) }
     if s.prefs is .Some(p) && p.at == .Some(i) {
         let q = p.clone()
         q.reading = true
@@ -425,12 +431,12 @@ fn State.read_models(mut s: State, i: u64) {
 }
 
 /// Takes in a server's answer, unless the provider has changed since it was asked.
-fn State.hear_models(mut s: State, asked: hemo.ProviderRow, got: Result<Vec<str>, str>) needs { std.sys.Fs } {
+fn State.hear_models(mut s: State, asked: hemo.ProviderRow, got: Result<Vec<hemo.Listed>, str>) needs { std.sys.Fs } {
     for i in 0..s.settings.provider.len() {
         let x: view hemo.ProviderRow = s.settings.provider[i]
         if x.base_url != asked.base_url || x.key_command != asked.key_command || x.name != asked.name { continue }
-        if got is .Ok(ids) {
-            s.settings.provider[i].add_models(ids)
+        if got is .Ok(listed) {
+            s.settings.provider[i].refresh(listed)
             s.keep_settings()
             if s.page.model.is_empty() { s.first_model() }
         }
@@ -438,7 +444,7 @@ fn State.hear_models(mut s: State, asked: hemo.ProviderRow, got: Result<Vec<str>
             let q = p.clone()
             q.reading = false
             match got {
-                .Ok(ids) => q.server = .Some(ids.clone())
+                .Ok(listed) => q.server = .Some([x.id.clone() for x in listed])
                 .Err(why) => q.read_problem = why.clone()
             }
             s.prefs = .Some(q)

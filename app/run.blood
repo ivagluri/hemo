@@ -210,6 +210,7 @@ fn start(o: Options) -> u8
     if !o.resume.is_empty() { s.open_chat(b.root, o.resume) }
     if found.settings.provider.is_empty() && found.problem.is_empty() { s.page.log.push(Block { kind: .Note, text: NO_MODEL }) }
     if !found.problem.is_empty() { s.page.log.push(Block { kind: .Note, text: found.problem.clone(), failed: true }) }
+    s.read_all()
     let script = if o.script.is_empty() { Script {} } else { Script.load(o.script) }
     let jobs = std.sync.Channel.new<Work>(0)
     defer std.sync.Channel.release(move jobs)
@@ -457,6 +458,13 @@ fn window_loop(mut sh: ui.Window, mut s: State, b: Boot, mut script: Script, job
         s.page.post(mail)
         for p in mut s.away { p.post(mail) }
         let wants = std.mem.replace(mut s.wants, Wants {})
+        for i in wants.read {
+            if i >= s.settings.provider.len() { continue }
+            let provider = s.settings.provider[i].clone()
+            let key = s.env_key(provider.name)
+            let _ = jobs.try_send(.Models { provider, key })
+            let _ = ticks.try_send(1)
+        }
         if wants.stop { let _ = flags[s.page.flag].fetch_or(STOP, .AcqRel) }
         for (id, edit) in wants.unwait {
             s.unwait(id, edit, mail)
@@ -498,12 +506,6 @@ fn window_loop(mut sh: ui.Window, mut s: State, b: Boot, mut script: Script, job
         for a in move wants.acts {
             s.act(move a, reach, flags)
             w.invalidate()
-        }
-        if std.mem.take(mut s.wants.read) is .Some(i) && i < s.settings.provider.len() {
-            let provider = s.settings.provider[i].clone()
-            let key = s.env_key(provider.name)
-            let _ = jobs.try_send(.Models { provider, key })
-            let _ = ticks.try_send(1)
         }
         // Shown here, between frames, because it waits for the choice. Other chats go on working.
         if !scripted && std.mem.take(mut s.menu) is .Some(m) && !m.items.is_empty() {
