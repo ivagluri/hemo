@@ -1,0 +1,25 @@
+/// Characters and column widths on the monospaced grid. A character here is what a person sees as
+/// one, such as a joined emoji, however many code points it takes.
+namespace app
+
+@derive(Copy)
+pub struct Glyph { pub end: u64, pub cols: u64 }
+
+/// The character that starts at `at`: where it ends and how many columns it takes.
+pub fn glyph_at(s: str, at: u64) -> Glyph {
+    // Plain ASCII followed by ASCII can't be part of anything longer, and is most text.
+    if s.byte(at) < 128 && (at + 1 == s.len() || s.byte(at + 1) < 128) { return Glyph { end: at + 1, cols: 1 } }
+    let end = std.text.next_grapheme(s, at)
+    Glyph { end, cols: std.num.clamp(std.text.grapheme_width(s[at..end]), 1, 2) }
+}
+
+pub fn text_cols(s: str) -> u64 {
+    let n: u64 = 0
+    let at: u64 = 0
+    while at < s.len() {
+        let g = glyph_at(s, at)
+        n += g.cols
+        at = g.end
+    }
+    n
+}

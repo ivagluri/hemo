@@ -1,0 +1,128 @@
+namespace app.composer_tests
+
+fn typed(text: str, cols: u64) -> app.Composer {
+    let c = app.Composer { cols }
+    c.insert(text)
+    c
+}
+
+fn show(t: str, n: u64) -> str {
+    let s = ""
+    for l in app.lines_of(t, n) { s.push("[${t[l.start..l.end]}]") }
+    s
+}
+
+test "lines break after spaces, inside long words, and at newlines" {
+    assert show("one two three", 8) == "[one two ][three]"
+    assert show("abcdefghij", 4) == "[abcd][efgh][ij]"
+    assert show("a\n\nb\n", 9) == "[a][][b][]"
+    assert show("", 9) == "[]"
+    assert show("日本語", 4) == "[日本][語]"
+}
+
+test "typing, moving and deleting" {
+    let c = typed("hello brave world", 40)
+    c.delete(.WordLeft)
+    assert c.text == "hello brave "
+    c.move_to(.WordLeft, true)
+    assert c.selected() == "brave "
+    c.insert("new ")
+    assert c.text == "hello new "
+    c.move_to(.Start, false)
+    c.delete(.Right)
+    c.delete(.LineEnd)
+    assert c.text == ""
+    c.delete(.Left)
+    assert c.text == ""
+}
+
+test "undo groups typing and redo brings it back" {
+    let c = app.Composer {}
+    for ch in ["a", "b", " ", "c", "d"] { c.insert(ch) }
+    c.undo_step()
+    assert c.text == "ab "
+    c.undo_step()
+    c.undo_step()
+    assert c.text == ""
+    c.undo_step()
+    for _ in 0..3u64 { c.redo_step() }
+    assert c.text == "ab cd"
+}
+
+test "up and down keep their column, through a short line" {
+    let c = typed("long line here\nab\nlong line here", 40)
+    c.move_to(.Up, false)
+    assert c.caret == 17
+    c.move_to(.Up, false)
+    assert c.caret == 14
+    c.move_to(.Up, false)
+    assert c.caret == 0
+}
+
+test "the mouse places the caret, drags, and selects words and paragraphs" {
+    let c = typed("one two\nthree four", 40)
+    c.press(4.2, 0.5, 1, false)
+    assert c.caret == 4
+    c.drag(5.0, 1.5)
+    assert c.selected() == "two\nthree"
+    c.press(1.0, 0.0, 2, false)
+    assert c.selected() == "one"
+    c.press(1.0, 1.0, 3, false)
+    assert c.selected() == "three four"
+    c.press(99.0, 99.0, 1, false)
+    assert c.caret == c.text.len()
+    c.press(0.0, 0.0, 1, true)
+    assert c.selected() == c.text
+}
+
+test "joined emoji and accents delete whole" {
+    for s in ["👩‍💻", "👍🏽", "e\u{301}", "❤️", "日"] {
+        let c = typed("a$s", 40)
+        c.delete(.Left)
+        assert c.text == "a"
+        c.insert(s)
+        c.move_to(.Left, false)
+        assert c.caret == 1
+        c.delete(.Right)
+        assert c.text == "a"
+    }
+}
+
+test "pasting cleans line endings and control characters" {
+    assert typed("a\r\nb\rc\x1b[31m\td", 40).text == "a\nb\nc[31m    d"
+}
+
+test "sending clears the box, and Up recalls without losing a draft" {
+    let c = typed("  first  ", 40)
+    assert c.take() == .Some("first")
+    assert c.take() is .None
+    c.insert("second")
+    let _ = c.take()
+    c.insert("draft")
+    assert c.recall_step(true) && c.text == "second"
+    assert c.recall_step(true) && c.text == "first"
+    assert !c.recall_step(true)
+    assert c.recall_step(false) && c.recall_step(false) && c.text == "draft"
+    assert !c.recall_step(false)
+}
+
+test "any mix of edits keeps the caret on a character" (seed: u64) {
+    let c = app.Composer { cols: 7 }
+    let x = seed * 7919 + 17
+    for _ in 0..300u64 {
+        x = (x * 1103515245 + 12345) % 2147483648
+        let m: app.Motion = match (x / 64) % 10 { 0 => .Left, 1 => .Right, 2 => .WordLeft, 3 => .WordRight, 4 => .LineStart, 5 => .LineEnd, 6 => .Up, 7 => .Down, 8 => .Start, _ => .End }
+        match (x / 4096) % 8 {
+            0 => c.insert("日本 ")
+            1 => c.insert("a👩‍💻\n")
+            2 => c.insert("word")
+            3 => c.delete(m)
+            4 => c.move_to(m, true)
+            5 => c.undo_step()
+            6 => c.press((x % 9).to_f32(), (x % 5).to_f32(), 1 + (x % 3).to_u32(), false)
+            _ => c.move_to(m, false)
+        }
+        assert c.caret <= c.text.len() && c.anchor <= c.text.len()
+        assert c.text.is_char_boundary(c.caret) && c.text.is_char_boundary(c.anchor)
+    }
+}

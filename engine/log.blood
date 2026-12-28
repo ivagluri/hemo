@@ -14,7 +14,7 @@ pub struct Picture { pub file: str, pub mime: str }
 /// - `chat`: `folder`, `model` and `text`, the system prompt. Always first.
 /// - `user`: `text`.
 /// - `assistant`: `text`, `reasoning`, `calls`, `finish`, `model` and the token counts.
-/// - `result`: `call`, `name`, `text`, `failed` and `pictures`.
+/// - `result`: `call`, `name`, `text`, `failed`, `took_ms` and `pictures`.
 /// - `mode`: `text`, `sandboxed` or `full`.
 @derive(std.Json, std.Eq)
 pub struct Event {
@@ -41,6 +41,8 @@ pub struct Event {
     pub model: str = ""
     pub prompt_tokens: u64 = 0
     pub completion_tokens: u64 = 0
+    /// How long a tool ran.
+    pub took_ms: u64 = 0
 }
 
 /// The log is unreadable at `line`.

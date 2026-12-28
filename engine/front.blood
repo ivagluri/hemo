@@ -7,8 +7,10 @@ pub enum Show {
     ReasoningEnd
     Text(str)
     /// A tool is about to run. `line` is a one-line description.
-    ToolStart { name: str, line: str }
-    ToolEnd { name: str, text: str, failed: bool }
+    ToolStart { call: Call, line: str }
+    ToolEnd { name: str, text: str, failed: bool, took_ms: u64, pictures: Vec<Picture> }
+    /// Tokens in the last request and its reply.
+    Usage { prompt: u64, completion: u64 }
     Notice(str)
 }
 

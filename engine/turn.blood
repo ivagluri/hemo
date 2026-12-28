@@ -58,19 +58,24 @@ pub fn run_turn(move c: Chat, move s: Setup, text: str) -> Turn
             finish: r.finish.clone(), model: s.model.id.clone()
             prompt_tokens: r.prompt_tokens, completion_tokens: r.completion_tokens
         })?
+        Front.show(.Usage { prompt: r.prompt_tokens, completion: r.completion_tokens })
         if r.finish == "length" { Front.show(.Notice("The reply was cut off at the model's length limit.")) }
         if calls.is_empty() { return Turn { chat: move c, end: .Done } }
         for call in calls {
+            let from = std.perf.now_ns()
             let out = if Front.stopped() { Outcome { text: "Stopped by the user before this ran.", failed: true } } else {
-                Front.show(.ToolStart { name: call.name.clone(), line: describe(call) })
+                Front.show(.ToolStart { call: call.clone(), line: describe(call) })
                 s.place.serial = c.events.len()
                 s.place.full_access = c.is_full_access()
                 run_tool(s.place, call)
             }
-            Front.show(.ToolEnd { name: call.name.clone(), text: out.text.clone(), failed: out.failed })
+            let took_ms = (std.perf.now_ns() - from) / 1000000
+            Front.show(.ToolEnd {
+                name: call.name.clone(), text: out.text.clone(), failed: out.failed, took_ms, pictures: out.pictures.clone()
+            })
             c.append(Event {
                 kind: "result", call: call.id.clone(), name: call.name.clone()
-                text: out.text.clone(), failed: out.failed, pictures: out.pictures.clone()
+                text: out.text.clone(), failed: out.failed, took_ms, pictures: out.pictures.clone()
             })?
         }
     }

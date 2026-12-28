@@ -1,5 +1,5 @@
 Workspace {
-    members: ["spike", "engine", "console"]
+    members: ["spike", "engine", "console", "app"]
     toolchain: "0.0.25"
     // What Blood's HTTP client needs from its own dependencies.
     grants: [
