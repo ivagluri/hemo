@@ -10,6 +10,8 @@ pub struct Setup {
     pub place: Place
     /// Paths of pictures to send with the message.
     pub attached: Vec<str> = []
+    /// Compacts the chat when it reaches this much of the context, in percent. 0 is never.
+    pub compact_at: u64 = 0
     /// Waits before each retry, in milliseconds. Its length is how many retries there are.
     pub retry_ms: Vec<u64> = [1000, 4000, 12000]
     /// Ends a turn whose model never stops calling tools.
@@ -37,6 +39,7 @@ pub fn run_turn(move c: Chat, move s: Setup, text: str) -> Turn
     let seen: Map<str, u64> = Map.new()
     let score: u64 = 0
     let answered = false
+    let gave_up = false
     loop {
         let stop = Front.stopped()
         let more = if stop { Option<Message>.None } else { Front.steered() }
@@ -50,8 +53,12 @@ pub fn run_turn(move c: Chat, move s: Setup, text: str) -> Turn
         if stop { return Turn { chat: move c, end: .Stopped } }
         answered = false
         if steps >= s.max_steps { break }
+        if !gave_up && s.compact_at > 0 && s.model.context > 0 && c.size() * 100 >= s.model.context * s.compact_at {
+            gave_up = !compact(mut c, s, false)?
+            if Front.stopped() { continue }
+        }
         let r = Reply {}
-        let sent = try stream(s, request_body(c, s.model.id, s.effort, tools, s.model.images), mut r)
+        let sent = try stream(s, request_body(c, s.model.id, s.effort, tools, s.model.images), mut r, true)
         if sent is .Err(e) {
             let stopped = Front.stopped()
             if !stopped && e.retry && r.text.is_empty() && r.reasoning.is_empty() && tries < s.retry_ms.len() {
@@ -144,16 +151,18 @@ pub fn make_title(s: Setup, asked: str, answered: str) -> str needs { http.Clien
     // Thinking can take a thousand words to name a chat, so ask for none. A server that refuses a setting
     // it doesn't know is asked again with only the standard ones.
     let r = Reply {}
-    let first = try stream(s, title_body(s.model.id, task, ",\"reasoning_effort\":\"low\",\"chat_template_kwargs\":{\"enable_thinking\":false}"), mut r)
+    let first = try stream(s, plain_body(s.model.id, task, ",\"reasoning_effort\":\"low\",\"chat_template_kwargs\":{\"enable_thinking\":false}", 400), mut r, true)
     if first is .Err(_) {
         r = Reply {}
-        stream(s, title_body(s.model.id, task, ""), mut r)?
+        stream(s, plain_body(s.model.id, task, "", 400), mut r, true)?
     }
     clean_title(r.text)
 }
 
-fn title_body(model: str, task: str, extra: str) -> str {
-    "{\"model\":${q(model)},\"stream\":true,\"max_tokens\":400$extra,\"messages\":[{\"role\":\"user\",\"content\":${q(task)}}]}"
+/// A request with one message and no tools. `most` limits the reply's tokens, and 0 does not.
+fn plain_body(model: str, task: str, extra: str, most: u64) -> str {
+    let limit = if most > 0 { ",\"max_tokens\":$most" } else { "" }
+    "{\"model\":${q(model)},\"stream\":true$limit$extra,\"messages\":[{\"role\":\"user\",\"content\":${q(task)}}]}"
 }
 
 fn start_of(text: str) -> str { text[0..text.floor_char_boundary(std.num.min(text.len(), 1500))].clone() }
@@ -180,8 +189,8 @@ fn pause(ms: u64) needs { std.sys.Clock, Front } {
     }
 }
 
-/// Sends a request and adds the reply to `r` as it arrives. On failure `r` holds what came so far.
-fn stream(s: Setup, body: str, mut r: Reply) needs { http.Client, Front } fails { ModelError } {
+/// Sends a request and adds the reply to `r` as it arrives, showing it if `show`. On failure `r` holds what came so far.
+fn stream(s: Setup, body: str, mut r: Reply, show: bool) needs { http.Client, Front } fails { ModelError } {
     let req = http.ClientRequest.post("${s.base_url}/chat/completions")
         .with_json_body(body)
         // A local model can read a long prompt for minutes before its first token.
@@ -208,6 +217,7 @@ fn stream(s: Setup, body: str, mut r: Reply) needs { http.Client, Front } fails 
             let .Some(x) = ev else { break }
             if x.data == "[DONE]" { done = true; break }
             let d = r.take(x.data)?
+            if !show { continue }
             if !d.reasoning.is_empty() { Front.show(.Reasoning(d.reasoning.clone())) }
             if !d.text.is_empty() {
                 if r.text.len() == d.text.len() && !r.reasoning.is_empty() { Front.show(.ReasoningEnd) }

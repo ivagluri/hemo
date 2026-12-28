@@ -253,6 +253,20 @@ fn State.act(mut s: State, move a: Act, reach: Reach, flags: Vec<std.sync.Atomic
         .ToggleBlock(i) => s.toggles.push(.Some(i))
         .Settings => if s.prefs is .Some(_) { s.close_prefs() } else { s.open_prefs() }
         .Pref(c) => s.change(c)
+        .AddServer => {
+            if s.prefs is .None { s.open_prefs() }
+            if s.prefs is .Some(_) { s.pref_act(.Add) }
+        }
+        .Compact => if s.page.running || s.page.sending is .Some(_) { s.say = .Some("Wait for the reply, or stop it, to compact the chat") } else if here.is_empty() { s.say = .Some("There is nothing to compact yet") } else {
+            s.page.stick = true
+            s.page.sending = .Some(Outgoing { text: "", pictures: [], compact: true })
+        }
+        .PickAutoCompact => s.picker = .Some(auto_compact(s.settings.compact_at, s.model_row()))
+        .SetAutoCompact(n) => {
+            s.settings.compact_at = n
+            s.keep_settings()
+            s.say = .Some(if n == 0 { "Chats are compacted only with /compact" } else { "Chats are compacted at $n%" })
+        }
         .BoxCut if s.prefs is .Some(_) => s.pref_key(.Char { ch: 'x' }, ui.Mods { cmd: true })
         .BoxCopy if s.prefs is .Some(_) => s.pref_key(.Char { ch: 'c' }, ui.Mods { cmd: true })
         .BoxAll if s.prefs is .Some(_) => s.pref_key(.Char { ch: 'a' }, ui.Mods { cmd: true })
@@ -269,6 +283,22 @@ fn State.act(mut s: State, move a: Act, reach: Reach, flags: Vec<std.sync.Atomic
             }
         }
     }
+}
+
+/// The slider for when chats are compacted by themselves. A value typed in the settings gets a stop of its own.
+pub fn auto_compact(now: u64, m: hemo.ModelRow) -> Picker {
+    let stops: Vec<u64> = [0, 50, 60, 70, 75, 80, 85, 90, 95]
+    if !stops.contains(now) {
+        stops.push(now)
+        stops.sort()
+    }
+    let p = Picker { title: "Auto-compact", text: "Summarizes the older part of a chat when the model's context gets this full.", slide: true }
+    for n in stops {
+        if n == now { p.at = p.items.len() }
+        let what = if n == 0 { "Off: only when you type /compact" } else if m.size() == 0 { "At $n%. How much ${m.id} holds is not known, so it waits for /compact." } else { "At $n%: ${short_count(m.size() * n / 100)} of the ${short_count(m.size())} tokens ${m.id} holds" }
+        p.items.push(Item { label: if n == 0 { "off" } else { "$n%" }, detail: what, act: .SetAutoCompact(n) })
+    }
+    p
 }
 
 /// The thinking levels, as shown and as sent. `""` leaves it to the server.

@@ -4,7 +4,7 @@ namespace app
 
 /// Something the keyboard can stop at. Models are counted within the provider shown.
 @derive(Copy, Eq, Show)
-pub enum Stop { Back, Provider(u64), Add, Prompt, Url, Key, Context(u64), Sees(u64), Remove }
+pub enum Stop { Back, Provider(u64), Add, Prompt, Percent, Url, Key, Context(u64), Sees(u64), Remove }
 
 pub struct Cell { pub col: u64, pub text: str, pub tone: Tone = .Text, pub stop: Option<Stop> = .None, pub cols: u64 = 0 }
 
@@ -35,9 +35,10 @@ priv const PREF_LINE: f32 = 26.0
 priv const FIELD: u64 = 10
 priv const SIZE_COLS: u64 = 10
 
-fn is_field(s: Stop) -> bool { s is .Url | .Key | .Context(_) }
+fn is_field(s: Stop) -> bool { s is .Percent | .Url | .Key | .Context(_) }
 
 fn field_text(s: hemo.Settings, at: Option<u64>, stop: Stop) -> str {
+    if stop == .Percent { return if s.compact_at > 0 { "${s.compact_at}" } else { "" } }
     let .Some(i) = at else { return "" }
     if i >= s.provider.len() { return "" }
     match stop {
@@ -64,6 +65,15 @@ pub fn Prefs.rows(p: Prefs, s: hemo.Settings, cols: u64) -> Vec<Vec<Cell>> {
         out.push([])
         out.push([Cell { col: 0, text: "System prompt", tone: .Head }])
         out.push([Cell { col: 2, text: "Edit the system prompt", stop: .Some(.Prompt), cols: cols - 4 }])
+        out.push([])
+        out.push([Cell { col: 0, text: "Auto-compact", tone: .Head }])
+        let on = s.compact_at > 0
+        out.push([
+            Cell { col: 2, text: "At", tone: .Dim }
+            Cell { col: 6, text: if on { "${s.compact_at}" } else { "off" }, tone: if on { .Text } else { .Dim }, stop: .Some(.Percent), cols: 5 }
+            Cell { col: 13, text: cut("% of the model's context. 0 is only with /compact.", cols - std.num.min(cols, 14)), tone: .Dim }
+        ])
+        out.push([Cell { col: 2, text: p.why.clone(), tone: .Warn }])
         return out
     }
     if i >= s.provider.len() { return out }
@@ -167,7 +177,7 @@ fn State.pref_go(mut s: State, to: Stop) {
 /// Asks the loop to save the field being edited, if it was changed.
 fn State.pref_keep(mut s: State, p: Prefs) {
     if !is_field(p.focus) || p.box.text == p.before { return }
-    if p.at is .Some(i) { s.wants.acts.push(.Pref(.Text { provider: i, stop: p.focus, text: p.box.text.clone() })) }
+    if p.at is .Some(_) || p.focus == .Percent { s.wants.acts.push(.Pref(.Text { provider: p.at ?? 0, stop: p.focus, text: p.box.text.clone() })) }
 }
 
 fn State.pref_key(mut s: State, key: ui.KeyIn, m: ui.Mods) {
@@ -313,7 +323,7 @@ fn State.remove_provider(mut s: State, i: u64) needs { hemo.Keyring } {
 fn State.change(mut s: State, c: Change) needs { std.sys.Fs, std.sys.Clock, hemo.Keyring } {
     match c {
         .Text { provider, stop, text } => {
-            if provider >= s.settings.provider.len() { return }
+            if stop != .Percent && provider >= s.settings.provider.len() { return }
             let why = s.set_field(provider, stop, text.trim().clone())
             if s.prefs is .Some(p) {
                 let q = p.clone()
@@ -333,6 +343,10 @@ fn State.change(mut s: State, c: Change) needs { std.sys.Fs, std.sys.Clock, hemo
 /// Puts a typed value into the settings, or says why it can't be.
 fn State.set_field(mut s: State, i: u64, stop: Stop, text: str) -> str needs { std.sys.Clock, hemo.Keyring } {
     match stop {
+        .Percent => {
+            let .Some(n) = hemo.parse_percent(text) else { return "Write a number from 20 to 95, or 0 for off." }
+            s.settings.compact_at = n
+        }
         .Url => {
             let url = hemo.clean_url(text)
             if !hemo.is_safe_url(url) { return if url.is_empty() { "A server needs an address." } else { "Addresses must use https. Plain http is only for this computer and the local network." } }

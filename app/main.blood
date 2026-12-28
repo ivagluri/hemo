@@ -80,7 +80,7 @@ struct Film { media: u64, w: u64, h: u64, playing: bool = false, shown: bool = f
 
 pub struct Attached { pub path: str, pub picture: bool }
 
-pub struct Outgoing { text: str, pictures: Vec<str> }
+pub struct Outgoing { text: str, pictures: Vec<str>, compact: bool = false }
 
 /// One chat's view: what it shows and how it was left.
 pub struct Page {
@@ -194,7 +194,7 @@ fn State.busy(s: State) -> u64 {
 fn State.waiting(s: State) -> bool {
     if !s.page.running || s.page.asking is .Some(_) { return false }
     let n = s.page.log.blocks.len()
-    n == 0 || !s.page.log.blocks[n - 1].running || s.page.log.blocks[n - 1].kind == .Thinking
+    n == 0 || !s.page.log.blocks[n - 1].running || s.page.log.blocks[n - 1].kind is .Thinking | .Context
 }
 
 fn State.editing(s: State) -> bool { s.parked is .Some(_) }
@@ -598,6 +598,10 @@ fn State.press(mut s: State, x: f32, y: f32, clicks: u32, shift: bool) {
     let log_h = s.log_h()
     if s.picker is .Some(p) {
         let top = log_h - s.picker_h()
+        if p.slide {
+            if y >= top && y < log_h { s.slide_press((x - PAD) / s.char_w) } else { s.picker = .None }
+            return
+        }
         if y >= top + PICK_PAD && y < log_h { s.pick_line(((y - top - PICK_PAD) / LINE_H).to_u64()) } else { s.picker = .None }
         return
     }

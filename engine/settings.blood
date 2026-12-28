@@ -41,6 +41,8 @@ pub struct Settings {
     /// `provider/model`.
     pub default_model: str = ""
     pub effort: str = ""
+    /// How full a model's context gets before the chat is compacted, in percent. 0 is only by hand.
+    pub compact_at: u64 = 85
     pub provider: Vec<ProviderRow> = []
 }
 
@@ -92,6 +94,15 @@ pub fn clean_url(typed: str) -> str {
     while t.ends_with("/") { t = t[0..t.len() - 1].clone() }
     if t.is_empty() || t.contains("://") { return t }
     if is_safe_url("http://$t") { "http://$t" } else { "https://$t" }
+}
+
+/// A percentage as typed, with or without the sign. Nothing typed is 0. Very low ones would leave no room for a
+/// chat, and very high ones none for the summary.
+pub fn parse_percent(typed: str) -> Option<u64> {
+    let t = typed.replace("%", "").trim().clone()
+    if t.is_empty() { return .Some(0) }
+    let n = std.num.parse_u64(t) catch { _ => return .None }
+    if n == 0 || (n >= 20 && n <= 95) { .Some(n) } else { .None }
 }
 
 /// A context size as typed, such as `131072`, `128k` or `1M`. Nothing typed is 0.

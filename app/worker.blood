@@ -19,6 +19,10 @@ pub struct Job {
     pub id: str
     pub text: str
     pub pictures: Vec<str>
+    /// Compact the chat instead of sending anything.
+    pub compact: bool = false
+    /// When to do so unasked, in percent of the context.
+    pub compact_at: u64 = 0
     /// Where a new chat works, or `""` for its own folder.
     pub folder: str
     /// Whether a new chat starts with full access.
@@ -228,7 +232,7 @@ fn one_turn(boot: Boot, job: Job, news: std.sync.Channel<News>, flag: std.sync.A
     }
     let words = job.text.clone()
     let setup = hemo.Setup {
-        attached: job.pictures.clone(), base_url: job.provider.base_url.clone(), key
+        attached: job.pictures.clone(), compact_at: job.compact_at, base_url: job.provider.base_url.clone(), key
         model: hemo.Model { id: job.model.id.clone(), context: job.model.size(), images: job.model.sees() }
         effort: job.effort.clone()
         place: hemo.Place { folder: real, roots, chat_dir: c.dir.clone(), hemo: std.sys.Fs.resolve(boot.root) catch { std.sys.IoError { .. } => boot.root.clone() }, home: boot.home.clone(), env: job.env.clone() }
@@ -250,6 +254,11 @@ fn one_turn(boot: Boot, job: Job, news: std.sync.Channel<News>, flag: std.sync.A
         }
         defer std.tasks.Task.join_ok(move watch)
         defer finished.store(true, .Release)
+        if job.compact {
+            provide { Desk(news, flag, mail, job.page, host) } { let _ = hemo.compact(mut c, setup, true) catch { std.sys.IoError { kind, .. } => fail TurnError { why: "Could not save the chat: $kind" } } }
+            tell(news, host, job.page, .Ended(if flag.load(.Acquire) & STOP != 0 { .Stopped } else { .Done }))
+            return
+        }
         let turn = provide { Desk(news, flag, mail, job.page, host) } {
             hemo.run_turn(move c, move setup, words) catch { std.sys.IoError { kind, .. } => fail TurnError { why: "Could not save the chat: $kind" } }
         }

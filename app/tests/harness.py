@@ -15,10 +15,10 @@ port = server.stdout.readline().strip()
 URL = f"http://127.0.0.1:{port}/v1"
 
 
-def settings(*models):
+def settings(*models, **more):
     """Writes settings with these models on the fake server."""
     with open(T + "/data/Settings.json", "w") as f:
-        json.dump({"default_model": "fake/m", "effort": "low", "provider": [{"name": "fake", "base_url": URL, "model": list(models)}]}, f)
+        json.dump({"default_model": "fake/m", "effort": "low", "provider": [{"name": "fake", "base_url": URL, "model": list(models)}], **more}, f)
 
 
 settings({"id": "m", "context": 131072})

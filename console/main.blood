@@ -46,6 +46,9 @@ layer Terminal(stop: std.sync.Shared<std.sync.Atomic<bool>>, color: bool): hemo.
                 note(out, color)
             }
             .Notice(t) => note("\n$t\n", color)
+            .Compacting => note("\nCompacting the chat…\n", color)
+            .Compacted(x) => note("${x.line}\n", color)
+            .CompactFailed(why) => note("Could not compact the chat: $why\n", color)
         }
     }
     fn approve(ask: hemo.Ask) -> bool {
@@ -227,6 +230,7 @@ fn go(args: Vec<str>) -> u8
         let setup = hemo.Setup {
             base_url: provider.base_url.clone(), key: key.clone()
             model: hemo.Model { id: row.id.clone(), context: row.size(), images: row.sees() }
+            compact_at: settings.compact_at
             effort: if o.effort.is_empty() { settings.effort.clone() } else { o.effort.clone() }
             place: hemo.Place {
                 folder: folder.clone(), roots: hemo.writable_roots(folder), chat_dir: chat.dir.clone(), hemo: std.sys.Fs.resolve(data)?, home: home.clone()

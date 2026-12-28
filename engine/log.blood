@@ -19,6 +19,8 @@ pub struct Picture { pub file: str, pub mime: str }
 /// - `folder`: `folder`, where the chat works from then on.
 /// An empty `folder`, there or in `chat`, is the chat's own directory, wherever that has been moved.
 /// - `system`: `text`, which replaces the system prompt from the next request on.
+/// - `compact`: `text`, what the model gets in place of every message before event number `from`, counted from 0,
+///   and `count`, how many of those there were.
 @derive(std.Json, std.Eq)
 pub struct Event {
     pub kind: str
@@ -36,6 +38,8 @@ pub struct Event {
     @std.Json(omit_empty: true)
     pub name: str = ""
     pub failed: bool = false
+    pub from: u64 = 0
+    pub count: u64 = 0
     @std.Json(omit_empty: true)
     pub pictures: Vec<Picture> = []
     @std.Json(omit_empty: true)

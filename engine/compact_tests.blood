@@ -1,0 +1,131 @@
+namespace hemo.compact_tests
+
+/// Keeps a line for everything shown.
+layer Watch(log: std.sync.Mutex<Vec<str>>): hemo.Front {
+    fn show(what: hemo.Show) {
+        let line = match what { .Compacting => "compacting", .Compacted(x) => x.line.clone(), .CompactFailed(why) => "failed: $why", .Notice(t) => t.clone(), .Text(_) | .Reasoning(_) => "leaked", _ => return }
+        log.with { mut all => all.push(line.clone()) }
+    }
+    fn approve(_ask: hemo.Ask) -> bool { false }
+    fn stopped() -> bool { false }
+    fn waiting() -> bool { false }
+    fn steered() -> Option<hemo.Message> { .None }
+}
+
+fn setup(context: u64) -> hemo.Setup {
+    hemo.Setup {
+        base_url: "http://model.test/v1", model: hemo.Model { id: "m", context }, retry_ms: [], compact_at: 80
+        place: hemo.Place { folder: "/work", roots: ["/work"], chat_dir: "/data/one", home: "/home", env: [] }
+    }
+}
+
+fn says(text: str) -> str {
+    "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"hm\"}}]}\n\ndata: {\"choices\":[{\"delta\":{\"content\":\"$text\"}}]}\n\ndata: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n"
+}
+
+const URL: str = "/v1/chat/completions"
+
+/// Three exchanges. The first two are long, and `tokens` is what the server counted at the end.
+fn chat(tokens: u64) -> hemo.Chat needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all("/work")?
+    let c = hemo.Chat.create("/data", "one", "/work", "m", "System.")?
+    for i in 1..=3u64 {
+        let pad = if i < 3 { " word".repeat(1800) } else { "" }
+        c.append(hemo.Event { kind: "user", text: "ask $i$pad" })?
+        c.append(hemo.Event { kind: "assistant", text: "", calls: [hemo.Call { id: "c$i", name: "bash", args: "{}" }] })?
+        c.append(hemo.Event { kind: "result", call: "c$i", name: "bash", text: "result $i" })?
+        c.append(hemo.Event { kind: "assistant", text: "answer $i", prompt_tokens: if i == 3 { tokens } else { 0 } })?
+    }
+    c
+}
+
+fn sent(i: u64) -> str needs { http.ClientStubCtrl } { match http.ClientStubCtrl.requests()[i].body { .Json { data } => data.clone(), _ => "" } }
+
+test "the older part gives way to a summary, and the log keeps it all" {
+    let log = std.sync.Mutex.new<Vec<str>>([])
+    defer { let _ = std.sync.Mutex.into_inner(move log) }
+    compacts(log)?
+}
+
+fn compacts(log: std.sync.Mutex<Vec<str>>) fails { std.sys.IoError, std.Malformed, hemo.BadLog } {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Process.Test, hemo.Sandbox.Seatbelt, Watch(log), http.Client.Stub(http.ClientStubConfig.empty()) } {
+        http.ClientStubCtrl.on_post(URL, 200, says("SUMMARY"))
+        let c = chat(8100)?
+        let before = c.events.clone()
+        let t = hemo.run_turn(move c, setup(10000), "ask 4")?
+        assert t.end is .Done && http.ClientStubCtrl.request_count() == 2
+        // Asked at the end of the chat as it was, then answered from the short one.
+        assert sent(0).contains("ask 1 word") && sent(0).contains("This chat is about to be shortened")
+        let short = sent(1)
+        assert !short.contains("ask 1") && !short.contains("ask 2") && short.contains("result 3") && short.contains("<summary>\\nSUMMARY\\n</summary>") && short.contains("System.")
+        // The long message goes, and what the model did about it stays, after the summary.
+        assert short.contains("if you need a detail.\"},{\"role\":\"assistant\"") && short.contains("result 2") && short.ends_with("{\"role\":\"user\",\"content\":\"ask 4\"}]}")
+        assert t.chat.events.slice(0, before.len()) == before && t.chat.events[14].kind == "compact" && t.chat.events[14].from == 6
+        assert hemo.Chat.open("/data", "one")?.events == t.chat.events
+    }
+    let lines = log.with { mut all => all.clone() }
+    assert lines[0] == "compacting" && lines[1].starts_with("Context: summary in place of 4 earlier messages") && !lines[1].contains("leaked")
+}
+
+test "what is measured decides, and a big result counts before it is sent" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let c = chat(5000)?
+        assert c.size() == 5000
+        c.append(hemo.Event { kind: "user", text: "x".repeat(4000) })?
+        assert c.size() == 6008
+        // Old counts say nothing once the chat is shorter.
+        c.append(hemo.Event { kind: "compact", text: "S", from: 13 })?
+        assert c.size() > 1000 && c.size() < 3000
+    }
+}
+
+test "in the middle of a turn the person's message is kept word for word" {
+    let log = std.sync.Mutex.new<Vec<str>>([])
+    defer { let _ = std.sync.Mutex.into_inner(move log) }
+    midway(log)?
+}
+
+fn midway(log: std.sync.Mutex<Vec<str>>) fails { std.sys.IoError, std.Malformed, hemo.BadLog } {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Process.Test, hemo.Sandbox.Seatbelt, Watch(log), http.Client.Stub(http.ClientStubConfig.empty()) } {
+        http.ClientStubCtrl.on_post(URL, 200, says("SUMMARY"))
+        std.sys.Fs.make_dir_all("/work")?
+        let c = hemo.Chat.create("/data", "one", "/work", "m", "System.")?
+        c.append(hemo.Event { kind: "user", text: "do the thing" })?
+        c.append(hemo.Event { kind: "assistant", calls: [hemo.Call { id: "a", name: "bash", args: "{}" }] })?
+        c.append(hemo.Event { kind: "result", call: "a", name: "bash", text: "y".repeat(36000) })?
+        assert hemo.compact(mut c, setup(10000), false)?
+        let body = hemo.request_body(c, "m", "", "[]", true)
+        assert !body.contains("yyy") && !body.contains("\"role\":\"tool\"") && body.contains("word for word:\\n\\ndo the thing")
+        // Nothing worth it so soon after, and asking by hand finds nothing either.
+        assert !hemo.compact(mut c, setup(10000), false)? && !hemo.compact(mut c, setup(10000), true)?
+    }
+}
+
+test "when the whole chat no longer fits, a trimmed one is summarized, and failure changes nothing" {
+    let log = std.sync.Mutex.new<Vec<str>>([])
+    defer { let _ = std.sync.Mutex.into_inner(move log) }
+    overfull(log)?
+}
+
+fn overfull(log: std.sync.Mutex<Vec<str>>) fails { std.sys.IoError, std.Malformed, hemo.BadLog } {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Process.Test, hemo.Sandbox.Seatbelt, Watch(log), http.Client.Stub(http.ClientStubConfig.empty()) } {
+        let c = chat(9900)?
+        let n = c.events.len()
+        http.ClientStubCtrl.on_post(URL, 400, "{\"error\":{\"message\":\"no\"}}")
+        assert !hemo.compact(mut c, setup(10000), true)? && c.events.len() == n
+        http.ClientStubCtrl.clear_routes()
+        http.ClientStubCtrl.clear_requests()
+        http.ClientStubCtrl.on_post(URL, 200, says("SUMMARY"))
+        assert hemo.compact(mut c, setup(10000), true)?
+        assert http.ClientStubCtrl.request_count() == 1
+        let body = sent(0)
+        assert body.contains("Result of bash: result 3") && body.contains("Assistant called bash") && !body.contains("\"tools\"") && !body.contains("max_tokens")
+    }
+    let lines = log.with { mut all => all.clone() }
+    assert lines[1].starts_with("failed: ") && lines[1].contains("no") && lines[3].starts_with("Context: summary")
+}
+
+test "percentages are read as people write them" {
+    assert hemo.parse_percent("85 %") == .Some(85) && hemo.parse_percent("") == .Some(0) && hemo.parse_percent("0") == .Some(0)
+    for bad in ["5", "99", "lots", "-3"] { assert hemo.parse_percent(bad) is .None }
+}

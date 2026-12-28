@@ -1,0 +1,150 @@
+/// Compaction: the older part of a chat is replaced, for the model, by a summary it writes itself. The log keeps
+/// everything. A `compact` event says what the model gets instead, and from which event on it gets the rest.
+namespace hemo
+
+const ASK: str = "This message comes from Hemo, the app you run in, not from the user, so leave it out of what you write. This chat is about to be shortened: what you write now replaces the older messages, and only the latest ones are kept as they are. Write a summary to go on from. Do not call any tools.\n\nCover what the user wants, in their own words where it matters, and any rules they gave. What has been done and decided, with exact paths, commands, names and values. What was found out, including what failed and why. What is unfinished, and the next step. Leave out what no longer matters. Write only the summary."
+
+/// How much of a tool's result the trimmed transcript holds.
+const CLIP: u64 = 1500
+/// What to go by when nobody knows the model's context.
+const SMALL: u64 = 32768
+
+/// Where the messages the model still gets begin, and the event that says so.
+fn Chat.kept(c: Chat) -> (u64, Option<u64>) {
+    let i = c.events.len()
+    while i > 0 {
+        i -= 1
+        if c.events[i].kind == "compact" { return (c.events[i].from, .Some(i)) }
+    }
+    (0, .None)
+}
+
+fn is_message(e: Event) -> bool { e.kind == "user" || e.kind == "assistant" || e.kind == "result" }
+
+/// About how many tokens an event takes.
+fn weight(e: Event) -> u64 {
+    if !is_message(e) { return 0 }
+    let n = e.text.len()
+    for c in e.calls { n += c.name.len() + c.args.len() }
+    n / 4 + e.pictures.len() * 1000 + 8
+}
+
+/// About how many tokens the next request takes: what the server counted last, and an estimate of what came since.
+pub fn Chat.size(c: Chat) -> u64 {
+    let (start, at) = c.kept()
+    // What was counted before the last compaction says nothing about now.
+    let first = match at { .Some(i) => i + 1, .None => 0 }
+    let counted: Option<u64> = .None
+    let since: u64 = 0
+    for i in first..c.events.len() {
+        let e: view Event = c.events[i]
+        if e.kind == "assistant" && e.prompt_tokens > 0 {
+            counted = .Some(e.prompt_tokens + e.completion_tokens)
+            since = 0
+        } else { since += weight(e) }
+    }
+    if counted is .Some(n) { return n + since }
+    let all = c.system().len() / 4 + tool_list(true).len() / 4
+    if at is .Some(i) { all += c.events[i].text.len() / 4 }
+    for i in start..c.events.len() { all += weight(c.events[i]) }
+    all
+}
+
+/// The first event to keep as it is: as many of the latest as fit in `room` tokens. `.None` when too little lies
+/// before it to be worth a summary. A tool's result is never kept without the call it answers.
+fn Chat.cut(c: Chat, room: u64, least: u64, by_hand: bool) -> Option<u64> {
+    let (start, _) = c.kept()
+    let n = c.events.len()
+    let best = n
+    let sum: u64 = 0
+    let i = n
+    while i > start {
+        i -= 1
+        sum += weight(c.events[i])
+        if sum > room { break }
+        if c.events[i].kind == "user" || c.events[i].kind == "assistant" { best = i }
+    }
+    if by_hand && c.older(start, best) == 0 {
+        // All of it would fit, but the person asked: keep only the last exchange.
+        for k in start..n { if c.events[k].kind == "user" { best = k } }
+    }
+    let old = c.older(start, best)
+    if old == 0 || old < least { return .None }
+    .Some(best)
+}
+
+fn Chat.older(c: Chat, from: u64, to: u64) -> u64 {
+    let n: u64 = 0
+    for i in from..to { n += weight(c.events[i]) }
+    n
+}
+
+/// Has the model summarize the older part of the chat. False when there was nothing to do or it did not work,
+/// which has then been shown. Without `by_hand` it waits until there is enough to gain.
+pub fn compact(mut c: Chat, s: Setup, by_hand: bool) -> bool needs { http.Client, std.sys.Fs, std.sys.Clock, Front } fails { std.sys.IoError } {
+    let context = if s.model.context > 0 { s.model.context } else { SMALL }
+    let (start, _) = c.kept()
+    let .Some(from) = c.cut(context / 5, if by_hand { 0 } else { context / 10 }, by_hand) else {
+        if by_hand { Front.show(.Notice("There is nothing to compact yet.")) }
+        return false
+    }
+    Front.show(.Compacting)
+    let summary = ""
+    let why = "The model wrote no summary."
+    // Asked at the end of the chat as it stands, a server need not read all of it again. That needs room for the reply.
+    if c.size() + std.num.min(context / 10, 4000) <= context || s.model.context == 0 {
+        let whole = c.clone()
+        whole.events.push(Event { kind: "user", text: ASK })
+        let r = Reply {}
+        let sent = try stream(s, request_body(whole, s.model.id, s.effort, tool_list(s.model.images), s.model.images), mut r, false)
+        if sent is .Err(e) { why = e.text.clone() } else { summary = r.text.trim().clone() }
+    }
+    if summary.is_empty() && !Front.stopped() {
+        let r = Reply {}
+        let sent = try stream(s, plain_body(s.model.id, "$ASK\n\nThe chat:\n\n${c.transcript(context * 2)}", "", 0), mut r, false)
+        if sent is .Err(e) { why = e.text.clone() } else { summary = r.text.trim().clone() }
+    }
+    if summary.is_empty() {
+        Front.show(.CompactFailed(if Front.stopped() { "Stopped." } else { why }))
+        return false
+    }
+    let gone: u64 = 0
+    for i in start..from { if c.events[i].kind == "user" || c.events[i].kind == "assistant" { gone += 1 } }
+    let text = "This chat was shortened. This is your summary of the earlier part:\n\n<summary>\n$summary\n</summary>\n\nAll of it is still in ${c.dir}/chat.jsonl, one JSON object to a line, if you need a detail."
+    let asked: Option<u64> = .None
+    for i in 0..c.events.len() { if c.events[i].kind == "user" { asked = .Some(i) } }
+    // In the middle of a long turn, what the person asked for must not depend on the summary.
+    if asked is .Some(i) && i < from { text.push("\n\nThe user's last message, word for word:\n\n${c.events[i].text}") }
+    let e = Event { kind: "compact", text, from, count: gone, model: s.model.id.clone() }
+    c.append(move e)?
+    Front.show(.Compacted(compact_context(c.events[c.events.len() - 1])))
+    Front.show(.Usage { prompt: c.size(), completion: 0 })
+    true
+}
+
+/// What the person sees for a `compact` event.
+pub fn compact_context(e: Event) -> Context {
+    Context { line: "Context: summary in place of ${e.count} earlier ${if e.count == 1 { "message" } else { "messages" }} (about ${tokens(e.text.len())} tokens)", text: e.text.clone() }
+}
+
+/// The chat as plain text, at most `most` bytes of its end, with long results cut.
+fn Chat.transcript(c: Chat, most: u64) -> str {
+    let (start, at) = c.kept()
+    let out = ""
+    for i in start..c.events.len() {
+        let e: view Event = c.events[i]
+        match e.kind {
+            "user" => out.push("User: ${e.text}\n\n")
+            "assistant" => {
+                if !e.text.is_empty() { out.push("Assistant: ${e.text}\n\n") }
+                for k in e.calls { out.push("Assistant called ${k.name}: ${clip(k.args)}\n\n") }
+            }
+            "result" => out.push("Result of ${e.name}: ${clip(e.text)}\n\n")
+            _ => {}
+        }
+    }
+    if out.len() > most { out = "[Earlier part left out]\n${out[out.floor_char_boundary(out.len() - most)..out.len()]}" }
+    if at is .Some(i) { "${c.events[i].text}\n\n$out" } else { out }
+}
+
+fn clip(s: str) -> str { if s.len() <= CLIP { s.clone() } else { "${s[0..s.floor_char_boundary(CLIP)]}… (cut)" } }

@@ -63,6 +63,19 @@ fn Page.hear(mut s: Page, move n: Said, root: str) -> Option<u64> {
                     s.log.blocks.push(Block { kind: .Note, text: move t })
                     return .Some(count)
                 }
+                .Compacting => {
+                    let from = s.finish_last() ?? count
+                    s.log.blocks.push(Block { kind: .Context, title: "Compacting the chat…", running: true })
+                    return .Some(from)
+                }
+                .Compacted(x) => if s.finish_last() is .Some(i) {
+                    s.log.blocks[i] = context_block(x)
+                    return .Some(i)
+                }
+                .CompactFailed(why) => if s.finish_last() is .Some(i) {
+                    s.log.blocks[i] = Block { kind: .Note, text: "Could not compact the chat: $why", failed: true }
+                    return .Some(i)
+                }
                 .Usage { prompt, completion } => {
                     s.prompt = prompt
                     s.completion = completion
@@ -357,7 +370,7 @@ fn State.launch(mut s: State, key: u64, jobs: std.sync.Channel<Work>, ticks: std
 /// The same for a page that has been taken out of the state.
 fn State.launch_page(mut s: State, mut p: Page, jobs: std.sync.Channel<Work>, ticks: std.sync.Channel<u64>, flags: Vec<std.sync.Atomic<u64>>) needs { std.sys.Fs } {
     let .Some(t) = std.mem.take(mut p.sending) else { return }
-    p.log.push(Block { kind: .User, text: t.text.clone(), pictures: t.pictures.clone() })
+    if !t.compact { p.log.push(Block { kind: .User, text: t.text.clone(), pictures: t.pictures.clone() }) }
     let row: Option<(hemo.ProviderRow, hemo.ModelRow)> = try s.settings.find(p.model)
     let .Some((provider, model)) = row else {
         p.log.push(Block { kind: .Note, text: if p.model.is_empty() { NO_MODEL } else { "There is no model \"${p.model}\" in the settings. /model chooses another." }, failed: true })
@@ -380,7 +393,7 @@ fn State.launch_page(mut s: State, mut p: Page, jobs: std.sync.Channel<Work>, ti
     p.flag = flag
     p.running = true
     let _ = jobs.try_send(.Message(Job {
-        page: p.key, flag, id: p.id.clone(), text: t.text.clone(), pictures: t.pictures.clone(), folder: p.folder.clone(), full: p.full
+        page: p.key, flag, id: p.id.clone(), text: t.text.clone(), pictures: t.pictures.clone(), compact: t.compact, compact_at: s.settings.compact_at, folder: p.folder.clone(), full: p.full
         provider: provider.clone(), model: model.clone(), effort: p.effort.clone(), env: s.env.clone(), key
     }))
     let _ = ticks.try_send(1)

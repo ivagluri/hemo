@@ -204,6 +204,11 @@ fn draw_picker(s: State, p: Picker, mut v: ui.View<Msg>) {
         v.col("picker", ui.Box { h: .Fixed(h), style: v.style(ui.Style { bg: .Some(picker_bg()), clip_children: true }) }) { mut v =>
             let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: 6.0, y: 0.0, w: s.view_w - 12.0, h: 1.0 }, fill: rule_color() })
             let line = PickText { char_w: s.char_w, w: s.view_w }
+            if p.slide {
+                draw_slide(p, line, mut v)
+                v.spacer("room", .Fill, .Fixed(1.0))
+                return
+            }
             let typed = "${if p.slash { "/" } else { "" }}${p.text}${p.preedit}"
             line.text(mut v, 0, 0, "${p.title}: ", .Head)
             let x = text_cols(p.title) + 2
@@ -240,8 +245,35 @@ fn PickText.text(p: PickText, mut v: ui.View<Msg>, row: u64, col: u64, text: str
     let _ = v.paint_text(text, ui.PaintText { at, color: ink(tone), font: font(tone is .Bold | .Head | .Title) })
 }
 
+/// Columns each stop of a slider takes.
+priv const STOP_COLS: u64 = 6
+
+/// A slider: what it is for, what the stop under the pointer means, the line and its stops.
+fn draw_slide(p: Picker, line: PickText, mut v: ui.View<Msg>) {
+    line.text(mut v, 0, 0, p.title, .Title)
+    line.text(mut v, 1, 0, p.text, .Dim)
+    if p.at < p.items.len() { line.text(mut v, 3, 0, p.items[p.at].detail, .Bold) }
+    let rule = ""
+    for k in 0..p.items.len() * STOP_COLS { rule.push(if k == p.at * STOP_COLS + 2 { "▲" } else { "─" }) }
+    line.text(mut v, 4, 0, rule, .Comment)
+    line.text(mut v, 4, p.at * STOP_COLS + 2, "▲", .Title)
+    for i in 0..p.items.len() { line.text(mut v, 5, i * STOP_COLS + 1, p.items[i].label, if i == p.at { .Bold } else { .Dim }) }
+    line.text(mut v, 7, 0, "←/→ to adjust  ·  enter to apply  ·  esc to cancel", .Dim)
+}
+
+/// A click along the slider chooses the stop there.
+fn State.slide_press(mut s: State, col: f32) {
+    let .Some(p) = std.mem.take(mut s.picker) else { return }
+    if col >= 0.0 && (col.to_u64() / STOP_COLS) < p.items.len() { p.at = col.to_u64() / STOP_COLS }
+    s.picker = .Some(move p)
+}
+
 fn State.pick_text(mut s: State, text: str) {
     let .Some(p) = std.mem.take(mut s.picker) else { return }
+    if p.slide {
+        s.picker = .Some(move p)
+        return
+    }
     p.typed(text)
     if p.slash && p.shown().is_empty() {
         // Not a command after all, such as a path.
@@ -256,6 +288,11 @@ fn State.pick_key(mut s: State, key: ui.KeyIn, m: ui.Mods) -> bool {
     let .Some(p) = std.mem.take(mut s.picker) else { return false }
     match key {
         .Escape => return false
+        .Left | .Down if p.slide => if p.at > 0 { p.at -= 1 }
+        .Right | .Up | .Tab if p.slide => if p.at + 1 < p.items.len() { p.at += 1 }
+        .Home if p.slide => p.at = 0
+        .End if p.slide => p.at = p.items.len() - 1
+        .Space | .Backspace if p.slide => {}
         .Enter => {
             // A command typed in full with nothing to choose is left alone.
             if p.chosen() is .Some(a) { s.wants.acts.push(a.clone()) } else { s.picker = .Some(move p) }

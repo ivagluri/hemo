@@ -473,6 +473,7 @@ pub fn blocks_of(c: hemo.Chat) -> Vec<Block> {
     for e in c.events {
         match e.kind {
             "chat" | "system" => has = e.text.clone()
+            "compact" => out.push(context_block(hemo.compact_context(e)))
             "user" => {
                 if hemo.context_changes(had, has) is .Some(x) { out.push(context_block(x)) }
                 had = has.clone()

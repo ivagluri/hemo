@@ -159,16 +159,27 @@ pub fn request_body(c: Chat, model: str, effort: str, tools: str, sees: bool) ->
     out.push(",\"tools\":$tools,\"messages\":[")
     let first = true
     let pictures = ""
-    for i in 0..c.events.len() {
+    let (start, compacted) = c.kept()
+    // The summary goes in front of the first message that is kept. Two messages from the user in a row are more
+    // than some models' templates take, so if that one is the user's, they become one.
+    let summary = match compacted { .Some(i) => c.events[i].text.clone(), .None => "" }
+    if compacted is .Some(_) { push_message("{\"role\":\"system\",\"content\":${q(c.system())}}", mut out, mut first) }
+    for i in start..c.events.len() {
         let e: view Event = c.events[i]
+        if !summary.is_empty() && (e.kind == "assistant" || e.kind == "result") {
+            push_message("{\"role\":\"user\",\"content\":${q(summary)}}", mut out, mut first)
+            summary = ""
+        }
         if e.kind != "result" { flush_pictures(mut pictures, mut out, mut first) }
         let m = ""
         match e.kind {
-            "chat" => m.push("{\"role\":\"system\",\"content\":${q(c.system())}}")
+            "chat" => if compacted is .None { m.push("{\"role\":\"system\",\"content\":${q(c.system())}}") }
             "user" => {
-                if e.pictures.is_empty() { m.push("{\"role\":\"user\",\"content\":${q(e.text)}}") } else {
+                let text = if summary.is_empty() { e.text.clone() } else { "$summary\n\nThe chat goes on:\n\n${e.text}" }
+                summary = ""
+                if e.pictures.is_empty() { m.push("{\"role\":\"user\",\"content\":${q(text)}}") } else {
                     m.push("{\"role\":\"user\",\"content\":[")
-                    if !e.text.is_empty() { m.push("{\"type\":\"text\",\"text\":${q(e.text)}},") }
+                    if !text.is_empty() { m.push("{\"type\":\"text\",\"text\":${q(text)}},") }
                     for j in 0..e.pictures.len() {
                         if j > 0 { m.push(",") }
                         m.push(picture_part(c.dir, e.pictures[j], sees))
@@ -203,6 +214,7 @@ pub fn request_body(c: Chat, model: str, effort: str, tools: str, sees: bool) ->
         push_message(m, mut out, mut first)
     }
     flush_pictures(mut pictures, mut out, mut first)
+    if !summary.is_empty() { push_message("{\"role\":\"user\",\"content\":${q(summary)}}", mut out, mut first) }
     out.push("]}")
     out
 }

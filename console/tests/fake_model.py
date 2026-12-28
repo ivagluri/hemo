@@ -58,6 +58,12 @@ class H(BaseHTTPRequestHandler):
         with open(sys.argv[1], "a") as f:
             f.write(json.dumps({"auth": self.headers.get("Authorization"), "body": body}) + "\n")
         msgs = body["messages"]
+        # A test can make summaries fail.
+        if os.path.exists(sys.argv[1] + ".nosummary") and "This chat is about to be shortened" in str(msgs[-1]["content"]):
+            self.send_response(400)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
         ask = [m for m in msgs if m["role"] == "user"][-1]["content"]
         if isinstance(ask, list):
             ask = " ".join(p["text"] for p in ask if p["type"] == "text") or "a picture"
@@ -67,7 +73,11 @@ class H(BaseHTTPRequestHandler):
         self.send_header("Transfer-Encoding", "chunked")
         self.end_headers()
         try:
-            if ask.startswith("Write a title"):
+            if "This chat is about to be shortened" in ask:
+                time.sleep(0.4)
+                self.event({"reasoning_content": "What mattered?"})
+                self.event({"content": f"SUMMARY of {len(msgs)} messages"}, "stop")
+            elif ask.startswith("Write a title"):
                 first = ask.split("Message:\n")[1].split("\n")[0]
                 self.event({"content": f'"**About {first[:20]}.**"'}, "stop")
             elif ask.startswith("say "):

@@ -25,6 +25,7 @@ python3 console/tests/end_to_end.py build/hemo   # the built program against a f
 python3 app/tests/window.py build/Hemo.app/Contents/MacOS/Hemo DIR   # the window, off screen; screenshots go in DIR
 python3 app/tests/chats.py build/Hemo.app/Contents/MacOS/Hemo DIR    # many chats, projects, deleting; the same way
 python3 app/tests/steering.py build/Hemo.app/Contents/MacOS/Hemo DIR # messages while the model works; the same way
+python3 app/tests/compact.py build/Hemo.app/Contents/MacOS/Hemo DIR  # compaction; the same way
 python3 app/tests/settings.py build/Hemo.app/Contents/MacOS/Hemo DIR # the settings screen; the same way
 python3 app/tests/on_screen.py build/Hemo.app/Contents/MacOS/Hemo   # shows a panel for a few seconds; needs ffmpeg
 ```
