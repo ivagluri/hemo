@@ -164,9 +164,11 @@ pub fn Chat.system(c: Chat) -> str {
     text
 }
 
-/// Switches the chat to `prompt` if it was started, or last used, with another.
+/// Switches the chat to `prompt` and its folder's instructions, if it was started or last used with others.
 pub fn Chat.use_prompt(mut c: Chat, prompt: str) needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
-    let text = system_prompt(prompt, c.folder(), c.events[0].at[0..10], c.folder() == c.dir)
+    let rules = find_instructions(c.folder())
+    let whole = if rules.is_empty() { prompt.trim().clone() } else { "${prompt.trim()}\n\n$rules" }
+    let text = system_prompt(whole, c.folder(), c.events[0].at[0..10], c.folder() == c.dir)
     if text != c.system() { c.append(Event { kind: "system", text })? }
 }
 

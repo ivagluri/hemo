@@ -1,0 +1,111 @@
+/// `AGENTS.md` and `CLAUDE.md`: what a project tells every agent that works in it. As other agents do, one file
+/// counts in each folder from the project's root down to the working folder, and the closest one comes last.
+namespace hemo
+
+const NAMES: [str; 2] = ["AGENTS.md", "CLAUDE.md"]
+const INTRO: str = "The project's instructions for agents follow. Where they disagree, the last one wins, and what the user says wins over all of them. A folder deeper in the project may have an AGENTS.md or CLAUDE.md of its own: read it before you change files there."
+const OPEN: str = "<instructions file=\""
+const UNREAD: str = "[Hemo could not read this file: "
+
+/// The instructions for work in `folder`, for the system message, or `""`. They are read whole, however long:
+/// cutting them would hide it. One that can't be read says so, to the model and to the person.
+pub fn find_instructions(folder: str) -> str needs { std.sys.Fs } {
+    let parts = ""
+    for dir in project_folders(folder) {
+        for name in NAMES {
+            let path = std.path.join(dir, name)
+            if !(std.sys.Fs.exists(path) catch { std.sys.IoError { .. } => false }) { continue }
+            let text = match load_text(path) { .Ok(t) => t.trim().clone(), .Err(why) => "$UNREAD$why]" }
+            // An empty one says nothing, so the other name gets its turn.
+            if text.is_empty() { continue }
+            parts.push("\n\n$OPEN${std.path.relative(folder, path)}\">\n$text\n</instructions>")
+            break
+        }
+    }
+    if parts.is_empty() { "" } else { "$INTRO$parts" }
+}
+
+/// Something given to the model that the person did not write: what it was, in a line, and the exact text.
+pub struct Context { pub line: str, pub text: str }
+
+/// What a system message gives the model that the one before it did not.
+pub fn context_changes(before: str, now: str) -> Option<Context> {
+    let old = sections(before)
+    let new = sections(now)
+    let names: Vec<str> = []
+    let texts: Vec<str> = []
+    for i in 0..3u64 {
+        if new[i] == old[i] { continue }
+        if new[i].is_empty() {
+            names.push(if i == 1 { "project instructions gone" } else { "system prompt now empty" })
+            continue
+        }
+        if i == 1 { for f in files_in(new[i]) { names.push(f.clone()) } } else { names.push(if i == 0 { "system prompt" } else { "folder and date" }) }
+        texts.push(new[i].clone())
+    }
+    if names.is_empty() { return .None }
+    let text = std.text.join(texts, "\n\n")
+    let size = if text.is_empty() { "" } else { " (about ${tokens(text.len())} tokens)" }
+    .Some(Context { line: "Context: ${std.text.join(names, ", ")}$size", text })
+}
+
+/// What the next message brings that the last one did not.
+pub fn Chat.new_context(c: Chat) -> Option<Context> {
+    let before = ""
+    let now = ""
+    for e in c.events {
+        if e.kind == "chat" || e.kind == "system" { now = e.text.clone() }
+        if e.kind == "user" { before = now.clone() }
+    }
+    context_changes(before, now)
+}
+
+/// A system message as `system_prompt` puts it together: the prompt, the project's instructions, and the facts.
+fn sections(system: str) -> Vec<str> {
+    let facts = system.len()
+    let at: u64 = 0
+    // The last one, because a prompt may use the same words.
+    loop {
+        let hit = system.find_from("Working folder: ", at) catch { NotFound { .. } => break }
+        facts = hit
+        at = hit + 1
+    }
+    let rules = system[0..facts].find(INTRO) catch { NotFound { .. } => facts }
+    [system[0..rules].trim().clone(), system[rules..facts].trim().clone(), system[facts..system.len()].trim().clone()]
+}
+
+fn files_in(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let at: u64 = 0
+    loop {
+        let from = (text.find_from(OPEN, at) catch { NotFound { .. } => break }) + OPEN.len()
+        let to = text.find_from("\"", from) catch { NotFound { .. } => break }
+        out.push(if text[to..text.len()].starts_with("\">\n$UNREAD") { "${text[from..to]} could not be read" } else { text[from..to].clone() })
+        at = to
+    }
+    out
+}
+
+/// A rough count: English and code run at about four bytes to a token.
+fn tokens(bytes: u64) -> str {
+    let n = bytes / 4
+    if n < 1000 { "$n" } else { "${n / 1000}.${n / 100 % 10}k" }
+}
+
+/// The folders from the root of the Git project that holds `folder` down to it. Outside one, only `folder`,
+/// because what lies above has nothing to do with it.
+pub fn project_folders(folder: str) -> Vec<str> needs { std.sys.Fs } {
+    let up: Vec<str> = [folder.clone()]
+    let at = folder.clone()
+    loop {
+        // A file in a worktree, a folder otherwise.
+        if std.sys.Fs.exists(std.path.join(at, ".git")) catch { std.sys.IoError { .. } => false } { break }
+        let above = std.path.parent(at) catch { NotFound { .. } => return [folder.clone()] }
+        if above == at || above.is_empty() { return [folder.clone()] }
+        up.push(above.clone())
+        at = above
+    }
+    let down: Vec<str> = []
+    for i in 0..up.len() { down.push(up[up.len() - 1 - i].clone()) }
+    down
+}

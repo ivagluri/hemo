@@ -16,6 +16,15 @@ fn Page.hear(mut s: Page, move n: Said, root: str) -> Option<u64> {
             s.log.folder = folder.clone()
             s.folder = move folder
         }
+        .About(x) => {
+            // Before the message, where it also is in the log.
+            let at = if count > 0 && s.log.blocks[count - 1].kind == .User { count - 1 } else { count }
+            let after: Vec<Block> = []
+            while s.log.blocks.len() > at { after.push(s.log.blocks.pop() catch { NotFound { .. } => break }) }
+            s.log.blocks.push(context_block(x))
+            for b in after { s.log.blocks.push(b.clone()) }
+            return .Some(at)
+        }
         .Took { ids, text, pictures } => {
             let from = s.finish_last() ?? count
             let _ = s.drop_waiting(ids)

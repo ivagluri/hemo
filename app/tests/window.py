@@ -121,8 +121,28 @@ try:
     assert d["settings"][0]["attached"] == "0" and d["menu"][0]["attached"] == "1", (d["settings"][0], d["menu"][0])
 
     # Selecting in the chat copies.
-    d = play(["type hello", "key enter", "wait", "sleep 100", "drag 16 50 300 60", dump("copy")], "--folder", T + "/work")
+    d = play(["type hello", "key enter", "wait", "sleep 100", "drag 16 80 300 90", dump("copy")], "--folder", T + "/work")
     assert d["copy"][0]["clip"] == "hello", d["copy"]
+    # AGENTS.md: from the project's root down, said once, again when it changes, and the same when opened again.
+    repo = T + "/work/repo"
+    os.makedirs(repo + "/.git"), os.makedirs(repo + "/pkg")
+    open(repo + "/AGENTS.md", "w").write("Root rules.")
+    open(repo + "/pkg/CLAUDE.md", "w").write("Package rules.")
+    d = play(["type hello", "key enter", "wait", "type again", "key enter", "wait", dump("read"), f"shot {SHOTS}/11-context.png", "find Context: ", "sleep 50", dump("open"), f"shot {SHOTS}/12-context-open.png", "key t cmd", "key t cmd", "key o ctrl", "sleep 50", dump("still")], "--folder", repo + "/pkg")
+    system = asked()[-1][0]["content"]
+    assert system.index("Root rules.") < system.index("Package rules.") < system.index("Working folder: "), system
+    rows = d["read"][1]
+    line = "None|Context: system prompt, ../AGENTS.md, CLAUDE.md, folder and date (about "
+    assert rows.count("Context: ") == 1 and rows.index(line) < rows.index("User|hello") and "Root rules." not in rows, rows
+    # Opened, it holds exactly what was sent, and the switches for thinking and output leave it alone.
+    for x in (d["open"][1], d["still"][1]):
+        assert "Thinking|Root rules." in x and "Thinking|Package rules." in x and "Thinking|Date: " in x, x
+    chat = [x for x in os.listdir(T + "/data") if os.path.exists(f"{T}/data/{x}/chat.jsonl") and "Root rules." in open(f"{T}/data/{x}/chat.jsonl").read()][0]
+    open(repo + "/pkg/CLAUDE.md", "w").write("New package rules.")
+    e = play([dump("opened"), "type more", "key enter", "wait", dump("changed")], "--resume", chat)
+    assert e["opened"][1].strip() == rows.strip(), e["opened"][1]
+    new = e["changed"][1]
+    assert new.count("Context: ") == 2 and "None|Context: ../AGENTS.md, CLAUDE.md (about " in new and "New package rules." in asked()[-1][0]["content"], new
     print("ok: window")
 finally:
     done()

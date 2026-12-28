@@ -222,6 +222,8 @@ fn go(args: Vec<str>) -> u8
             }
             if text.starts_with("/") { put("Commands: /permission, /quit\n"); continue }
         }
+        chat.use_prompt(hemo.load_prompt(data)?)?
+        if chat.new_context() is .Some(x) { put("${x.line}\n") }
         let setup = hemo.Setup {
             base_url: provider.base_url.clone(), key: key.clone()
             model: hemo.Model { id: row.id.clone(), context: row.size(), images: row.sees() }

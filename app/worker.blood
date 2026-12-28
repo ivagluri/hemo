@@ -44,6 +44,8 @@ pub enum Said {
     /// The model's title for a new chat.
     Title { id: str, title: str }
     Problem(str)
+    /// What the model gets along with the message just sent.
+    About(hemo.Context)
     /// The model gets these waiting messages now, as one.
     Took { ids: Vec<u64>, text: str, pictures: Vec<str> }
     Models { provider: hemo.ProviderRow, got: Result<Vec<hemo.Listed>, str> }
@@ -214,6 +216,7 @@ fn one_turn(boot: Boot, job: Job, news: std.sync.Channel<News>, flag: std.sync.A
         std.Malformed { .. } => fail TurnError { why: "${hemo.prompt_path(boot.root)} is not valid text." }
     }
     c.use_prompt(prompt) catch { std.sys.IoError { kind, .. } => fail TurnError { why: "Could not save the chat: $kind" } }
+    if c.new_context() is .Some(x) { tell(news, host, job.page, .About(x.clone())) }
     let folder = c.folder()
     let made = try std.sys.Fs.make_dir_all(folder)
     if made is .Err(e) { fail TurnError { why: "Can't use the folder $folder: ${e.kind}" } }

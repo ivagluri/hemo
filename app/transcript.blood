@@ -27,12 +27,12 @@ pub struct Pos { pub row: u64 = 0, pub byte: u64 = 0 }
 pub fn Pos.before(a: Pos, b: Pos) -> bool { a.row < b.row || (a.row == b.row && a.byte < b.byte) }
 
 @derive(Copy, Eq, Show)
-pub enum Kind { User, Thinking, Answer, Tool, Note, Ask }
+pub enum Kind { User, Context, Thinking, Answer, Tool, Note, Ask }
 
 pub struct Block {
     pub kind: Kind
     pub text: str = ""
-    /// Tools: the command or path. Asks: what is being asked for.
+    /// Tools: the command or path. Context: what it is. Asks: what is being asked for.
     pub title: str = ""
     /// Tools: lines shown above the output, such as an edit's changes.
     pub detail: str = ""
@@ -114,6 +114,8 @@ pub fn Transcript.block_at(t: Transcript, row: u64) -> u64 {
 }
 
 pub fn Transcript.is_open(t: Transcript, i: u64) -> bool {
+    // What the model was given stays closed until it is opened by hand.
+    if t.blocks[i].kind == .Context { return t.blocks[i].open ?? false }
     t.blocks[i].open ?? (if t.blocks[i].kind == .Thinking { t.show_thinking } else { t.show_output })
 }
 
@@ -125,7 +127,7 @@ pub fn Transcript.toggle(mut t: Transcript, i: u64) needs { std.sys.Fs } {
 /// Opens or closes every thinking block, or every tool's output.
 pub fn Transcript.toggle_all(mut t: Transcript, thinking: bool) needs { std.sys.Fs } {
     if thinking { t.show_thinking = !t.show_thinking } else { t.show_output = !t.show_output }
-    for b in mut t.blocks { if (b.kind == .Thinking) == thinking { b.open = .None } }
+    for b in mut t.blocks { if b.kind != .Context && (b.kind == .Thinking) == thinking { b.open = .None } }
     t.lay(0)
 }
 
@@ -159,6 +161,16 @@ fn Transcript.lay_block(mut t: Transcript, i: u64) needs { std.sys.Fs } {
         }
         .Note => t.lay_plain(b.text, if b.failed { .Removed } else { .Dim }, .None, .None, 1000)
         .Answer => t.lay_markdown(b.text, .Text, .None)
+        .Context => {
+            if open {
+                t.space(.Thinking, 6.0)
+                t.lay_plain(b.title, .Comment, .Thinking, .Toggle(i), 1)
+                t.space(.Thinking, 6.0)
+                // As it was sent, not as Markdown.
+                t.lay_plain(b.text, .Dim, .Thinking, .None, OPEN_LINES)
+                t.space(.Thinking, 6.0)
+            } else { t.lay_plain(b.title, .Dim, .None, .Toggle(i), 1) }
+        }
         .Thinking => {
             if open {
                 t.space(.Thinking, 6.0)
@@ -448,13 +460,22 @@ pub fn Block.finish(mut b: Block, name: str, text: str, failed: bool, took_ms: u
     b.text = if !failed && (name == "edit" || name == "write" || name == "read_image") { "" } else { shown }
 }
 
+/// What the model was given, as a block.
+pub fn context_block(x: hemo.Context) -> Block { Block { kind: .Context, title: x.line.clone(), text: x.text.clone() } }
+
 /// The blocks of a saved chat.
 pub fn blocks_of(c: hemo.Chat) -> Vec<Block> {
     let out: Vec<Block> = []
     let calls: Vec<(str, u64)> = []
+    // The system message when the last message was sent, and now.
+    let had = ""
+    let has = ""
     for e in c.events {
         match e.kind {
+            "chat" | "system" => has = e.text.clone()
             "user" => {
+                if hemo.context_changes(had, has) is .Some(x) { out.push(context_block(x)) }
+                had = has.clone()
                 let b = Block { kind: .User, text: e.text.clone() }
                 for p in e.pictures { b.pictures.push("${c.dir}/${p.file}") }
                 out.push(move b)
