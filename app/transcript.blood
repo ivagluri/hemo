@@ -162,7 +162,7 @@ fn Transcript.lay_block(mut t: Transcript, i: u64) needs { std.sys.Fs } {
             t.space(.User, 8.0)
         }
         .Note => t.lay_plain(b.text, if b.failed { .Removed } else { .Dim }, .None, .None, 1000)
-        .Answer => t.lay_markdown(b.text, .Text, .None)
+        .Answer => t.lay_markdown(b.text, .Text, .None, t.tool_words(i, b.text))
         .Context => {
             if open {
                 t.space(.Thinking, 6.0)
@@ -177,7 +177,7 @@ fn Transcript.lay_block(mut t: Transcript, i: u64) needs { std.sys.Fs } {
             if open {
                 t.space(.Thinking, 6.0)
                 t.lay_plain(if b.running { "Thinking…" } else { "Thinking" }, .Comment, .Thinking, .Toggle(i), 1)
-                t.lay_markdown(b.text.trim(), .Dim, .Thinking)
+                t.lay_markdown(b.text.trim(), .Dim, .Thinking, [])
                 t.space(.Thinking, 6.0)
             } else { t.lay_plain("Thinking…", .Dim, .None, .Toggle(i), 1) }
         }
@@ -253,9 +253,52 @@ fn Transcript.lay_changes(mut t: Transcript, text: str, band: Band, most: u64, i
     if lines.len() > most { t.lay_plain("… (${lines.len() - most} more lines, click or ctrl-o to expand)", .Dim, band, .Toggle(i), 1) }
 }
 
-fn Transcript.lay_markdown(mut t: Transcript, text: str, base: Tone, band: Band) needs { std.sys.Fs } {
+/// What a tool said about a picture, such as how it was made, belongs under it, wherever the model put it. Finds the
+/// lines of answer `i` that repeat a line of the result its picture came from: each with the picture's line first.
+fn Transcript.tool_words(t: Transcript, i: u64, text: str) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    if !text.contains("![") { return out }
+    let lines = plain(text).split("\n")
+    // The tool block each picture came from. The words go under the last picture of a block.
+    let from: Vec<(u64, u64)> = []
+    for k in 0..lines.len() {
+        let .Some(url) = picture_line(lines[k]) else { continue }
+        let j = i
+        while j > 0 {
+            j -= 1
+            if t.blocks[j].kind != .Tool || !t.blocks[j].text.contains(url) { continue }
+            from = from.filter { x => x.0 != j }
+            from.push((j, k))
+            break
+        }
+    }
+    for (j, k) in from {
+        let said: Vec<str> = []
+        for l in plain(t.blocks[j].text).split("\n") { if !l.trim().is_empty() { said.push(bare(l)) } }
+        for m in 0..lines.len() {
+            let line = bare(lines[m])
+            if !line.is_empty() && picture_line(lines[m]) is .None && said.contains(line) { out.push((k, m)) }
+        }
+    }
+    out
+}
+
+/// A line without the marks that models add around it.
+fn bare(line: str) -> str {
+    let s = line.trim().clone()
+    while s.len() > 1 && s.byte(0) == s.byte(s.len() - 1) && (s.byte(0) == '*' || s.byte(0) == '_' || s.byte(0) == '`') { s = s[1..s.len() - 1].clone() }
+    s
+}
+
+fn Transcript.lay_markdown(mut t: Transcript, text: str, base: Tone, band: Band, words: Vec<(u64, u64)>) needs { std.sys.Fs } {
     let m = Markdown.new(base)
-    for raw in plain(text).split("\n") {
+    let lines = plain(text).split("\n")
+    // With words moved from the end, no blank lines stay behind.
+    let end = lines.len()
+    if !words.is_empty() { while end > 0 && (lines[end - 1].trim().is_empty() || words.any({ x => x.1 == end - 1 })) { end -= 1 } }
+    for at in 0..end {
+        if words.any({ x => x.1 == at }) { continue }
+        let raw = lines[at].clone()
         let .Some(p) = m.line(raw) else { continue }
         if p.media.is_empty() {
             t.wrap(p.text, p.spans, p.hang, if p.code && band is .None { .Code } else { band }, .None)
@@ -266,8 +309,13 @@ fn Transcript.lay_markdown(mut t: Transcript, text: str, base: Tone, band: Band)
         let from = t.rows.len()
         let cols = t.cols
         t.cols = std.num.max(cols, MEDIA_INDENT + 8) - MEDIA_INDENT
-        let words = if p.text.trim().is_empty() { file_name(p.media) } else { p.text.clone() }
-        t.wrap(words, [Span { start: 0, end: words.len(), tone: .Dim }], 0, band, .None)
+        let caption = if p.text.trim().is_empty() { file_name(p.media) } else { p.text.clone() }
+        t.wrap(caption, [Span { start: 0, end: caption.len(), tone: .Dim }], 0, band, .None)
+        for (k, n) in words {
+            if k != at { continue }
+            let said = bare(lines[n])
+            t.wrap(said, [Span { start: 0, end: said.len(), tone: .Dim }], 0, band, .None)
+        }
         t.cols = cols
         for k in from..t.rows.len() { t.rows[k].indent = MEDIA_INDENT }
     }

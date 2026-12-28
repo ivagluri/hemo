@@ -43,6 +43,24 @@ test "copying gives back the text without wrapping or bands" {
     }
 }
 
+test "what a tool said about a picture goes under it, wherever the model put it" {
+    provide { std.sys.MemFs } {
+        let answer = "Here:\n\n![A corgi](/w/a.png)\n\nGood boy.\n\n*big model · 20 steps*"
+        let t = app.Transcript { cols: 60 }
+        let b = app.tool_block(hemo.Call { id: "x", name: "mcp__art__draw", args: "{}" }, "")
+        b.finish("mcp__art__draw", "{\"paths\": [\"/w/a.png\"]}\nAdd this:\nbig model · 20 steps", false, 1)
+        t.push(move b)
+        let from = t.rows.len()
+        t.push(app.Block { kind: .Answer, text: answer.clone() })
+        let rows: Vec<str> = []
+        for i in from..t.rows.len() { if !t.rows[i].text.is_empty() { rows.push(t.rows[i].text.clone()) } }
+        // The file is not there, so its row says so.
+        assert rows == ["Here:", "[Can't show /w/a.png]", "A corgi", "big model · 20 steps", "Good boy."]
+        // From anywhere else, the line stays where it is.
+        assert dump(of(.Answer, answer, 60)).ends_with("Good boy.\n0|\n0|big model · 20 steps\n")
+    }
+}
+
 test "a closed tool shows its last lines and opens on demand" {
     provide { std.sys.MemFs } {
         let t = app.Transcript {}

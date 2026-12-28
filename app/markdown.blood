@@ -77,6 +77,13 @@ pub fn Markdown.line(mut m: Markdown, raw: str) -> Option<Piece> {
     .Some(move p)
 }
 
+/// The address of the picture or video that a line shows, if that is all there is on it.
+fn picture_line(line: str) -> Option<str> {
+    let body = line.trim().clone()
+    if !body.starts_with("![") || !body.ends_with(")") { return .None }
+    match link_parts(body[1..body.len()]) { .Some(l) if l.end + 1 == body.len() && !l.url.is_empty() => .Some(l.url.clone()), _ => .None }
+}
+
 /// The length of a list marker with its space, such as `- ` or `12. `, or 0.
 fn marker_len(s: str) -> u64 {
     if s.starts_with("- ") || s.starts_with("* ") || s.starts_with("+ ") { return 2 }
