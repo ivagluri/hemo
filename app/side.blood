@@ -58,19 +58,21 @@ fn draw_side(s: State, mut v: ui.View<Msg>) {
         v.spacer("strip", .Fill, .Fixed(TOP))
         v.col("list", ui.Box { w: .Fixed(SIDE_W), h: .Fixed(s.view_h - TOP), style: v.style(ui.Style { clip_children: true }) }) { mut v =>
             let y = 0.0 - s.side_scroll
+            let marks: Vec<Mark> = []
             let rows = s.shelf.rows()
             for i in 0..rows.len() {
                 let r = rows[i]
                 let h = side_h(r)
-                if y + h > 0.0 && y < s.view_h { draw_side_row(s, r, y, s.hover == .Some(i), mut v) }
+                if y + h > 0.0 && y < s.view_h { draw_side_row(s, r, y, s.hover == .Some(i), mut v, mut marks) }
                 y += h
             }
+            draw_marks(marks, mut v)
             v.spacer("room", .Fill, .Fixed(1.0))
         }
     }
 }
 
-fn draw_side_row(s: State, r: SideRow, y: f32, hover: bool, mut v: ui.View<Msg>) {
+fn draw_side_row(s: State, r: SideRow, y: f32, hover: bool, mut v: ui.View<Msg>, mut marks: Vec<Mark>) {
     let put = SideText { y: y + 4.0, char_w: s.char_w * 12.0 / PT }
     let cols = ((SIDE_W - 58.0) / put.char_w).to_u64()
     let here = r.kind == .Chat && s.shelf.chats[r.at].id == s.page.id
@@ -78,27 +80,27 @@ fn draw_side_row(s: State, r: SideRow, y: f32, hover: bool, mut v: ui.View<Msg>)
         let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: 6.0, y, w: SIDE_W - 12.0, h: SIDE_LINE }, fill: if here { side_pick() } else { side_hover() } })
     }
     if s.renaming is .Some(n) && s.renamed_row(r) {
-        draw_rename(n, put, y, mut v)
+        draw_rename(s, n, put, y, mut v, mut marks)
         return
     }
     match r.kind {
         .NewChat => {
-            put.text(mut v, "+ New chat", 14.0, .Title)
-            put.text(mut v, keys("⌘N"), SIDE_W - (if std.os.target() is .Linux { 62.0 } else { 34.0 }), .Dim)
+            put.text(s, mut v, mut marks, "+ New chat", 14.0, .Title)
+            put.text(s, mut v, mut marks, keys("⌘N"), SIDE_W - (if std.os.target() is .Linux { 62.0 } else { 34.0 }), .Dim)
         }
-        .AddProject => put.text(mut v, "+ Add project", 14.0, .Dim)
-        .ChatsHead => put.text(mut v, "Chats", 14.0, .Head)
+        .AddProject => put.text(s, mut v, mut marks, "+ Add project", 14.0, .Dim)
+        .ChatsHead => put.text(s, mut v, mut marks, "Chats", 14.0, .Head)
         .ProjectHead => {
             let p: view Project = s.shelf.choices.projects[r.at]
-            put.text(mut v, "${if p.closed { "▸" } else { "▾" }} ${cut(p.name, cols)}", 14.0, .Head)
-            put.text(mut v, "+", SIDE_W - 26.0, if hover { .Title } else { .Dim })
+            put.text(s, mut v, mut marks, "${if p.closed { "▸" } else { "▾" }} ${cut(p.name, cols)}", 14.0, .Head)
+            put.text(s, mut v, mut marks, "+", SIDE_W - 26.0, if hover { .Title } else { .Dim })
         }
         .Chat => {
             let c: view Card = s.shelf.chats[r.at]
             let (mark, tone) = s.mark(c.id)
-            put.text(mut v, mark, 14.0, tone)
-            put.text(mut v, cut(c.title, cols), 28.0, if here { .Bold } else { .Text })
-            if hover { put.text(mut v, "⋯", SIDE_W - 26.0, .Dim) }
+            put.text(s, mut v, mut marks, mark, 14.0, tone)
+            put.text(s, mut v, mut marks, cut(c.title, cols), 28.0, if here { .Bold } else { .Text })
+            if hover { put.text(s, mut v, mut marks, "⋯", SIDE_W - 26.0, .Dim) }
         }
         .Gap => {}
     }
@@ -107,10 +109,9 @@ fn draw_side_row(s: State, r: SideRow, y: f32, hover: bool, mut v: ui.View<Msg>)
 @derive(Copy)
 struct SideText { y: f32, char_w: f32, size: f32 = 12.0, w: f32 = SIDE_W }
 
-fn SideText.text(p: SideText, mut v: ui.View<Msg>, text: str, x: f32, tone: Tone) {
+fn SideText.text(p: SideText, s: State, mut v: ui.View<Msg>, mut marks: Vec<Mark>, text: str, x: f32, tone: Tone) {
     if text.is_empty() { return }
-    let at = ui.Rect { x, y: p.y, w: p.w - x, h: p.size + 6.0 }
-    let _ = v.paint_text(text, ui.PaintText { at, color: ink(tone), font: ui.Font.sized(p.size, if tone is .Bold | .Head { MONO_BOLD } else { MONO }) })
+    s.write(mut v, mut marks, text, Pen { x, y: p.y, w: p.w - x, h: p.size + 6.0, char_w: p.char_w, size: p.size, tone, bold: tone is .Bold | .Head })
 }
 
 fn State.side_press(mut s: State, x: f32, y: f32, clicks: u32, menu: bool) {
@@ -170,14 +171,14 @@ fn rename_skip(box: Composer, cols: u64) -> u64 {
     if at > cols { at - cols } else { 0 }
 }
 
-fn draw_rename(r: Rename, put: SideText, y: f32, mut v: ui.View<Msg>) {
+fn draw_rename(s: State, r: Rename, put: SideText, y: f32, mut v: ui.View<Msg>, mut marks: Vec<Mark>) {
     let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: 24.0, y: y + 1.0, w: SIDE_W - 34.0, h: SIDE_LINE - 2.0 }, fill: ui.Color.from_rgb(0x000000u32, 1.0) })
     let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: 24.0, y: y + SIDE_LINE - 2.0, w: SIDE_W - 34.0, h: 1.0 }, fill: rule_color() })
-    draw_line(r.box, put, 28.0, SIDE_COLS, false, mut v)
+    draw_line(s, r.box, put, 28.0, SIDE_COLS, false, mut v, mut marks)
 }
 
 /// One line of text being edited, `cols` wide from `x`: its selection, the text and the caret. `secret` shows dots.
-fn draw_line(box: Composer, put: SideText, x: f32, cols: u64, secret: bool, mut v: ui.View<Msg>) {
+fn draw_line(s: State, box: Composer, put: SideText, x: f32, cols: u64, secret: bool, mut v: ui.View<Msg>, mut marks: Vec<Mark>) {
     let skip = rename_skip(box, cols)
     let (a, b) = box.selection()
     let left = std.num.clamp(text_cols(box.text[0..a]), skip, skip + cols) - skip
@@ -189,7 +190,7 @@ fn draw_line(box: Composer, put: SideText, x: f32, cols: u64, secret: bool, mut 
     while from < whole.len() && text_cols(whole[0..from]) < skip { from = glyph_at(whole, from).end }
     let to = from
     while to < whole.len() && text_cols(whole[from..to]) < cols { to = glyph_at(whole, to).end }
-    put.text(mut v, whole[from..to].clone(), x, .Bold)
+    put.text(s, mut v, mut marks, whole[from..to].clone(), x, .Bold)
     let caret = x + (text_cols(box.text[0..box.caret]) + text_cols(box.preedit) - skip).to_f32() * put.char_w
     let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: caret - 1.0, y: put.y - 1.0, w: 2.0, h: put.size + 6.0 }, fill: caret_color() })
 }
@@ -203,21 +204,23 @@ fn draw_picker(s: State, p: Picker, mut v: ui.View<Msg>) {
     v.col("over", ui.Box { h: .Fixed(s.log_h()), justify: .End }) { mut v =>
         v.col("picker", ui.Box { h: .Fixed(h), style: v.style(ui.Style { bg: .Some(picker_bg()), clip_children: true }) }) { mut v =>
             let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: 6.0, y: 0.0, w: s.view_w - 12.0, h: 1.0 }, fill: rule_color() })
+            let marks: Vec<Mark> = []
             let line = PickText { char_w: s.char_w, w: s.view_w }
             if p.slide {
-                draw_slide(p, line, mut v)
+                draw_slide(s, p, line, mut v, mut marks)
+                draw_marks(marks, mut v)
                 v.spacer("room", .Fill, .Fixed(1.0))
                 return
             }
             let typed = "${if p.slash { "/" } else { "" }}${p.text}${p.preedit}"
-            line.text(mut v, 0, 0, "${p.title}: ", .Head)
+            line.text(s, mut v, mut marks, 0, 0, "${p.title}: ", .Head)
             let x = text_cols(p.title) + 2
-            line.text(mut v, 0, x, typed, .Text)
+            line.text(s, mut v, mut marks, 0, x, typed, .Text)
             let caret = PAD + (x + text_cols(typed)).to_f32() * s.char_w
             let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: caret, y: PICK_PAD + 1.0, w: 2.0, h: LINE_H - 2.0 }, fill: caret_color() })
             if !p.naming {
                 let shown = p.shown()
-                if shown.is_empty() { line.text(mut v, 1, 2, "Nothing matches", .Dim) }
+                if shown.is_empty() { line.text(s, mut v, mut marks, 1, 2, "Nothing matches", .Dim) }
                 let wide: u64 = 0
                 for i in shown { wide = std.num.max(wide, text_cols(p.items[i].label)) }
                 let top = p.top()
@@ -226,14 +229,15 @@ fn draw_picker(s: State, p: Picker, mut v: ui.View<Msg>) {
                     let row = k - top + 1
                     if k == p.at {
                         let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: 6.0, y: PICK_PAD + row.to_f32() * LINE_H, w: s.view_w - 12.0, h: LINE_H }, fill: side_pick() })
-                        line.text(mut v, row, 0, "›", .Title)
+                        line.text(s, mut v, mut marks, row, 0, "›", .Title)
                     }
-                    line.text(mut v, row, 2, it.label, if k == p.at { .Bold } else { .Text })
+                    line.text(s, mut v, mut marks, row, 2, it.label, if k == p.at { .Bold } else { .Text })
                     let from = std.num.min(wide, 60) + 5
                     let cols = ((s.view_w - PAD * 2.0) / s.char_w).to_u64()
-                    if cols > from + 1 { line.text(mut v, row, from, cut(it.detail, cols - from), .Dim) }
+                    if cols > from + 1 { line.text(s, mut v, mut marks, row, from, cut(it.detail, cols - from), .Dim) }
                 }
             }
+            draw_marks(marks, mut v)
             v.spacer("room", .Fill, .Fixed(1.0))
         }
     }
@@ -242,25 +246,24 @@ fn draw_picker(s: State, p: Picker, mut v: ui.View<Msg>) {
 @derive(Copy)
 struct PickText { char_w: f32, w: f32 }
 
-fn PickText.text(p: PickText, mut v: ui.View<Msg>, row: u64, col: u64, text: str, tone: Tone) {
-    let at = ui.Rect { x: PAD + col.to_f32() * p.char_w, y: PICK_PAD + row.to_f32() * LINE_H, w: p.w, h: LINE_H }
-    let _ = v.paint_text(text, ui.PaintText { at, color: ink(tone), font: font(tone is .Bold | .Head | .Title) })
+fn PickText.text(p: PickText, s: State, mut v: ui.View<Msg>, mut marks: Vec<Mark>, row: u64, col: u64, text: str, tone: Tone) {
+    s.write(mut v, mut marks, text, Pen { x: PAD + col.to_f32() * p.char_w, y: PICK_PAD + row.to_f32() * LINE_H, w: p.w, h: LINE_H, char_w: p.char_w, tone, bold: tone is .Bold | .Head | .Title })
 }
 
 /// Columns each stop of a slider takes.
 priv const STOP_COLS: u64 = 6
 
 /// A slider: what it is for, what the stop under the pointer means, the line and its stops.
-fn draw_slide(p: Picker, line: PickText, mut v: ui.View<Msg>) {
-    line.text(mut v, 0, 0, p.title, .Title)
-    line.text(mut v, 1, 0, p.text, .Dim)
-    if p.at < p.items.len() { line.text(mut v, 3, 0, p.items[p.at].detail, .Bold) }
+fn draw_slide(s: State, p: Picker, line: PickText, mut v: ui.View<Msg>, mut marks: Vec<Mark>) {
+    line.text(s, mut v, mut marks, 0, 0, p.title, .Title)
+    line.text(s, mut v, mut marks, 1, 0, p.text, .Dim)
+    if p.at < p.items.len() { line.text(s, mut v, mut marks, 3, 0, p.items[p.at].detail, .Bold) }
     let rule = ""
     for k in 0..p.items.len() * STOP_COLS { rule.push(if k == p.at * STOP_COLS + 2 { "▲" } else { "─" }) }
-    line.text(mut v, 4, 0, rule, .Comment)
-    line.text(mut v, 4, p.at * STOP_COLS + 2, "▲", .Title)
-    for i in 0..p.items.len() { line.text(mut v, 5, i * STOP_COLS + 1, p.items[i].label, if i == p.at { .Bold } else { .Dim }) }
-    line.text(mut v, 7, 0, "←/→ to adjust  ·  enter to apply  ·  esc to cancel", .Dim)
+    line.text(s, mut v, mut marks, 4, 0, rule, .Comment)
+    line.text(s, mut v, mut marks, 4, p.at * STOP_COLS + 2, "▲", .Title)
+    for i in 0..p.items.len() { line.text(s, mut v, mut marks, 5, i * STOP_COLS + 1, p.items[i].label, if i == p.at { .Bold } else { .Dim }) }
+    line.text(s, mut v, mut marks, 7, 0, "←/→ to adjust  ·  enter to apply  ·  esc to cancel", .Dim)
 }
 
 /// A click along the slider chooses the stop there.

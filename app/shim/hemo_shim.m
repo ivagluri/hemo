@@ -375,3 +375,9 @@ uint32_t hemo_copy_picture(const uint8_t *path, size_t len) {
     [NSPasteboard.generalPasteboard clearContents];
     return [NSPasteboard.generalPasteboard writeObjects:@[ image ]];
 }
+
+// Only for Linux: macOS draws emoji as text.
+uint32_t hemo_emoji(const uint8_t *text, size_t len, uint32_t side, uint8_t *out, size_t cap) {
+    (void)text; (void)len; (void)side; (void)out; (void)cap;
+    return 0;
+}

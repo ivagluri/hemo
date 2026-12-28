@@ -428,18 +428,15 @@ fn Transcript.lay_media(mut t: Transcript, url: str, band: Band) needs { std.sys
         t.lay_plain("[Can't show $url]", .Removed, band, .None, 1)
         return
     }
-    // Nothing plays a video on Linux yet, so there it is a file that opens in the person's player.
-    if std.os.target() is .Linux && is_video(path) {
-        let st: Option<std.sys.Stat> = try std.sys.Fs.stat(path)
-        if st is .Some(x) && x.kind is .File {
-            t.lay_file(path, "", x.len, band)
-            return
-        }
-    }
     let id = t.media.len()
     for k in 0..t.media.len() { if t.media[k].path == path { id = k } }
     if id == t.media.len() { t.media.push(measure(path)) }
     let m: view Media = t.media[id]
+    if m.kind == .File && is_video(path) {
+        let st: Option<std.sys.Stat> = try std.sys.Fs.stat(path)
+        t.lay_file(path, "", match st { .Some(x) => x.len, .None => 0 }, band)
+        return
+    }
     if m.kind == .Missing {
         t.lay_plain("[Can't show $path]", .Removed, band, .None, 1)
         return

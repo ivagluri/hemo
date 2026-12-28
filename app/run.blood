@@ -228,6 +228,11 @@ fn start(o: Options) -> u8
     if !sh.is_open() { return 2 }
     defer sh.close()
     if !sh.font(MONO, family(), 0) || !sh.font(MONO_BOLD, family(), 3) { return 3 }
+    // Without a font for them, Chinese, Japanese and Korean are drawn with the font for everything else.
+    if std.os.target() is .Linux && !(sh.font(WIDE, WIDE_FAMILY, 0) && sh.font(WIDE_BOLD, WIDE_FAMILY, 3)) {
+        let _ = sh.font(WIDE, family(), 0)
+        let _ = sh.font(WIDE_BOLD, family(), 3)
+    }
     Shim.keys_install()
     let char_w = sh.measure_text("MMMMMMMMMMMMMMMMMMMM", PT, MONO, "") / 20.0
     let found = look(o)
@@ -235,8 +240,8 @@ fn start(o: Options) -> u8
     let slot = ui.ExternalSlot.new(1)
     let s = State {
         page: Page { key: 0 }, shelf: found.shelf.clone(), settings: found.settings.clone(), env: found.env.clone(), keys: found.keys.clone(), start_folder: found.folder.clone()
-        char_w, images: Map.new(), home: b.home.clone()
-        film_image: match slot { .Some(x) => ui.ImageId.external(x), .None => ui.ImageId.none() }
+        char_w, images: Map.new(), emoji: Map.new(), home: b.home.clone()
+        film_image: match slot { .Some(x) => if std.os.target() is .Linux { ui.ImageId.none() } else { ui.ImageId.external(x) }, .None => ui.ImageId.none() }
     }
     let first = s.fresh("")
     s.show(move first)
@@ -612,6 +617,7 @@ fn window_loop(mut sh: ui.Window, mut s: State, b: Boot, mut script: Script, job
             }
         }
         s.tend_film(seen, wants.media, mut pixels, mut sh, slot, mut w)
+        if s.tend_emoji(mut sh) { w.invalidate() }
         if s.log_stale {
             s.log_stale = false
             s.page.log.lay(0)
@@ -666,7 +672,8 @@ fn State.tend_film(mut s: State, seen: Vec<u64>, clicked: Option<u64>, mut pixel
         if want is .Some(id) {
             let size = Shim.video_open(s.page.log.media[id].path, 1280, (MEDIA_H * 2.0).to_u32())
             if size == 0 {
-                s.page.log.media[id].kind = .Missing
+                // Without GStreamer or its decoder, a video on Linux is a file that opens in the person's player.
+                s.page.log.media[id].kind = if std.os.target() is .Linux { .File } else { .Missing }
                 s.log_stale = true
             } else {
                 let f = Film { media: id, w: size >> 32, h: size & 0xffffffff }
@@ -687,7 +694,14 @@ fn State.tend_film(mut s: State, seen: Vec<u64>, clicked: Option<u64>, mut pixel
     }
     let n = f.w * f.h * 4
     if (f.playing || !f.shown) && Shim.video_frame(mut pixels.items.slice_mut(0, n)) == 1 {
-        if sh.upload_external(x, pixels, f.w, f.h, ui.PixelOrder.Bgra8) { f.shown = true }
+        // On Linux the toolkit has no outside textures, and frames come as RGBA to be pictures like any other.
+        if std.os.target() is .Linux {
+            let next = sh.replace_image(s.film_image, pixels, f.w, f.h)
+            if !next.is_none() {
+                s.film_image = next
+                f.shown = true
+            }
+        } else if sh.upload_external(x, pixels, f.w, f.h, ui.PixelOrder.Bgra8) { f.shown = true }
         w.invalidate()
     }
     s.film = .Some(f)

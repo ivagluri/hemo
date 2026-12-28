@@ -173,9 +173,7 @@ test "a line that only links to a video on this computer is the video" {
         std.sys.Fs.make_dir_all("/w")?
         std.sys.write_text("/w/a.mp4", "x")?
         let t = of(.Answer, "[A corgi](</w/a.mp4>)\n[A corgi](https://x.test/a.mp4)\nSee [it](/w/a.mp4)", 80)
-        // On Linux it does not play in place yet, so it is a file to open.
-        let linux = std.os.target() is .Linux
-        assert t.rows[0].action == (if linux { app.Action.File(0) } else { app.Action.Media(0) }) && t.rows[1].text == "A corgi" && t.media.len() == 1
+        assert t.rows[0].action == .Media(0) && t.rows[1].text == "A corgi" && t.media.len() == 1
         assert dump(t).ends_with("0|A corgi (https://x.test/a.mp4)\n0|See it (/w/a.mp4)\n")
     }
 }

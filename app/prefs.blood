@@ -308,6 +308,7 @@ fn State.pref_press(mut s: State, x: f32, y: f32, clicks: u32, shift: bool) {
 fn draw_prefs(s: State, p: Prefs, mut v: ui.View<Msg>) {
     v.col("prefs", ui.Box { h: .Fixed(s.view_h - TOP), style: v.style(ui.Style { clip_children: true }) }) { mut v =>
         let rows = p.rows(s.settings, s.pref_cols())
+        let marks: Vec<Mark> = []
         for r in 0..rows.len() {
             let y = r.to_f32() * PREF_LINE - p.scroll
             if y + PREF_LINE < 0.0 || y > s.view_h { continue }
@@ -323,11 +324,12 @@ fn draw_prefs(s: State, p: Prefs, mut v: ui.View<Msg>) {
                 }
                 let put = SideText { y: y + 3.0, char_w: s.char_w, size: PT, w: s.view_w }
                 let bad: Option<str> = if p.refused is .Some(r) && c.stop is .Some(st) && r.0 == st { .Some(r.1.clone()) } else { .None }
-                if on && field { draw_line(p.box, put, x, c.cols, p.focus is .Key, mut v) } else if bad is .Some(t) { put.text(mut v, cut(if c.stop is .Some(.Key) { "•".repeat(text_cols(t)) } else { t }, c.cols), x, .Removed) } else {
-                    put.text(mut v, if field { cut(c.text, c.cols) } else { c.text.clone() }, x, c.tone)
+                if on && field { draw_line(s, p.box, put, x, c.cols, p.focus is .Key, mut v, mut marks) } else if bad is .Some(t) { put.text(s, mut v, mut marks, cut(if c.stop is .Some(.Key) { "•".repeat(text_cols(t)) } else { t }, c.cols), x, .Removed) } else {
+                    put.text(s, mut v, mut marks, if field { cut(c.text, c.cols) } else { c.text.clone() }, x, c.tone)
                 }
             }
         }
+        draw_marks(marks, mut v)
         v.spacer("room", .Fill, .Fixed(1.0))
     }
 }

@@ -1,7 +1,7 @@
 """One chat: replies, tools, asking, stopping, the message box, files. usage: window.py PATH_TO_APP [KEEP_DIR]"""
 import difflib, json, os
 
-from harness import MAC, ROOT, SHOTS, T, asked, done, dump, play, settings
+from harness import ROOT, SHOTS, T, asked, done, dump, play, settings
 
 
 try:
@@ -103,23 +103,22 @@ try:
     assert [p["type"] for p in first] == ["text", "image_url"] and clip in first[0]["text"], str(first)[:400]
     assert first[1]["image_url"]["url"].startswith("data:image/") and [p["type"] for p in alone] == ["image_url"]
 
-    # Pasting: a screenshot, a picture an app gives as TIFF, and a file copied in the Finder are attached. Not on Linux yet.
-    if MAC:
-        d = play([
-            f"board p {pic}", "key v cmd", "sleep 100", f"board t {pic}", "key v cmd", "sleep 100", f"board fs {clip}", "key v cmd", "sleep 100", dump("three"), f"shot {SHOTS}/10-pasted.png",
-            "type what are these", "key enter", "wait", dump("sent"),
-            # Text wins over a picture of it, and only a message takes files.
-            "type words", "key a cmd", "key x cmd", "sleep 50", f"board ps {pic}", "key v cmd", "sleep 100", dump("text"), "key a cmd", "key backspace",
-            f"board p {pic}", "key , cmd", "sleep 50", "key enter", "sleep 100", "key a cmd", "key v cmd", "sleep 100", dump("field"), "key z cmd", "key escape", "sleep 50", "key escape", "sleep 50", dump("settings"),
-            "menuat 60 690", "choose Paste", "sleep 100", dump("menu"),
-        ], "--folder", T + "/work")
-        assert d["three"][0]["attached"] == "3" and d["three"][0]["box"] == "", d["three"][0]
-        parts = [m for m in asked()[-1] if m["role"] == "user"][-1]["content"]
-        assert [p["type"] for p in parts] == ["text", "image_url", "image_url"] and clip in parts[0]["text"], str(parts)[:300]
-        assert all(p["image_url"]["url"].startswith("data:image/png") for p in parts[1:])
-        assert d["text"][0]["box"] == "words" and d["text"][0]["attached"] == "0", d["text"][0]
-        assert d["field"][0]["prefs"].endswith("typing: words"), d["field"][0]
-        assert d["settings"][0]["attached"] == "0" and d["menu"][0]["attached"] == "1", (d["settings"][0], d["menu"][0])
+    # Pasting: a screenshot, a picture an app gives as TIFF, and a file copied in the Finder are attached.
+    d = play([
+        f"board p {pic}", "key v cmd", "sleep 100", f"board t {pic}", "key v cmd", "sleep 100", f"board fs {clip}", "key v cmd", "sleep 100", dump("three"), f"shot {SHOTS}/10-pasted.png",
+        "type what are these", "key enter", "wait", dump("sent"),
+        # Text wins over a picture of it, and only a message takes files.
+        "type words", "key a cmd", "key x cmd", "sleep 50", f"board ps {pic}", "key v cmd", "sleep 100", dump("text"), "key a cmd", "key backspace",
+        f"board p {pic}", "key , cmd", "sleep 50", "key enter", "sleep 100", "key a cmd", "key v cmd", "sleep 100", dump("field"), "key z cmd", "key escape", "sleep 50", "key escape", "sleep 50", dump("settings"),
+        "menuat 60 690", "choose Paste", "sleep 100", dump("menu"),
+    ], "--folder", T + "/work")
+    assert d["three"][0]["attached"] == "3" and d["three"][0]["box"] == "", d["three"][0]
+    parts = [m for m in asked()[-1] if m["role"] == "user"][-1]["content"]
+    assert [p["type"] for p in parts] == ["text", "image_url", "image_url"] and clip in parts[0]["text"], str(parts)[:300]
+    assert all(p["image_url"]["url"].startswith("data:image/png") for p in parts[1:])
+    assert d["text"][0]["box"] == "words" and d["text"][0]["attached"] == "0", d["text"][0]
+    assert d["field"][0]["prefs"].endswith("typing: words"), d["field"][0]
+    assert d["settings"][0]["attached"] == "0" and d["menu"][0]["attached"] == "1", (d["settings"][0], d["menu"][0])
 
     # Selecting in the chat copies.
     d = play(["type hello", "key enter", "wait", "sleep 100", "drag 16 80 300 90", dump("copy")], "--folder", T + "/work")

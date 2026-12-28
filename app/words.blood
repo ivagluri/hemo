@@ -1,0 +1,222 @@
+/// Text with characters that the one font of a window lacks. macOS finds other fonts for them by itself. Blood's
+/// toolkit does not on Linux, so there Chinese, Japanese and Korean get a font of their own, and emoji are pictures.
+namespace app
+
+priv const WIDE: u8 = 18
+priv const WIDE_BOLD: u8 = 19
+/// Emoji kept as pictures. The toolkit has room for 256, and the chat's own pictures need some.
+priv const MOST_EMOJI: u64 = 150
+
+@derive(Copy, Eq)
+enum Drawn { Plain, Wide, Emoji }
+
+/// Where one line of text goes in its group.
+@derive(Copy)
+struct Pen { x: f32, y: f32, w: f32, h: f32, char_w: f32, size: f32 = PT, bold: bool = false, tone: Tone = .Text }
+
+/// An emoji to put over the space left for it.
+@derive(Copy)
+struct Mark { x: f32, y: f32, side: f32, image: ui.ImageId }
+
+/// Whether this text can hold anything but plain characters: cheap, and most can't.
+fn is_plain(text: str) -> bool {
+    if !(std.os.target() is .Linux) { return true }
+    for i in 0..text.len() { if text.byte(i) >= 0xe1 { return false } }
+    true
+}
+
+fn first_scalar(g: str) -> u32 {
+    let a = g.byte(0).to_u32()
+    if a < 0x80 { return a }
+    let n: u64 = if a >= 0xf0 { 3 } else if a >= 0xe0 { 2 } else { 1 }
+    let c = if a >= 0xf0 { a & 0x07 } else if a >= 0xe0 { a & 0x0f } else { a & 0x1f }
+    for i in 1..=n { if i < g.len() { c = (c << 6) | (g.byte(i).to_u32() & 0x3f) } }
+    c
+}
+
+fn drawn_as(g: str, cols: u64) -> Drawn {
+    let c = first_scalar(g)
+    if (c >= 0x1100 && c <= 0x11ff) || (c >= 0x2e80 && c <= 0xd7ff) || (c >= 0xf900 && c <= 0xfaff) || (c >= 0xfe30 && c <= 0xfe6f) || (c >= 0xff00 && c <= 0xffef) || (c >= 0x20000 && c <= 0x3ffff) { return .Wide }
+    if cols == 2 { .Emoji } else { .Plain }
+}
+
+/// The font for a label drawn whole, which can't mix two.
+fn face_for(text: str, bold: bool) -> u8 {
+    if !is_plain(text) {
+        let at: u64 = 0
+        while at < text.len() {
+            let g = glyph_at(text, at)
+            if drawn_as(text[at..g.end], g.cols) is .Wide { return if bold { WIDE_BOLD } else { WIDE } }
+            at = g.end
+        }
+    }
+    if bold { MONO_BOLD } else { MONO }
+}
+
+/// Draws one line on the open group. Emoji go into `marks`, for `draw_marks` once all the group's text is drawn.
+fn State.write(s: State, mut v: ui.View<Msg>, mut marks: Vec<Mark>, text: str, p: Pen) {
+    let color = ink(p.tone)
+    let face = if p.bold { MONO_BOLD } else { MONO }
+    if is_plain(text) {
+        let _ = v.paint_text(text, ui.PaintText { at: ui.Rect { x: p.x, y: p.y, w: p.w, h: p.h }, color, font: ui.Font.sized(p.size, face) })
+        return
+    }
+    let x = p.x
+    let from: u64 = 0
+    let at: u64 = 0
+    let run: u64 = 0
+    while at <= text.len() {
+        let done = at == text.len()
+        let g = if done { Glyph { end: at + 1, cols: 0 } } else { glyph_at(text, at) }
+        let kind = if done { Drawn.Wide } else { drawn_as(text[at..g.end], g.cols) }
+        let image: Option<ui.ImageId> = if kind is .Emoji { s.emoji_image(text[at..g.end]) } else { .None }
+        if !done && (kind is .Plain || (kind is .Emoji && image is .None)) {
+            run += g.cols
+            at = g.end
+            continue
+        }
+        if from < at {
+            let part: view str = text[from..at]
+            let _ = v.paint_text(part, ui.PaintText { at: ui.Rect { x, y: p.y, w: p.w, h: p.h }, color, font: ui.Font.sized(p.size, face) })
+            x += run.to_f32() * p.char_w
+            run = 0
+        }
+        if done { break }
+        let w = g.cols.to_f32() * p.char_w
+        if image is .Some(img) {
+            let side = p.size + 2.0
+            marks.push(Mark { x: x + (w - side) / 2.0, y: p.y + (p.h - side) / 2.0, side, image: img })
+        } else {
+            // These are as wide as the text is high, a little less than two columns, so each is set in the middle.
+            let part: view str = text[at..g.end]
+            let own = if g.cols == 2 { p.size } else { p.size / 2.0 }
+            let _ = v.paint_text(part, ui.PaintText { at: ui.Rect { x: x + (w - own) / 2.0, y: p.y, w: p.size * 2.0, h: p.h }, color, font: ui.Font.sized(p.size, if p.bold { WIDE_BOLD } else { WIDE }) })
+        }
+        x += w
+        at = g.end
+        from = at
+    }
+}
+
+/// Puts the emoji in place, from the top down. One cut off at the top is left out.
+fn draw_marks(marks: [Mark], mut v: ui.View<Msg>) {
+    let i: u64 = 0
+    let below: f32 = 0.0
+    while i < marks.len() {
+        let y = marks[i].y
+        let h = marks[i].side
+        let end = i
+        while end < marks.len() && marks[end].y == y { end += 1 }
+        if y >= below {
+            v.spacer("over$i", .Fixed(1.0), .Fixed(y - below))
+            v.row("emoji$i", ui.Box { h: .Fixed(h) }) { mut v =>
+                let x: f32 = 0.0
+                for k in i..end {
+                    let m = marks[k]
+                    if m.x < x { continue }
+                    v.spacer("to$k", .Fixed(m.x - x), .Fixed(1.0))
+                    v.image("at$k", ui.Size { w: h, h }, m.image)
+                    x = m.x + h
+                }
+            }
+            below = y + h
+        }
+        i = end
+    }
+}
+
+fn State.emoji_image(s: State, g: str) -> Option<ui.ImageId> {
+    let got = s.emoji.lookup(g)
+    if got is .Some(img) && !img.is_none() { .Some(img) } else { .None }
+}
+
+/// A line of the interface that centers or moves with what is beside it, in pieces.
+fn State.label(s: State, mut v: ui.View<Msg>, key: str, text: str, size: f32, tone: Tone) {
+    let st = ui.Style { font: ui.Font.sized(size, face_for(text, false)), color: .Some(ink(tone)) }
+    if is_plain(text) {
+        v.text(key, text, v.style(st))
+        return
+    }
+    v.row(key, ui.Box { w: .Hug, align: .Center }) { mut v =>
+        let from: u64 = 0
+        let at: u64 = 0
+        while at < text.len() {
+            let g = glyph_at(text, at)
+            if drawn_as(text[at..g.end], g.cols) is .Emoji && s.emoji_image(text[at..g.end]) is .Some(img) {
+                if from < at { v.text("t$from", text[from..at], v.style(st)) }
+                v.image("e$at", ui.Size { w: size + 2.0, h: size + 2.0 }, img)
+                from = g.end
+            }
+            at = g.end
+        }
+        if from < at { v.text("t$from", text[from..at], v.style(st)) }
+    }
+}
+
+fn find_emoji(text: str, mut out: Vec<str>) {
+    if is_plain(text) { return }
+    let at: u64 = 0
+    while at < text.len() {
+        let g = glyph_at(text, at)
+        if g.end > at + 1 && drawn_as(text[at..g.end], g.cols) is .Emoji {
+            let e = text[at..g.end].clone()
+            if !out.contains(e) { out.push(e) }
+        }
+        at = g.end
+    }
+}
+
+/// Every emoji that the next frame may show.
+fn State.emoji_in_view(s: State) -> Vec<str> {
+    let out: Vec<str> = []
+    if !(std.os.target() is .Linux) { return out }
+    find_emoji(s.page.title, mut out)
+    find_emoji(s.notice, mut out)
+    find_emoji(s.page.folder, mut out)
+    find_emoji(s.shown_text(), mut out)
+    for c in s.shelf.chats { find_emoji(c.title, mut out) }
+    for p in s.shelf.choices.projects { find_emoji(p.name, mut out) }
+    if s.renaming is .Some(r) { find_emoji(r.box.text, mut out) }
+    if s.picker is .Some(p) {
+        find_emoji("${p.title}${p.text}${p.preedit}", mut out)
+        for i in p.shown() { find_emoji("${p.items[i].label} ${p.items[i].detail}", mut out) }
+    }
+    if s.prefs is .Some(p) {
+        find_emoji(p.box.text, mut out)
+        for row in p.rows(s.settings, s.pref_cols()) { for c in row { find_emoji(c.text, mut out) } }
+    }
+    if !s.page.log.rows.is_empty() {
+        for i in s.page.log.row_at(s.page.scroll)..s.page.log.rows.len() {
+            if s.page.log.tops[i] > s.page.scroll + s.log_h() { break }
+            find_emoji(s.page.log.rows[i].text, mut out)
+        }
+    }
+    out
+}
+
+/// Makes the pictures of emoji that came into view. Returns whether there were any.
+fn State.tend_emoji(mut s: State, mut sh: ui.Window) -> bool needs { ui.WindowHost, Shim } {
+    let seen = s.emoji_in_view()
+    let any = false
+    for e in seen {
+        if s.emoji.contains(e) { continue }
+        if s.emoji.len() >= MOST_EMOJI {
+            let old: Vec<str> = []
+            for (k, _) in s.emoji.entries() { if !seen.contains(k) { old.push(k.clone()) } }
+            for k in old { if s.emoji.remove(k) is .Some(img) { sh.release_image(img) } }
+            // More on one screen than there is room for: the rest stay as the font has them.
+            if s.emoji.len() >= MOST_EMOJI { return any }
+        }
+        // Twice the largest size they are shown at.
+        let pixels: Vec<u8> = Vec.filled(32 * 32 * 4, 0)
+        let ok = draw_emoji(e, 32, mut pixels)
+        s.emoji.insert(e.clone(), if ok { sh.upload_image(pixels, 32, 32) } else { ui.ImageId.none() })
+        any = true
+    }
+    any
+}
+
+fn draw_emoji(e: str, side: u32, mut out: Vec<u8>) -> bool needs { Shim } {
+    let n = out.len()
+    std.os.target() is .Linux && Shim.emoji(e, side, mut out.items.slice_mut(0, n)) == 1
+}

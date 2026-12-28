@@ -18,6 +18,9 @@ pub const MEDIA_INDENT: u64 = 4
 /// The monospaced font everything is drawn in.
 pub fn family() -> str { if std.os.target() is .Linux { "DejaVu Sans Mono" } else { "Menlo" } }
 
+/// The font for Chinese, Japanese and Korean on Linux, from Debian's `fonts-noto-cjk`.
+pub const WIDE_FAMILY: str = "Noto Sans Mono CJK JP"
+
 /// Text that names shortcuts, written with the Mac's signs, as this system calls them.
 pub fn keys(text: str) -> str { if std.os.target() is .Linux { text.replace("⇧⌘⌫", "Ctrl+Shift+Backspace").replace("⌘", "Ctrl+") } else { text.clone() } }
 

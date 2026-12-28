@@ -1,5 +1,5 @@
-// What Blood's toolkit lacks, on Linux. Main thread only. Not here yet: video, file drops, and pictures on the
-// clipboard. There are no system shortcuts to run.
+// What Blood's toolkit lacks, on Linux: menus, the folder chooser, Trash and opening files. Main thread only. Drops and
+// the clipboard are in hemo_x11_linux.c, videos and emoji in hemo_media_linux.c. There are no system shortcuts to run.
 #include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -11,17 +11,6 @@
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
-
-uint64_t hemo_video_open(const uint8_t *path, size_t len, uint32_t max_w, uint32_t max_h) { (void)path; (void)len; (void)max_w; (void)max_h; return 0; }
-void hemo_video_play(uint32_t on) { (void)on; }
-uint32_t hemo_video_frame(uint8_t *out, size_t cap) { (void)out; (void)cap; return 0; }
-
-void hemo_drops_install(uint64_t host) { (void)host; }
-uint32_t hemo_drops_take(uint8_t *out, size_t cap) { (void)out; (void)cap; return 0; }
-uint32_t hemo_drops_test(const uint8_t *path, size_t len) { (void)path; (void)len; return 0; }
-uint32_t hemo_paste(void) { return 0; }
-uint32_t hemo_paste_test(const uint8_t *what, size_t what_len, const uint8_t *path, size_t len) { (void)what; (void)what_len; (void)path; (void)len; return 0; }
-uint32_t hemo_copy_picture(const uint8_t *path, size_t len) { (void)path; (void)len; return 0; }
 
 uint32_t hemo_menu_test(const uint8_t *lines, size_t len, uint8_t *out, size_t cap) { (void)lines; (void)len; (void)out; (void)cap; return 0; }
 

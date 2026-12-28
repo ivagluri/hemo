@@ -1,0 +1,14 @@
+namespace app.words_tests
+
+test "Chinese, Japanese and Korean get their own font, and emoji are pictures" {
+    for (text, kind) in [("a", app.Drawn.Plain), ("é", .Plain), ("─", .Plain), ("▸", .Plain), ("日", .Wide), ("한", .Wide), ("。", .Wide), ("ｱ", .Wide), ("𠮷", .Wide), ("😀", .Emoji), ("✅", .Emoji), ("❤️", .Emoji), ("🇯🇵", .Emoji), ("👩‍👩‍👧", .Emoji)] {
+        let g = app.glyph_at(text, 0)
+        assert g.end == text.len() && app.drawn_as(text, g.cols) == kind
+    }
+}
+
+test "every emoji in a line is found once" {
+    let out: Vec<str> = []
+    app.find_emoji("plain 日本 😀 and 👍🏽, 😀 ─ ✅", mut out)
+    assert out == (if std.os.target() is .Linux { ["😀", "👍🏽", "✅"] } else { Vec<str>.new() })
+}

@@ -5,6 +5,7 @@ extern service Shim {
     fn video_open(path: [u8], max_w: u32, max_h: u32) -> u64 = "hemo_video_open"
     fn video_play(on: u32) = "hemo_video_play"
     fn video_frame(mut out: [u8]) -> u32 = "hemo_video_frame"
+    fn emoji(text: [u8], side: u32, mut out: [u8]) -> u32 = "hemo_emoji"
     fn drops_install(host: u64) = "hemo_drops_install"
     fn drops_take(mut out: [u8]) -> u32 = "hemo_drops_take"
     fn drops_test(path: [u8]) -> u32 = "hemo_drops_test"
@@ -156,6 +157,8 @@ pub struct State {
     drag: Drag = .None
     wants: Wants = Wants {}
     images: Map<u64, ui.ImageId>
+    /// Emoji as pictures, on Linux. None for one that no font has.
+    emoji: Map<str, ui.ImageId>
     /// The pictures belong to a page that is no longer shown.
     images_stale: bool = false
     film: Option<Film> = .None
@@ -279,14 +282,15 @@ fn draw_row(s: State, i: u64, mut v: ui.View<Msg>) {
         let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x, y: 0.0, w, h: row.h }, fill: selection_color() })
     }
     let col: f32 = 0.0
+    let marks: Vec<Mark> = []
     for sp in row.spans {
         let part: view str = row.text[sp.start..sp.end]
         let cols = text_cols(part).to_f32()
-        let at = ui.Rect { x: left + col * s.char_w, y: 0.0, w: cols * s.char_w + 6.0, h: LINE_H }
-        let _ = v.paint_text(part, ui.PaintText { at, color: ink(sp.tone), font: font(sp.tone is .Bold | .Head | .Title) })
+        s.write(mut v, mut marks, part, Pen { x: left + col * s.char_w, y: 0.0, w: cols * s.char_w + 6.0, h: LINE_H, char_w: s.char_w, tone: sp.tone, bold: sp.tone is .Bold | .Head | .Title })
         if sp.tone is .Struck { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: left + col * s.char_w, y: LINE_H / 2.0, w: cols * s.char_w, h: 1.0 }, fill: ink(.Struck) }) }
         col += cols
     }
+    draw_marks(marks, mut v)
 }
 
 fn draw_media(s: State, id: u64, mut v: ui.View<Msg>) {
@@ -306,7 +310,12 @@ fn draw_media(s: State, id: u64, mut v: ui.View<Msg>) {
             let playing = match f { .Some(x) => on && x.playing, .None => false }
             if !playing {
                 v.col("cover", ui.Box { w: .Fixed(w), h: .Fixed(h), align: .Center, justify: .Center }) { mut v =>
-                    v.system_symbol("play", "play.circle.fill", 56.0, 44.0, 2, ui.IconTint.Color { color: ui.Color.from_rgb(0xffffffu32, 0.9) })
+                    if std.os.target() is .Linux {
+                        // The toolkit has no symbols there.
+                        v.col("disc", ui.Box { w: .Fixed(56.0), h: .Fixed(56.0), align: .Center, justify: .Center, style: v.style(ui.Style { radius: 28.0, bg: .Some(ui.Color.from_rgb(0xffffffu32, 0.9)) }) }) { mut v =>
+                            v.text("play", "▶", v.style(ui.Style { font: ui.Font.sized(28.0, MONO), color: .Some(ui.Color.from_rgb(0x111112u32, 1.0)) }))
+                        }
+                    } else { v.system_symbol("play", "play.circle.fill", 56.0, 44.0, 2, ui.IconTint.Color { color: ui.Color.from_rgb(0xffffffu32, 0.9) }) }
                 }
             }
         }
@@ -315,7 +324,7 @@ fn draw_media(s: State, id: u64, mut v: ui.View<Msg>) {
 
 fn button(mut v: ui.View<Msg>, key: str, label: str, color: ui.Color, move msg: Msg) {
     let st = v.style(ui.Style {
-        font: ui.Font.sized(PT, MONO_BOLD), radius: 5.0, pad: ui.Insets.xy(12.0, 4.0), border_w: 1.0
+        font: ui.Font.sized(PT, face_for(label, true)), radius: 5.0, pad: ui.Insets.xy(12.0, 4.0), border_w: 1.0
         color: .Some(color), border: .Some(color), hover_bg: .Some(ui.Color.from_rgb(0x4a3d1au32, 1.0))
     })
     v.button_styled(key, label, st, move msg)
@@ -353,7 +362,7 @@ fn draw_main(s: State, mut v: ui.View<Msg>) {
     let log_h = s.log_h()
     v.col("main", ui.Box { w: .Fixed(s.view_w), h: .Fill }) { mut v =>
         v.row("top", ui.Box { h: .Fixed(TOP), align: .Center, justify: .Center }) { mut v =>
-            v.text("title", if s.prefs is .Some(_) { "Settings" } else if s.editing() { "System prompt" } else { s.page.title.clone() }, v.style(small(.Dim)))
+            s.label(mut v, "title", if s.prefs is .Some(_) { "Settings" } else if s.editing() { "System prompt" } else { s.page.title.clone() }, 11.5, .Dim)
         }
         if s.prefs is .Some(p) {
             draw_prefs(s, p, mut v)
@@ -455,15 +464,16 @@ fn draw_box(s: State, mut v: ui.View<Msg>) {
                 let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: x - 1.0, y: y + 1.0, w: 2.0, h: LINE_H - 2.0 }, fill: caret_color() })
             }
         }
+        let marks: Vec<Mark> = []
         for k in s.page.box_top..std.num.min(s.page.box_top + s.box_lines(), lines.len()) {
             let y = BOX_PAD + (k - s.page.box_top).to_f32() * LINE_H
-            let at = ui.Rect { x: PAD, y, w: s.view_w, h: LINE_H }
-            let _ = v.paint_text(text[lines[k].start..lines[k].end], ui.PaintText { at, color: ink(.Text), font: font(false) })
+            s.write(mut v, mut marks, text[lines[k].start..lines[k].end], Pen { x: PAD, y, w: s.view_w, h: LINE_H, char_w: s.char_w })
         }
         if text.is_empty() {
             let hint = if s.page.running { keys("Enter adds a message now, ⌘Enter after the reply. Esc stops.") } else { "Message" }
             let _ = v.paint_text(hint, ui.PaintText { at: ui.Rect { x: PAD + 4.0, y: BOX_PAD, w: s.view_w, h: LINE_H }, color: ink(.Dim), font: font(false) })
         }
+        draw_marks(marks, mut v)
         v.spacer("room", .Fill, .Fixed(1.0))
     }
 }
@@ -482,10 +492,10 @@ fn draw_status(s: State, mut v: ui.View<Msg>) {
     v.col("status", ui.Box { h: .Fixed(STATUS_H), gap: 2.0, pad: ui.Insets.xy(PAD, 5.0) }) { mut v =>
         v.row("one", ui.Box { gap: 12.0 }) { mut v =>
             let place = if s.editing() { s.short_path(hemo.prompt_path(s.shelf.data)) } else if s.page.folder.is_empty() { "A new folder in ${s.short_path(s.shelf.data)}" } else if !s.home.is_empty() && s.page.folder.starts_with("${s.home}/") { "~${s.page.folder[s.home.len()..s.page.folder.len()]}" } else { s.page.folder.clone() }
-            v.text("folder", place, dim)
+            s.label(mut v, "folder", place, 11.5, .Dim)
             v.space()
             if !s.notice.is_empty() {
-                v.text("notice", s.notice, bright)
+                s.label(mut v, "notice", s.notice, 11.5, .Title)
                 v.describe_live_polite()
             }
         }

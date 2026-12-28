@@ -18,8 +18,9 @@ Package {
             frameworks: ["AppKit", "AVFoundation", "CoreMedia", "CoreVideo", "Foundation"]
         }
         linux: Link {
-            c_sources: ["shim/hemo_shim_linux.c"]
+            c_sources: ["shim/hemo_shim_linux.c", "shim/hemo_x11_linux.c", "shim/hemo_media_linux.c"]
             c_flags: ["-std=c23", "-D_GNU_SOURCE", "-Wall", "-Wextra"]
+            libs: ["xcb"]
         }
     }
 }
