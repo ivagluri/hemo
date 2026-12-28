@@ -1,0 +1,299 @@
+/// The five tools a model can call.
+namespace hemo
+
+/// Where a chat's tools run.
+pub struct Place {
+    /// The chat's working folder, resolved.
+    pub folder: str
+    /// Folders the tools may write in without asking, resolved.
+    pub roots: Vec<str>
+    /// Where long output and pictures are kept.
+    pub chat_dir: str
+    pub home: str
+    /// The environment for commands, as `NAME=value`, with API keys already removed.
+    pub env: Vec<str>
+    pub full_access: bool = false
+    /// Names new files under `chat_dir`.
+    pub serial: u64 = 0
+}
+
+pub struct Outcome {
+    pub text: str
+    pub failed: bool = false
+    pub pictures: Vec<Picture> = []
+}
+
+fn failed(text: str) -> Outcome { Outcome { text: text.clone(), failed: true } }
+
+const MAX_OUT: u64 = 40000
+const MAX_LINES: u64 = 2000
+/// A command that writes more than this is stopped.
+const MAX_CAPTURE: u64 = 67108864
+const MAX_FILE: u64 = 33554432
+const MAX_SIDE: u32 = 1568
+
+/// The tools as the model sees them.
+pub fn tool_list(images: bool) -> str {
+    let t = "["
+    t.push(r#"{"type":"function","function":{"name":"bash","description":"Run a bash command in the working folder and return its output and exit status. Commands can read anything but write only in the working folder and temporary folders. Each call starts a new shell, and anything left running is stopped when the command ends.","parameters":{"type":"object","properties":{"command":{"type":"string","description":"The command to run."},"timeout_seconds":{"type":"integer","description":"Stop the command after this long. Default 120, at most 3600."},"unsandboxed":{"type":"boolean","description":"Ask the user to let this command write anywhere. Use only when the sandbox blocked something the task needs."},"reason":{"type":"string","description":"With unsandboxed: one sentence telling the user why."}},"required":["command"]}}}"#)
+    t.push(r#",{"type":"function","function":{"name":"read","description":"Read a UTF-8 text file. Lines come back numbered.","parameters":{"type":"object","properties":{"path":{"type":"string","description":"Absolute, or relative to the working folder."},"offset":{"type":"integer","description":"First line to return, counting from 1."},"limit":{"type":"integer","description":"How many lines to return. Default 2000."}},"required":["path"]}}}"#)
+    if images {
+        t.push(r#",{"type":"function","function":{"name":"read_image","description":"Look at a PNG, JPEG, GIF or WebP picture.","parameters":{"type":"object","properties":{"path":{"type":"string","description":"Absolute, or relative to the working folder."}},"required":["path"]}}}"#)
+    }
+    t.push(r#",{"type":"function","function":{"name":"edit","description":"Replace exact text in a file. Leave out the line numbers that read adds.","parameters":{"type":"object","properties":{"path":{"type":"string"},"old_text":{"type":"string","description":"Text to replace. It must appear exactly once unless replace_all is true."},"new_text":{"type":"string"},"replace_all":{"type":"boolean"}},"required":["path","old_text","new_text"]}}}"#)
+    t.push(r#",{"type":"function","function":{"name":"write","description":"Create a file, or replace all of its content. Missing folders are created.","parameters":{"type":"object","properties":{"path":{"type":"string"},"content":{"type":"string"}},"required":["path","content"]}}}"#)
+    t.push("]")
+    t
+}
+
+@derive(std.Json)
+struct BashArgs { command: str, timeout_seconds: u64 = 120, unsandboxed: bool = false, reason: str = "" }
+@derive(std.Json)
+struct ReadArgs { path: str, offset: u64 = 1, limit: u64 = MAX_LINES }
+@derive(std.Json)
+struct ImageArgs { path: str }
+@derive(std.Json)
+struct EditArgs { path: str, old_text: str, new_text: str, replace_all: bool = false }
+@derive(std.Json)
+struct WriteArgs { path: str, content: str }
+
+/// Runs one call. Every problem becomes an answer the model can read.
+pub fn run_tool(p: Place, call: Call) -> Outcome needs { std.sys.Fs, std.sys.Process, Sandbox, Front } {
+    let out = try {
+        match call.name {
+            "bash" => bash(p, std.json.decode<BashArgs>(call.args)?)
+            "read" => read(p, std.json.decode<ReadArgs>(call.args)?)
+            "read_image" => read_image(p, std.json.decode<ImageArgs>(call.args)?)
+            "edit" => edit(p, std.json.decode<EditArgs>(call.args)?)
+            "write" => write(p, std.json.decode<WriteArgs>(call.args)?)
+            _ => failed("There is no tool named ${call.name}.")
+        }
+    } catch {
+        b => failed("The arguments for ${call.name} are not valid: ${b.format()}")
+    }
+    out
+}
+
+/// One line describing a call, for the person watching.
+pub fn describe(call: Call) -> str {
+    let v = std.json.Value.parse(call.args) catch { _ => return "" }
+    for key in ["command", "path"] {
+        if v.get_view(key) is .Some(x) && x is .Str { value } {
+            let lines = value.lines()
+            if lines.is_empty() { return "" }
+            return if lines.len() > 1 { "${lines[0]} …" } else { lines[0].clone() }
+        }
+    }
+    ""
+}
+
+fn full_path(p: Place, path: str) -> str {
+    if path == "~" { return p.home.clone() }
+    if path.starts_with("~/") { return std.path.join(p.home, path[2..path.len()].clone()) }
+    if path.starts_with("/") { path.clone() } else { std.path.join(p.folder, path) }
+}
+
+/// The resolved path to write to, after asking the person when it is outside the roots.
+fn writable(p: Place, path: str, tool: str) -> Result<str, str> needs { std.sys.Fs, Front } {
+    let .Some(real) = real_target(full_path(p, path)) else {
+        return .Err("Can't tell where $path leads, so nothing was written. It may go through a broken link.")
+    }
+    if p.full_access || is_inside(real, p.roots) { return .Ok(real) }
+    if Front.approve(Ask { what: "$tool a file outside the chat's folder", detail: real.clone() }) { return .Ok(real) }
+    .Err("The user did not allow writing to $real. The working folder is ${p.folder}.")
+}
+
+fn bash(p: Place, a: BashArgs) -> Outcome needs { std.sys.Fs, std.sys.Process, Sandbox, Front } {
+    if a.command.trim().is_empty() { return failed("The command is empty.") }
+    let free = p.full_access
+    if a.unsandboxed && !free {
+        if !Front.approve(Ask { what: "run a command outside the sandbox", detail: a.command.clone(), reason: a.reason.clone() }) {
+            return failed("The user did not allow running this outside the sandbox.")
+        }
+        free = true
+    }
+    let cmd = if free {
+        let c = std.sys.command("/bin/bash")
+        std.sys.arg(mut c, "-c")
+        std.sys.arg(mut c, a.command)
+        c
+    } else { Sandbox.wrap(a.command, p.roots) }
+    std.sys.in_dir(mut cmd, p.folder)
+    cmd.env = .Some(p.env.clone())
+    let file = "${p.chat_dir}/output/${p.serial}.txt"
+    let limit = std.num.clamp(a.timeout_seconds, 1, 3600)
+    capture(cmd, file, limit) catch { std.sys.IoError { kind, path } => failed("Could not run the command: $kind ($path)") }
+}
+
+/// Runs `cmd` with its output in `file`. A file, not a pipe, so a program left running in the
+/// background can't keep the command from finishing.
+fn capture(cmd: std.sys.Command, file: str, limit_s: u64) -> Outcome
+    needs { std.sys.Fs, std.sys.Process, Front } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(std.path.parent(file) ?? "/")?
+    let opts = std.sys.SpawnOptions {
+        stdin: .Null, stdout: .File { path: file.clone() }, stderr: .MergeStdout, own_group: true, reset_sigpipe: true
+    }
+    let started = std.perf.now_ns()
+    let child = std.sys.spawn_io(cmd, opts)?
+    let status: Option<std.sys.Exit> = .None
+    let ended = ""
+    loop {
+        status = child.wait_within(20000000) catch { _ => .None }
+        if status is .Some(_) { break }
+        if Front.stopped() { ended = "Stopped by the user."; break }
+        if std.perf.now_ns() - started > limit_s * 1000000000 { ended = "Stopped after $limit_s seconds."; break }
+        let size = match try std.sys.Fs.stat(file) { .Ok(st) => st.len, .Err(_) => 0 }
+        if size > MAX_CAPTURE { ended = "Stopped because it wrote more than 64 MB."; break }
+    }
+    // Also stops anything the command left running.
+    std.sys.IoChild.abort(move child)
+
+    let all = std.sys.Fs.read(file) catch { _ => [] }
+    let text = tail_text(all)
+    let long = text.len() < all.len()
+    if long { text = "[First ${all.len() - text.len()} bytes left out. All of it: $file]\n$text" } else {
+        std.sys.Fs.remove(file) catch { _ => () }
+    }
+    let ok = false
+    if ended.is_empty() {
+        match status {
+            .Some(.Code { code }) => {
+                ok = code == 0
+                ended = "Exit status $code"
+            }
+            .Some(.Signal { number }) => ended = "Ended by signal $number"
+            _ => ended = "Ended with an unknown status"
+        }
+    }
+    if text.is_empty() { text = "(no output)" }
+    if !text.ends_with("\n") { text.push("\n") }
+    if !ok && text.contains("Operation not permitted") {
+        text.push("[The sandbox may have blocked this. Commands can write only in the working folder and temporary folders.]\n")
+    }
+    text.push("[$ended]")
+    Outcome { text, failed: !ok }
+}
+
+/// The last `MAX_OUT` bytes as text, starting at a line. Bytes that aren't UTF-8 become `?`.
+fn tail_text(all: [u8]) -> str {
+    let from = if all.len > MAX_OUT { all.len - MAX_OUT } else { 0 }
+    if from > 0 {
+        let at = from
+        while at < all.len && all[at] != 10 { at += 1 }
+        // One enormous line has no better place to start, but never start inside a character.
+        if at + 1 < all.len { from = at + 1 } else { while from < all.len && (all[from] & 0xc0) == 0x80 { from += 1 } }
+    }
+    lossy(all[from..all.len])
+}
+
+fn lossy(bytes: [u8]) -> str {
+    match try std.text.from_utf8_slice(bytes) {
+        .Ok(s) => s
+        .Err(_) => {
+            let out = std.bytes.Bytes.new()
+            let i: u64 = 0
+            while i < bytes.len {
+                let n: u64 = if bytes[i] < 0x80 { 1 } else if bytes[i] < 0xe0 { 2 } else if bytes[i] < 0xf0 { 3 } else { 4 }
+                if i + n <= bytes.len && (try std.text.from_utf8_slice(bytes[i..i + n])).is_ok() {
+                    out.push_bytes(bytes[i..i + n])
+                    i += n
+                } else {
+                    out.push_byte(63)
+                    i += 1
+                }
+            }
+            out.to_str() ?? ""
+        }
+    }
+}
+
+fn load(path: str) -> Result<Vec<u8>, str> needs { std.sys.Fs } {
+    let st = std.sys.Fs.stat(path) catch { std.sys.IoError { kind, .. } => return .Err("Can't open $path: $kind") }
+    if st.kind is .Dir { return .Err("$path is a folder. Use bash to list it.") }
+    // Reading a pipe or device could wait for ever.
+    if !(st.kind is .File) { return .Err("$path is not a regular file.") }
+    if st.len > MAX_FILE { return .Err("$path is ${st.len} bytes, which is too big to open. Use bash to look at part of it.") }
+    match try std.sys.Fs.read(path) { .Ok(b) => .Ok(b), .Err(e) => .Err("Can't read $path: ${e.kind}") }
+}
+
+fn load_text(path: str) -> Result<str, str> needs { std.sys.Fs } {
+    match load(path) {
+        .Err(e) => .Err(e)
+        .Ok(b) => match try std.text.from_utf8(b) {
+            .Ok(s) => .Ok(s)
+            .Err(_) => .Err("$path is not UTF-8 text.")
+        }
+    }
+}
+
+fn read(p: Place, a: ReadArgs) -> Outcome needs { std.sys.Fs } {
+    let text = match load_text(full_path(p, a.path)) { .Ok(t) => t, .Err(e) => return failed(e) }
+    if text.is_empty() { return Outcome { text: "(the file is empty)" } }
+    let lines = text.lines()
+    let first = std.num.max(a.offset, 1)
+    if first > lines.len() { return failed("The file has only ${lines.len()} lines.") }
+    let out = ""
+    let i = first - 1
+    let most = std.num.clamp(a.limit, 1, MAX_LINES)
+    while i < lines.len() && i - (first - 1) < most && out.len() < MAX_OUT {
+        let line = lines[i].clone()
+        if line.len() > 2000 { line = "${line[0..line.floor_char_boundary(2000)]}… (line cut)" }
+        out.push("${i + 1}\t$line\n")
+        i += 1
+    }
+    if i < lines.len() { out.push("[${lines.len() - i} more lines. Continue with offset ${i + 1}.]") }
+    Outcome { text: out }
+}
+
+fn read_image(p: Place, a: ImageArgs) -> Outcome needs { std.sys.Fs } {
+    let path = full_path(p, a.path)
+    let bytes = match load(path) { .Ok(b) => b, .Err(e) => return failed(e) }
+    let made = fit_picture(bytes) catch { e => return failed("$path is not a picture this app can read: $e") }
+    let (data, mime, w, h) = move made
+    let file = "images/${p.serial}.${if mime == "image/png" { "png" } else { "jpg" }}"
+    let saved = try std.sys.Fs.write("${p.chat_dir}/$file", data)
+    if saved is .Err(e) { return failed("Could not keep a copy of the picture: ${e.kind}") }
+    Outcome { text: "$path, $w by $h pixels.", pictures: [Picture { file, mime }] }
+}
+
+/// Decodes a picture and makes it small enough for a model. PNG and JPEG that already fit are
+/// kept as they are. Returns the data, its type, and the original size.
+fn fit_picture(bytes: [u8]) -> (Vec<u8>, str, u32, u32) fails { image.Error } {
+    let pic = image.decode(bytes, image.Caps.default())?
+    let w = pic.w
+    let h = pic.h
+    let side = std.num.max(w, h)
+    let png = bytes.len > 4 && bytes[0] == 0x89 && bytes[1] == 0x50
+    let jpeg = bytes.len > 4 && bytes[0] == 0xff && bytes[1] == 0xd8
+    if side <= MAX_SIDE && (png || jpeg) { return (bytes.to_vec(), if png { "image/png" } else { "image/jpeg" }, w, h) }
+    if side <= MAX_SIDE { return (image.png_encode(pic)?, "image/png", w, h) }
+    let nw = std.num.max(w * MAX_SIDE / side, 1)
+    let nh = std.num.max(h * MAX_SIDE / side, 1)
+    (image.jpeg_encode(image.resize(pic, nw, nh)?, 88)?, "image/jpeg", w, h)
+}
+
+fn edit(p: Place, a: EditArgs) -> Outcome needs { std.sys.Fs, Front } {
+    if a.old_text.is_empty() { return failed("old_text is empty. Use write to create a file.") }
+    if a.old_text == a.new_text { return failed("old_text and new_text are the same.") }
+    let text = match load_text(full_path(p, a.path)) { .Ok(t) => t, .Err(e) => return failed(e) }
+    let count: u64 = 0
+    let at: u64 = 0
+    loop {
+        at = text.find_from(a.old_text, at) catch { NotFound { .. } => break }
+        count += 1
+        at += a.old_text.len()
+    }
+    if count == 0 { return failed("old_text was not found in ${a.path}. Read the file again and copy the text exactly, without line numbers.") }
+    if count > 1 && !a.replace_all { return failed("old_text appears $count times in ${a.path}. Include more of the text around it, or set replace_all.") }
+    let path = match writable(p, a.path, "edit") { .Ok(x) => x, .Err(e) => return failed(e) }
+    let after = text.replace(a.old_text, a.new_text)
+    if (try std.sys.write_text(path, after)) is .Err(e) { return failed("Could not write $path: ${e.kind}") }
+    Outcome { text: if count == 1 { "Edited $path." } else { "Edited $path in $count places." } }
+}
+
+fn write(p: Place, a: WriteArgs) -> Outcome needs { std.sys.Fs, Front } {
+    let path = match writable(p, a.path, "write") { .Ok(x) => x, .Err(e) => return failed(e) }
+    if (try std.sys.Fs.make_dir_all(std.path.parent(path) ?? "/")) is .Err(e) { return failed("Could not create the folder for $path: ${e.kind}") }
+    if (try std.sys.write_text(path, a.content)) is .Err(e) { return failed("Could not write $path: ${e.kind}") }
+    Outcome { text: "Wrote ${a.content.len()} bytes to $path." }
+}

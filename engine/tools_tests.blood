@@ -1,0 +1,155 @@
+/// These run real commands under the real sandbox, in a temporary directory.
+namespace hemo.tools_tests
+
+/// Answers every request the same way.
+layer Answer(yes: bool): hemo.Front {
+    fn show(_what: hemo.Show) {}
+    fn approve(_ask: hemo.Ask) -> bool { yes }
+    fn stopped() -> bool { false }
+}
+
+/// `base/work` is the chat's folder. Nothing else under `base` may be written.
+fn place(base: str) -> hemo.Place needs { std.sys.Fs } fails { std.sys.IoError } {
+    let real = std.sys.Fs.resolve(base)?
+    for d in ["work", "chat/images", "outside"] { std.sys.Fs.make_dir_all("$real/$d")? }
+    hemo.Place { folder: "$real/work", roots: ["$real/work"], chat_dir: "$real/chat", home: "$real/outside", env: ["PATH=/usr/bin:/bin"] }
+}
+
+fn call(name: str, args: str) -> hemo.Call { hemo.Call { id: "x", name: name.clone(), args: args.clone() } }
+
+fn sh(command: str) -> hemo.Call { call("bash", "{\"command\":${std.json.encode(command)}}") }
+
+test "bash returns output and exit status" {
+    provide { std.sys.Host, hemo.Sandbox.Seatbelt, Answer(false) } {
+        let t = std.r#test.TempDir.with_prefix("hemo")?
+        defer std.r#test.TempDir.close(move t)?
+        let p = place(t.path())?
+        let ok = hemo.run_tool(p, sh("echo hi; echo err >&2; pwd"))
+        assert !ok.failed
+        assert ok.text == "hi\nerr\n${p.folder}\n[Exit status 0]"
+        let bad = hemo.run_tool(p, sh("exit 3"))
+        assert bad.failed && bad.text == "(no output)\n[Exit status 3]"
+    }
+}
+
+test "the sandbox blocks writing outside the roots, however it is tried" {
+    provide { std.sys.Host, hemo.Sandbox.Seatbelt, Answer(false) } {
+        let t = std.r#test.TempDir.with_prefix("hemo")?
+        defer std.r#test.TempDir.close(move t)?
+        let p = place(t.path())?
+        let out = "${p.home}/f"
+        for c in [
+            "echo x > $out",
+            "ln -s ${p.home} link && echo x > link/f",
+            "python3 -c 'open(\"$out\",\"w\")'",
+            "mv /etc/hosts $out",
+            "osascript -e 'do shell script \"touch $out\"'",
+            "open -a Calculator",
+            "launchctl submit -l hemo-test -- /usr/bin/touch $out",
+            "kill -0 1; kill -0 $$PPID",
+        ] {
+            let r = hemo.run_tool(p, sh(c))
+            assert r.failed
+            assert !std.sys.Fs.exists(out)?
+        }
+        assert !hemo.run_tool(p, sh("echo x > inside && cat inside")).failed
+    }
+}
+
+test "leaving the sandbox needs a yes" {
+    provide { std.sys.Host, hemo.Sandbox.Seatbelt } {
+        let t = std.r#test.TempDir.with_prefix("hemo")?
+        defer std.r#test.TempDir.close(move t)?
+        let p = place(t.path())?
+        let c = call("bash", "{\"command\":\"echo x > ${p.home}/f\",\"unsandboxed\":true,\"reason\":\"test\"}")
+        provide { Answer(false) } { assert hemo.run_tool(p, c).failed }
+        assert !std.sys.Fs.exists("${p.home}/f")?
+        provide { Answer(true) } { assert !hemo.run_tool(p, c).failed }
+        assert std.sys.Fs.exists("${p.home}/f")?
+    }
+}
+
+test "a slow command is stopped, with what it started" {
+    provide { std.sys.Host, hemo.Sandbox.Seatbelt, Answer(false) } {
+        let t = std.r#test.TempDir.with_prefix("hemo")?
+        defer std.r#test.TempDir.close(move t)?
+        let p = place(t.path())?
+        let slow = hemo.run_tool(p, call("bash", "{\"command\":\"echo start; sleep 30\",\"timeout_seconds\":1}"))
+        assert slow.failed && slow.text == "start\n[Stopped after 1 seconds.]"
+        // A background program neither delays the answer nor outlives it.
+        let from = std.perf.now_ns()
+        assert !hemo.run_tool(p, sh("(sleep 1; echo late > late) & echo done")).failed
+        assert std.perf.now_ns() - from < 900000000
+        assert !hemo.run_tool(p, sh("sleep 1.3")).failed
+        assert !std.sys.Fs.exists("${p.folder}/late")?
+    }
+}
+
+test "long output keeps its end and the whole is saved" {
+    provide { std.sys.Host, hemo.Sandbox.Seatbelt, Answer(false) } {
+        let t = std.r#test.TempDir.with_prefix("hemo")?
+        defer std.r#test.TempDir.close(move t)?
+        let p = place(t.path())?
+        let r = hemo.run_tool(p, sh("seq 1 30000; printf '\\377\\n'"))
+        assert r.text.len() < 41000
+        assert r.text.ends_with("30000\n?\n[Exit status 0]")
+        assert std.sys.Fs.stat("${p.chat_dir}/output/0.txt")?.len > 100000
+    }
+}
+
+test "read, write and edit" {
+    provide { std.sys.Host, hemo.Sandbox.Seatbelt, Answer(false) } {
+        let t = std.r#test.TempDir.with_prefix("hemo")?
+        defer std.r#test.TempDir.close(move t)?
+        let p = place(t.path())?
+        assert !hemo.run_tool(p, call("write", "{\"path\":\"a/b.txt\",\"content\":\"one\\ntwo\\ntwo\\n\"}")).failed
+        assert hemo.run_tool(p, call("read", "{\"path\":\"a/b.txt\"}")).text == "1\tone\n2\ttwo\n3\ttwo\n"
+        assert hemo.run_tool(p, call("read", "{\"path\":\"a/b.txt\",\"offset\":2,\"limit\":1}")).text.starts_with("2\ttwo\n[1 more")
+        assert hemo.run_tool(p, call("edit", "{\"path\":\"a/b.txt\",\"old_text\":\"two\",\"new_text\":\"2\"}")).failed
+        assert !hemo.run_tool(p, call("edit", "{\"path\":\"a/b.txt\",\"old_text\":\"one\",\"new_text\":\"1\"}")).failed
+        assert !hemo.run_tool(p, call("edit", "{\"path\":\"a/b.txt\",\"old_text\":\"two\",\"new_text\":\"2\",\"replace_all\":true}")).failed
+        assert std.sys.Fs.read_text("${p.folder}/a/b.txt")? == "1\n2\n2\n"
+        for bad in [call("read", "{\"path\":\"nope\"}"), call("read", "{\"path\":\".\"}"), call("read", "{oops"), call("nope", "{}")] {
+            assert hemo.run_tool(p, bad).failed
+        }
+    }
+}
+
+test "write and edit ask before leaving the roots, through links and dots too" {
+    provide { std.sys.Host, hemo.Sandbox.Seatbelt } {
+        let t = std.r#test.TempDir.with_prefix("hemo")?
+        defer std.r#test.TempDir.close(move t)?
+        let p = place(t.path())?
+        std.sys.write_text("${p.home}/keep", "old")?
+        std.sys.Fs.symlink(p.home, "${p.folder}/link")?
+        std.sys.Fs.symlink("${p.home}/ghost", "${p.folder}/dangling")?
+        provide { Answer(false) } {
+            for path in ["../outside/new", "link/new", "link/deep/new", "~/new", "dangling", "${p.home}/new", "${p.folder}x/new"] {
+                assert hemo.run_tool(p, call("write", "{\"path\":\"$path\",\"content\":\"x\"}")).failed
+            }
+            assert hemo.run_tool(p, call("edit", "{\"path\":\"link/keep\",\"old_text\":\"old\",\"new_text\":\"new\"}")).failed
+        }
+        assert std.sys.Fs.list(p.home)?.len() == 1
+        assert std.sys.Fs.read_text("${p.home}/keep")? == "old"
+        provide { Answer(true) } {
+            assert !hemo.run_tool(p, call("edit", "{\"path\":\"link/keep\",\"old_text\":\"old\",\"new_text\":\"new\"}")).failed
+        }
+        assert std.sys.Fs.read_text("${p.home}/keep")? == "new"
+    }
+}
+
+test "read_image keeps a copy, shrinking big pictures" {
+    provide { std.sys.Host, hemo.Sandbox.Seatbelt, Answer(false) } {
+        let t = std.r#test.TempDir.with_prefix("hemo")?
+        defer std.r#test.TempDir.close(move t)?
+        let p = place(t.path())?
+        let pixels: Vec<u8> = Vec.filled(2000 * 500 * 4, 200)
+        std.sys.Fs.write("${p.folder}/big.png", image.png_encode(image.Image { w: 2000, h: 500, pixels })?)?
+        let r = hemo.run_tool(p, call("read_image", "{\"path\":\"big.png\"}"))
+        assert !r.failed && r.text.contains("2000 by 500")
+        let kept = image.decode(std.sys.Fs.read("${p.chat_dir}/${r.pictures[0].file}")?, image.Caps.default())?
+        assert kept.w == 1568 && kept.h == 392
+        std.sys.write_text("${p.folder}/fake.png", "not a picture")?
+        assert hemo.run_tool(p, call("read_image", "{\"path\":\"fake.png\"}")).failed
+    }
+}

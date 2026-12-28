@@ -1,0 +1,58 @@
+/// Keeps shell commands from writing outside a chat's folders.
+namespace hemo
+
+pub shareable service Sandbox {
+    /// The command that runs `script` in bash and lets it write only under `roots`, which must
+    /// be resolved paths.
+    fn wrap(script: str, roots: [str]) -> std.sys.Command
+}
+
+/// macOS: `sandbox-exec`. Reading and the network stay open. Starting programs through
+/// LaunchServices, Apple events or launchd is blocked, because those would run outside the
+/// sandbox, and so is signalling processes the command didn't start.
+pub layer Sandbox.Seatbelt: Sandbox {
+    fn wrap(script: str, roots: [str]) -> std.sys.Command {
+        let cmd = std.sys.command("/usr/bin/sandbox-exec")
+        for a in ["-p", seatbelt_profile(roots), "/bin/bash", "-c", script.clone()] { std.sys.arg(mut cmd, a) }
+        cmd
+    }
+}
+
+pub fn seatbelt_profile(roots: [str]) -> str {
+    let p = "(version 1)(allow default)(deny file-write*)"
+    p.push("(allow file-write* (literal \"/dev/null\") (literal \"/dev/zero\") (literal \"/dev/tty\") (literal \"/dev/dtracehelper\")")
+    for r in roots { p.push(" (subpath ${sbpl_string(r)})") }
+    p.push(")")
+    p.push("(deny appleevent-send)(deny lsopen)(deny job-creation)")
+    p.push("(deny process-exec (literal \"/usr/bin/open\") (literal \"/usr/bin/osascript\") (literal \"/bin/launchctl\") (literal \"/usr/bin/crontab\") (literal \"/usr/bin/at\"))")
+    p.push("(deny signal)(allow signal (target same-sandbox))")
+    p
+}
+
+fn sbpl_string(s: str) -> str { "\"${s.replace("\\", "\\\\").replace("\"", "\\\"")}\"" }
+
+/// Whether `path` is one of `roots` or inside one. Both must be resolved.
+pub fn is_inside(path: str, roots: [str]) -> bool {
+    for r in roots { if path == r || path.starts_with("$r/") { return true } }
+    false
+}
+
+/// Where writing to `path` really lands, following links in the part of it that exists.
+/// `.None` when that can't be known, such as through a dangling link.
+pub fn real_target(path: str) -> Option<str> needs { std.sys.Fs } {
+    let rest: Vec<str> = []
+    let at = std.path.normalize(path)
+    loop {
+        let found = try std.sys.Fs.lstat(at)
+        if found.is_ok() {
+            let base = std.sys.Fs.resolve(at) catch { _ => return .None }
+            while !rest.is_empty() { base = std.path.join(base, rest.pop() ?? "") }
+            return .Some(base)
+        }
+        let up = std.path.parent(at) catch { NotFound { .. } => return .None }
+        if up == at || up.is_empty() { return .None }
+        let name = at[up.len()..at.len()].clone()
+        rest.push(if name.starts_with("/") { name[1..name.len()].clone() } else { name.clone() })
+        at = up
+    }
+}

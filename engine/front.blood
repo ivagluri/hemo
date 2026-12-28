@@ -1,0 +1,22 @@
+/// What the engine needs from whoever is watching: somewhere to show progress, and answers.
+namespace hemo
+
+pub enum Show {
+    Reasoning(str)
+    Text(str)
+    /// A tool is about to run. `line` is a one-line description.
+    ToolStart { name: str, line: str }
+    ToolEnd { name: str, text: str, failed: bool }
+    Notice(str)
+}
+
+/// A request to go beyond the sandbox.
+pub struct Ask { pub what: str, pub detail: str, pub reason: str = "" }
+
+pub shareable service Front {
+    fn show(what: Show)
+    /// Waits for the person's answer. `false` when they reject it or nobody can answer.
+    fn approve(ask: Ask) -> bool
+    /// True once the person has pressed stop.
+    fn stopped() -> bool
+}
