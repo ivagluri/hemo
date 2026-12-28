@@ -4,11 +4,9 @@ test "commands narrow as you type, and choosing gives the act" {
     let p = app.commands()
     assert p.shown().len() == p.items.len() && p.chosen() is .Some(.PickModel)
     p.typed("pr")
-    assert p.shown().len() == 3 && p.items[p.shown()[0]].label == "/project"
+    assert p.shown().len() == 2 && p.items[p.shown()[0]].label == "/private"
     p.step(true)
-    assert p.chosen() is .Some(.Prompt)
-    p.step(true)
-    assert p.chosen() is .Some(.ShowPrompts)
+    assert p.chosen() is .Some(.AddProject)
     p.step(true)
     assert p.at == 0
     p.typed("zz")

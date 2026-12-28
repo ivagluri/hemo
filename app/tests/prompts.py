@@ -85,7 +85,7 @@ try:
     os.remove(FILE)
     play(["sleep 50"], *WORK)
     assert open(FILE).read() == was
-    d = play(["type /prompts", "key enter", "sleep 50", dump("shown")], *WORK)
+    d = play(["type /engineprompts", "key enter", "sleep 50", dump("shown")], *WORK)
     assert d["shown"][0]["box"] == "" and d["shown"][0]["running"] == "false" and "hello" not in d["shown"][1], d["shown"][0]
     print("ok: prompts")
 finally:

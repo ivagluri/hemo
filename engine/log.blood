@@ -84,14 +84,20 @@ pub struct Chat {
     pub id: str
     /// The chat's own directory, named after it. Holds this log, and what the chat makes.
     pub dir: str
+    /// Kept only in memory: nothing is written to the log, and whoever holds the chat must pass it on.
+    pub unsaved: bool = false
     pub events: Vec<Event> = []
 }
 
 pub fn Chat.log_path(c: Chat) -> str { "${c.dir}/chat.jsonl" }
 
-/// Writes `e` to disk, then keeps it. An event that could not be written is not kept.
+/// Writes `e` to disk, unless the chat is not saved, then keeps it. An event that could not be written is not kept.
 pub fn Chat.append(mut c: Chat, move e: Event) needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
     e.at = std.time.format_rfc3339(std.sys.Clock.wall())
+    if c.unsaved {
+        c.events.push(move e)
+        return
+    }
     let line = std.json.encode(e)
     line.push("\n")
     let fd = std.sys.Fs.open(c.log_path(), .Append)?
@@ -108,6 +114,15 @@ pub fn Chat.create(root: str, id: str, folder: str, model: str, system: str, par
     // Fails if the id is taken, so two chats can never share a log.
     std.sys.Fs.create_dir(c.dir)?
     c.append(Event { kind: "chat", folder: folder.clone(), model: model.clone(), text: system.clone(), parts: parts.clone() })?
+    c
+}
+
+/// Starts a chat that is not saved. `dir` holds only what has to be a file: pictures, long output, and what the chat
+/// makes when it has no `folder`. Whoever made it deletes it.
+pub fn Chat.unsaved(id: str, dir: str, folder: str, model: str, first: System) -> Chat needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    let c = Chat { id: id.clone(), dir: dir.clone(), unsaved: true }
+    std.sys.Fs.make_dir_all(dir)?
+    c.append(Event { kind: "chat", folder: folder.clone(), model: model.clone(), text: first.text.clone(), parts: first.parts.clone() })?
     c
 }
 

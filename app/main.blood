@@ -120,6 +120,9 @@ pub struct Page {
     attached: Vec<Attached> = []
     /// Finished while another chat was on screen.
     unseen: bool = false
+    /// Not saved. `kept` is the chat itself, which has no log.
+    private: bool = false
+    kept: Option<hemo.Chat> = .None
     /// Deleted while running. Goes to the Trash once it has stopped.
     doomed: bool = false
 }
@@ -421,7 +424,7 @@ fn draw_main(s: State, mut v: ui.View<Msg>) {
 /// What sits above the text while the system prompt is edited.
 fn draw_prompt_bar(s: State, h: f32, mut v: ui.View<Msg>) {
     v.col("prompt", ui.Box { h: .Fixed(h), gap: 8.0, justify: .End, pad: ui.Insets.xy(PAD, 8.0) }) { mut v =>
-        v.text("about", "Used by every chat from its next message. Hemo adds the folder, the date and how to give you files. That and all else it says is in Prompts.toml: /prompts.", v.style(small(.Dim)))
+        v.text("about", "Used by every chat from its next message. Hemo adds the folder, the date and how to give you files. That and all else it says is in Prompts.toml: /engineprompts.", v.style(small(.Dim)))
         v.row("buttons", ui.Box { gap: 12.0, align: .Center }) { mut v =>
             button(mut v, "save", keys("Save  ⌘S"), ink(.Added), .SavePrompt)
             button(mut v, "leave", "Cancel  esc", ink(.Dim), .LeavePrompt)
@@ -494,7 +497,7 @@ fn draw_status(s: State, mut v: ui.View<Msg>) {
     let warn = v.style(small(.Warn))
     v.col("status", ui.Box { h: .Fixed(STATUS_H), gap: 2.0, pad: ui.Insets.xy(PAD, 5.0) }) { mut v =>
         v.row("one", ui.Box { gap: 12.0 }) { mut v =>
-            let place = if s.editing() { s.short_path(hemo.prompt_path(s.shelf.data)) } else if s.page.folder.is_empty() { "A new folder in ${s.short_path(s.shelf.data)}" } else if !s.home.is_empty() && s.page.folder.starts_with("${s.home}/") { "~${s.page.folder[s.home.len()..s.page.folder.len()]}" } else { s.page.folder.clone() }
+            let place = if s.editing() { s.short_path(hemo.prompt_path(s.shelf.data)) } else if s.page.folder.is_empty() { if s.page.private { "A temporary folder" } else { "A new folder in ${s.short_path(s.shelf.data)}" } } else if !s.home.is_empty() && s.page.folder.starts_with("${s.home}/") { "~${s.page.folder[s.home.len()..s.page.folder.len()]}" } else { s.page.folder.clone() }
             // On one line, or it would push the row below out of sight. A notice comes first.
             let cols = ((s.view_w - PAD * 2.0) / (s.char_w * 11.5 / PT)).to_u64()
             let taken = if s.notice.is_empty() { 3 } else { text_cols(s.notice) + 5 }
@@ -507,6 +510,7 @@ fn draw_status(s: State, mut v: ui.View<Msg>) {
         }
         v.row("two", ui.Box { gap: 14.0, align: .Center }) { mut v =>
             v.text("access", if s.page.full { "full access" } else { "sandboxed" }, if s.page.full { warn } else { dim })
+            if s.page.private { v.text("private", "private", bright) }
             if s.page.prompt > 0 {
                 v.text("tokens", "↑${short_count(s.page.prompt)} ↓${short_count(s.page.completion)}", bright)
                 if row.size() > 0 {
@@ -823,11 +827,17 @@ fn State.key(mut s: State, key: ui.KeyIn, m: ui.Mods) -> bool {
     false
 }
 
-/// Whether to quit now. With chats still working it says so the first time.
+/// Whether to quit now. With chats still working, or private ones that would be gone, it says so the first time.
 fn State.may_quit(mut s: State) -> bool {
     let n = s.busy()
-    if n == 0 || s.quitting { return true }
+    let gone: u64 = 0
+    for c in s.shelf.chats { if is_private(c.id) { gone += 1 } }
+    if (n == 0 && gone == 0) || s.quitting { return true }
     s.quitting = true
+    if n == 0 {
+        s.say = .Some(keys("${if gone == 1 { "Your private chat" } else { "Your $gone private chats" }} will be gone. ⌘Q again quits."))
+        return false
+    }
     s.say = .Some(keys("${if n == 1 { "A chat is" } else { "$n chats are" }} still working. ⌘Q again stops ${if n == 1 { "it" } else { "them" }} and quits."))
     false
 }
@@ -867,13 +877,27 @@ fn State.open_prompt(mut s: State, move text: str) {
 }
 
 /// Adds a dropped or pasted file to the next message.
-fn State.attach(mut s: State, path: str) needs { std.sys.Fs } {
+fn State.attach(mut s: State, given: str) needs { std.sys.Fs } {
+    let path = if s.page.private { s.adopt(given) } else { given.clone() }
     for f in s.page.attached { if f.path == path { return } }
     let picture = is_picture(path)
     let sees = s.model_row().sees()
     if picture && !sees { s.say = .Some("${s.model_row().id} can't see pictures, so it gets the file's path") }
     s.page.attached.push(Attached { path: path.clone(), picture: picture && sees })
     s.settle()
+}
+
+/// Moves a picture that was pasted, which Hemo itself put in a file, to where it goes with a private chat. Any other
+/// file is the person's own and stays.
+fn State.adopt(s: State, path: str) -> str needs { std.sys.Fs } {
+    let name = file_name(path)
+    if !name.starts_with("pasted-") && !name.starts_with("dropped-") { return path.clone() }
+    let from = std.sys.Fs.resolve(std.path.parent(path) ?? "/") catch { std.sys.IoError { .. } => return path.clone() }
+    if from != (std.path.parent(s.shelf.private) ?? "/") { return path.clone() }
+    let dir = s.shelf.home_of("private/${s.page.key}")
+    let to = "$dir/images/$name"
+    let moved = try { make_private(s.shelf.private)?; std.sys.Fs.make_dir_all("$dir/images")?; std.sys.Fs.rename(path, to)? }
+    if moved is .Ok(_) { to } else { path.clone() }
 }
 
 /// Whether the file can be read as a picture.

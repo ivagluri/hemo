@@ -79,7 +79,7 @@ try:
     d = play([
         "type half a message", "key , cmd", "sleep 50", "key down", "key down", "key down", "key enter", "sleep 200", dump("edit"), f"shot {SHOTS}/7-prompt.png", "type EXTRA", "key escape", "sleep 50", dump("warn"),
         "type  MORE", "key escape", "sleep 50", dump("warn2"), "key escape", "sleep 50", dump("left"),
-        "key a cmd", "type /prompt", "key enter", "sleep 200", "key a cmd", "type Be a pirate.\\nAlways.", "key s cmd", "sleep 200", dump("saved"),
+        "key a cmd", "type /systemprompt", "key enter", "sleep 200", "key a cmd", "type Be a pirate.\\nAlways.", "key s cmd", "sleep 200", dump("saved"),
         "type hello", "key enter", "wait",
     ], "--folder", T + "/work")
     assert d["edit"][0]["editing"] == "true" and d["edit"][0]["box"].startswith("You are Hemo"), d["edit"]

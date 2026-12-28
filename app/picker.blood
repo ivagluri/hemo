@@ -5,6 +5,8 @@ namespace app
 pub enum Act {
     /// Starts a chat in a project, or on its own with `""`.
     NewChat(str)
+    /// Starts a chat that is not saved, or makes one that has not begun so, and back.
+    Private
     Open(str)
     /// The chat above or below in the list.
     Step(bool)
@@ -146,12 +148,25 @@ pub fn Picker.chosen(p: Picker) -> Option<Act> {
 pub fn commands() -> Picker {
     let p = Picker { title: "Commands", slash: true }
     for (label, detail, act) in [
-        ("/model", "Choose the model", Act.PickModel), ("/thinking", "Choose how much the model thinks", Act.PickEffort)
-        ("/new", "Start a chat  ⌘N", Act.NewChat("")), ("/title", "Rename this chat", Act.AskChatName(""))
-        ("/move", "Move this chat to a project, or out of one", Act.PickProject("")), ("/project", "Add a project", Act.AddProject)
-        ("/delete", "Move this chat to the Trash  ⇧⌘⌫", Act.Delete("")), ("/compact", "Summarize the older part of this chat, to free context", Act.Compact), ("/autocompact", "Choose how full the context gets before that happens by itself", Act.PickAutoCompact)
-        ("/server", "Add a server", Act.AddServer), ("/start-command", "Set the command that starts this chat's model server", Act.StartCommand), ("/mcp", "Tool servers, which give the model more tools", Act.ToolServers), ("/other-agents", "Use commands and skills made for other agents too, or not", Act.ToggleOthers), ("/permission", "Switch between sandbox and full access", Act.Permission)
-        ("/settings", "Servers, models and the system prompt  ⌘,", Act.Settings), ("/prompt", "Edit the system prompt", Act.Prompt), ("/prompts", "Show the file with everything else Hemo tells the model", Act.ShowPrompts), ("/sidebar", "Show or hide the chat list  ⌘B", Act.ToggleSide)
+        ("/model", "Choose which model answers in this chat", Act.PickModel)
+        ("/thinking", "Choose how much the model thinks before it answers", Act.PickEffort)
+        ("/new", "Start a chat  ⌘N", Act.NewChat(""))
+        ("/private", "Chat without saving it. Files can still be written.", Act.Private)
+        ("/title", "Rename this chat", Act.AskChatName(""))
+        ("/move", "Move this chat into a project, or out of one", Act.PickProject(""))
+        ("/project", "Add a folder as a project, for chats that work in it", Act.AddProject)
+        ("/delete", "Move this chat to the Trash  ⇧⌘⌫", Act.Delete(""))
+        ("/compact", "Replace the older part of this chat with a summary, to free context", Act.Compact)
+        ("/autocompact", "Choose how full the context gets before that happens by itself", Act.PickAutoCompact)
+        ("/systemprompt", "Edit who the agent is and how it behaves, in every chat", Act.Prompt)
+        ("/engineprompts", "Show the file with the prompts and limits Hemo itself works with", Act.ShowPrompts)
+        ("/server", "Add a server that runs models", Act.AddServer)
+        ("/start-command", "Set what Hemo runs when this chat's model server is off", Act.StartCommand)
+        ("/mcp", "Add or change tool servers, which give the model more tools", Act.ToolServers)
+        ("/other-agents", "Use commands and skills from .claude and .agents folders too, or not", Act.ToggleOthers)
+        ("/permission", "Let the model's commands write anywhere, or only in the sandbox", Act.Permission)
+        ("/settings", "Open the settings: model servers, tool servers and the rest  ⌘,", Act.Settings)
+        ("/sidebar", "Show or hide the chat list  ⌘B", Act.ToggleSide)
     ] { p.items.push(Item { label: label.clone(), detail: keys(detail), act: act.clone() }) }
     p
 }

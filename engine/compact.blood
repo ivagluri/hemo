@@ -178,7 +178,7 @@ pub fn compact(mut c: Chat, mut s: Setup, by_hand: bool) -> bool needs { http.Cl
     }
     let gone: u64 = 0
     for i in start..from { if c.events[i].kind == "user" || c.events[i].kind == "assistant" { gone += 1 } }
-    let text = w.text("compacted", [("summary", summary), ("file", c.log_path())])
+    let text = if c.unsaved { w.text("compacted_unsaved", [("summary", summary)]) } else { w.text("compacted", [("summary", summary), ("file", c.log_path())]) }
     let asked: Option<u64> = .None
     for i in 0..c.events.len() { if c.events[i].kind == "user" { asked = .Some(i) } }
     // In the middle of a long turn, what the person asked for must not depend on the summary.

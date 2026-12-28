@@ -2,7 +2,7 @@
 namespace app
 
 /// Applies one report. Returns the first block that needs laying out again, if any.
-fn Page.hear(mut s: Page, move n: Said, root: str) -> Option<u64> {
+fn Page.hear(mut s: Page, move n: Said) -> Option<u64> {
     let count = s.log.blocks.len()
     match move n {
         .Problem(why) => {
@@ -10,8 +10,9 @@ fn Page.hear(mut s: Page, move n: Said, root: str) -> Option<u64> {
             return .Some(count)
         }
         .Title { .. } | .Models { .. } | .Path(_) | .Server { .. } => {}
-        .Chat { id, folder } => {
-            s.chat_dir = "$root/$id"
+        .Kept(c) => s.kept = .Some(move c)
+        .Chat { id, folder, dir } => {
+            s.chat_dir = move dir
             s.id = move id
             s.log.folder = folder.clone()
             s.folder = move folder
@@ -195,11 +196,14 @@ pub fn main() -> u8 {
 struct Found { boot: Boot, settings: hemo.Settings = hemo.Settings {}, keys: Vec<(str, str)> = [], shelf: Shelf, folder: str = "", problem: str = "", env: Vec<str> = [] }
 
 /// Reads the settings and the chat list. A problem is shown in the window, not lost on a terminal nobody sees.
-fn look(o: Options) -> Found needs { std.sys.Fs, std.sys.Env } {
+fn look(o: Options) -> Found needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
     let home = std.sys.Env.var("HOME") ?? "/"
     let data = hemo.data_dir(home)
+    let temp = std.sys.Env.var("TMPDIR") ?? "/tmp"
+    let place = std.sys.Fs.resolve(temp) catch { std.sys.IoError { .. } => temp.clone() }
+    sweep_private(place)
     let f = Found {
-        boot: Boot { root: data.clone(), home: home.clone(), shell: std.sys.Env.var_non_empty("SHELL") ?? (if std.os.target() is .Linux { "/bin/bash" } else { "/bin/zsh" }), temp: std.sys.Env.var("TMPDIR") ?? "/tmp" }
+        boot: Boot { root: data.clone(), home: home.clone(), shell: std.sys.Env.var_non_empty("SHELL") ?? (if std.os.target() is .Linux { "/bin/bash" } else { "/bin/zsh" }), temp, private: private_path(place, std.sys.Process.pid().to_u64()) }
         shelf: Shelf { data: data.clone() }
     }
     try {
@@ -226,6 +230,7 @@ fn look(o: Options) -> Found needs { std.sys.Fs, std.sys.Env } {
     }
     if !o.model.is_empty() { shelf.choices.model = o.model.clone() }
     f.shelf = shelf
+    f.shelf.private = f.boot.private.clone()
     move f
 }
 
@@ -249,6 +254,8 @@ fn start(o: Options) -> u8
     let char_w = sh.measure_text("MMMMMMMMMMMMMMMMMMMM", PT, MONO, "") / 20.0
     let found = look(o)
     let b = found.boot.clone()
+    // Last of all, when no chat and no tool server is left that could write there.
+    defer std.sys.Fs.remove_tree(b.private) catch { std.sys.IoError { .. } => {} }
     let slot = ui.ExternalSlot.new(1)
     let s = State {
         page: Page { key: 0 }, shelf: found.shelf.clone(), settings: found.settings.clone(), env: found.env.clone(), keys: found.keys.clone(), start_folder: found.folder.clone()
@@ -320,7 +327,7 @@ fn State.news(mut s: State, move n: News, reach: Reach, mail: std.sync.Mutex<Vec
         }
         return .None
     }
-    let made: Option<(str, str)> = if what is .Chat { id, folder } { .Some((id.clone(), folder.clone())) } else { .None }
+    let made: Option<(str, str)> = if what is .Chat { id, folder, .. } { .Some((id.clone(), folder.clone())) } else { .None }
     let ended = what is .Ended(_)
     let done = what is .Ended(.Done)
     // What the engine did not take is still in `waiting`, and goes on from there.
@@ -328,7 +335,7 @@ fn State.news(mut s: State, move n: News, reach: Reach, mail: std.sync.Mutex<Vec
     let at: Option<u64> = .None
     let who: Option<Page> = .None
     if s.page.key == key {
-        at = s.page.hear(move what, reach.root)
+        at = s.page.hear(move what)
         if ended {
             // A stop pressed just as the reply ended is still a stop.
             s.page.carry_on(done && flags[s.page.flag].load(.Acquire) & STOP == 0)
@@ -338,7 +345,7 @@ fn State.news(mut s: State, move n: News, reach: Reach, mail: std.sync.Mutex<Vec
     } else {
         for p in mut s.away {
             if p.key == key {
-                let _ = p.hear(move what, reach.root)
+                let _ = p.hear(move what)
                 if ended {
                     p.carry_on(done && flags[p.flag].load(.Acquire) & STOP == 0)
                     p.unseen = p.sending is .None
@@ -429,7 +436,7 @@ fn State.launch_page(mut s: State, mut p: Page, jobs: std.sync.Channel<Work>, ti
     p.flag = flag
     p.running = true
     let _ = jobs.try_send(.Message(Job {
-        page: p.key, flag, id: p.id.clone(), text: t.text.clone(), pictures: t.pictures.clone(), compact: t.compact, compact_at: s.settings.compact_at, folder: p.folder.clone(), full: p.full
+        page: p.key, flag, private: p.private, kept: p.kept.clone(), id: p.id.clone(), text: t.text.clone(), pictures: t.pictures.clone(), compact: t.compact, compact_at: s.settings.compact_at, folder: p.folder.clone(), full: p.full
         provider: provider.clone(), model: model.clone(), effort: p.effort.clone(), servers: s.settings.tool_server.clone(), other_agents: s.settings.other_agents, env: s.env.clone(), key
     }))
     let _ = ticks.try_send(1)

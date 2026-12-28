@@ -26,7 +26,9 @@ open build/Hemo.app                 # on Linux: build/Hemo
 
 Everything is in `~/Hemo` (`$HEMO_HOME` overrides it): `Settings.json`, `System prompt.md`, and a folder for each chat with its record, `chat.jsonl`, and whatever it made. Cmd-comma, or Ctrl-comma on Linux, opens the settings: add a server by its address, and its models are read from it. An API key typed there goes to the Keychain, or to the desktop's keyring on Linux. `Commands` and `Skills` there hold Markdown files that `/name` starts. `/mcp` adds tool servers (MCP over stdio), by the command that starts them.
 
-`Prompts.toml` is there too, written by Hemo with everything commented out; `/prompts` shows it. Take the `#` off a text or a number to change it, and it counts from your next message on. If Hemo can't use what you wrote, it says why and sends nothing. What you leave alone follows Hemo's defaults, also after an update. The system prompt has a file of its own, `System prompt.md`, which `/prompt` edits.
+`Prompts.toml` is there too, written by Hemo with everything commented out; `/engineprompts` shows it. Take the `#` off a text or a number to change it, and it counts from your next message on. If Hemo can't use what you wrote, it says why and sends nothing. What you leave alone follows Hemo's defaults, also after an update. The system prompt has a file of its own, `System prompt.md`, which `/systemprompt` edits.
+
+`/private` is for a chat that is not saved. The conversation stays in memory, and what has to be a file, such as pictures and long output, goes in a temporary folder that is deleted with the chat or when Hemo quits; after a crash, at the next start. What the model writes in a project or elsewhere stays, and the model server and tool servers see the chat as always and may keep records of their own.
 
 A model server can have a start command, on its page in the settings or with `/start-command`, such as `ssh -o BatchMode=yes my-server ./start-llm.sh`. It runs when a message, or `/compact`, can't connect to the server: once for each message, one at a time, and never just because Hemo was opened. The chat shows the command and what it printed, and then your message is sent. The model gets none of that. It runs as you, outside the sandbox and without a time limit; Esc stops it. It should end once the server is ready, because Hemo tries for only about 17 seconds after that. If it leaves a server running on this computer, send that server's output to a file or `/dev/null`.
 
@@ -49,6 +51,7 @@ python3 app/tests/recipes.py build/Hemo.app/Contents/MacOS/Hemo DIR  # commands 
 python3 app/tests/settings.py build/Hemo.app/Contents/MacOS/Hemo DIR # the settings screen; the same way
 python3 app/tests/starting.py build/Hemo.app/Contents/MacOS/Hemo DIR # the command that starts a model server; the same way
 python3 app/tests/prompts.py build/Hemo.app/Contents/MacOS/Hemo DIR  # changing Hemo's own texts; the same way
+python3 app/tests/private.py build/Hemo.app/Contents/MacOS/Hemo DIR  # chats that are not saved; the same way
 python3 app/tests/on_screen.py build/Hemo.app/Contents/MacOS/Hemo   # shows a panel for a few seconds, on a Mac only; needs ffmpeg
 ```
 

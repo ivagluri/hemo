@@ -63,6 +63,12 @@ pub fn cut_middle(text: str, cols: u64) -> str {
 
 /// What a chat is doing: asking, working, or finished without being looked at.
 fn State.mark(s: State, id: str) -> (str, Tone) {
+    let (mark, tone) = s.busy_mark(id)
+    // A private chat always has one, so it is seen that it will go.
+    if mark.is_empty() && is_private(id) { ("◦", .Dim) } else { (mark, tone) }
+}
+
+fn State.busy_mark(s: State, id: str) -> (str, Tone) {
     if s.page.id == id { return if s.page.asking is .Some(_) { ("?", .Warn) } else if s.page.running { ("●", .Title) } else { ("", .Dim) } }
     for p in s.away {
         if p.id == id { return if p.asking is .Some(_) { ("?", .Warn) } else if p.running { ("●", .Title) } else if p.unseen { ("•", .Link) } else { ("", .Dim) } }
