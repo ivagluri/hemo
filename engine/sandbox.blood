@@ -9,7 +9,7 @@ pub shareable service Sandbox {
 
 /// macOS: `sandbox-exec`. Reading and the network stay open. Starting programs through
 /// LaunchServices, Apple events or launchd is blocked, because those would run outside the
-/// sandbox, and so is signalling processes the command didn't start.
+/// sandbox, and so are signalling processes the command didn't start and reading the Keychain with `security`.
 pub layer Sandbox.Seatbelt: Sandbox {
     fn wrap(script: str, roots: [str], hemo: str) -> std.sys.Command {
         let cmd = std.sys.command("/usr/bin/sandbox-exec")
@@ -31,6 +31,8 @@ pub fn seatbelt_profile(roots: [str], hemo: str) -> str {
     }
     p.push("(deny appleevent-send)(deny lsopen)(deny job-creation)")
     p.push("(deny process-exec (literal \"/usr/bin/open\") (literal \"/usr/bin/osascript\") (literal \"/bin/launchctl\") (literal \"/usr/bin/crontab\") (literal \"/usr/bin/at\"))")
+    // Prints API keys from the Keychain, for anyone who asks.
+    p.push("(deny process-exec (literal \"/usr/bin/security\"))")
     p.push("(deny signal)(allow signal (target same-sandbox))")
     p
 }

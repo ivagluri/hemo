@@ -1,19 +1,10 @@
-/// Talks to OpenAI-compatible chat completion servers: oMLX, llama.cpp and Basalt.
+/// Talks to servers that speak the OpenAI chat completions format.
 namespace hemo
 
 pub struct Model {
     pub id: str
     pub context: u64 = 0
     pub images: bool = false
-}
-
-pub struct Provider {
-    pub name: str
-    pub base_url: str
-    /// Prints the API key, for example from the Keychain. Used before `key_env`.
-    pub key_command: str = ""
-    pub key_env: str = ""
-    pub models: Vec<Model> = []
 }
 
 /// A model request failed. `retry` is true when trying again could help.

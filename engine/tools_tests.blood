@@ -65,6 +65,7 @@ test "the sandbox blocks writing outside the roots, however it is tried" {
             "open -a Calculator",
             "launchctl submit -l hemo-test -- /usr/bin/touch $out",
             "kill -0 1; kill -0 $$PPID",
+            "security list-keychains",
         ] {
             let r = hemo.run_tool(p, sh(c))
             assert r.failed

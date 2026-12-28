@@ -31,4 +31,4 @@ python3 app/tests/on_screen.py build/Hemo.app/Contents/MacOS/Hemo   # shows a pa
 
 ## What the sandbox does and doesn't do
 
-Commands can write only in the working folder and the system's temporary folders. They can't start programs through LaunchServices, Apple events or launchd, or signal processes they didn't start. They **can** read any file you can read, and use the network. It limits accidents; it is not a wall against a determined attacker.
+Commands can write only in the working folder and the system's temporary folders. They can't start programs through LaunchServices, Apple events or launchd, or signal processes they didn't start, change Hemo's own records, or read the Keychain with `security`. They **can** read any file you can read, and use the network. It limits accidents; it is not a wall against a determined attacker.

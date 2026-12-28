@@ -43,9 +43,9 @@ test "a chat's folder is kept while a project or another chat uses it" {
     let s = app.Shelf { data: "/d" }
     s.chats.push(card("a", "1"))
     s.chats.push(card("b", "1"))
-    assert s.keeps("a") == "" && s.works_in(s.chats[0]) == "/d/a"
+    assert s.keeps("a") == "" && s.home_of("a") == "/d/a"
     s.chats[1].folder = "/d/a/sub"
-    assert s.keeps("a").contains("The chat b") && s.keeps("b") == "" && s.works_in(s.chats[1]) == "/d/a/sub"
+    assert s.keeps("a").contains("The chat b") && s.keeps("b") == ""
     s.chats[1].folder = "/d/a-2"
     assert s.keeps("a") == ""
     s.choices.projects.push(app.Project { id: "p", name: "P", folder: "/d/a" })
@@ -73,6 +73,6 @@ test "chats are found by their record, whatever their folder is called" {
         std.sys.Fs.rename("/d/2026-12-28-1", "/d/My greeting")?
         let (again, _) = app.load_shelf("/d")
         let to = again.find("My greeting") ?? 9
-        assert again.chats[to].title == "Greeting" && again.works_in(again.chats[to]) == "/d/My greeting"
+        assert again.chats[to].title == "Greeting" && again.chats[to].folder == "" && again.home_of(again.chats[to].id) == "/d/My greeting"
     }
 }
