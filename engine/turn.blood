@@ -21,8 +21,8 @@ pub enum End { Done, Stopped, Failed(str) }
 /// The chat comes back however the turn ended.
 pub struct Turn { pub chat: Chat, pub end: End }
 
-/// How many of the latest calls to look at for a model going round in circles.
-const LOOP_WINDOW: u64 = 8
+/// The circling score that ends a turn.
+const CIRCLING: u64 = 6
 
 const HOUR_MS: u64 = 3600000
 
@@ -33,7 +33,9 @@ pub fn run_turn(move c: Chat, move s: Setup, text: str) -> Turn
     let tools = tool_list(s.model.images)
     let tries: u64 = 0
     let steps: u64 = 0
-    let recent: Vec<str> = []
+    // How often each call has given each result in this turn.
+    let seen: Map<str, u64> = Map.new()
+    let score: u64 = 0
     while steps < s.max_steps {
         if Front.stopped() { return Turn { chat: move c, end: .Stopped } }
         let r = Reply {}
@@ -75,10 +77,10 @@ pub fn run_turn(move c: Chat, move s: Setup, text: str) -> Turn
                 s.place.full_access = c.is_full_access()
                 run_tool(s.place, call)
             }
-            recent.push("${call.name}\n${call.args}\n${out.text}")
-            if recent.len() > LOOP_WINDOW { let _ = recent.remove(0) catch { NotFound { .. } => "" } }
-            let same: u64 = 0
-            for r in recent { if r == recent[recent.len() - 1] { same += 1 } }
+            let what = "${call.name}\n${call.args}\n${out.text}"
+            let same = (seen.lookup(what) ?? 0) + 1
+            seen.insert(what, same)
+            score = circling_score(score, same > 1)
             if same >= 3 {
                 out.text.push("\n[This exact call has now given this same result $same times. Do something different, or tell the user what is wrong.]")
             }
@@ -91,20 +93,16 @@ pub fn run_turn(move c: Chat, move s: Setup, text: str) -> Turn
                 text: out.text.clone(), failed: out.failed, took_ms, pictures: out.pictures.clone()
             })?
         }
-        if is_circling(recent) {
+        if score >= CIRCLING {
             return Turn { chat: move c, end: .Failed("Stopped: the model kept repeating the same calls and getting the same results. Send a message to go on.") }
         }
     }
     Turn { chat: move c, end: .Failed("Stopped after ${s.max_steps} steps in one turn. Send a message to go on.") }
 }
 
-/// Whether the latest calls were only one or two different ones, over and over, with nothing new coming back.
-fn is_circling(recent: Vec<str>) -> bool {
-    if recent.len() < LOOP_WINDOW { return false }
-    let kinds: Vec<str> = []
-    for r in recent { if !kinds.contains(r) { kinds.push(r.clone()) } }
-    kinds.len() <= 2
-}
+/// Goes up when a call gives a result it gave before in this turn, and down by more when something new
+/// comes back. A model rotating between several useless calls climbs; one that edits between test runs does not.
+pub fn circling_score(score: u64, repeated: bool) -> u64 { if repeated { score + 1 } else if score > 2 { score - 2 } else { 0 } }
 
 /// Asks the model for a short title. `asked` and `answered` are the chat's first message and reply.
 pub fn make_title(s: Setup, asked: str, answered: str) -> str needs { http.Client, Front } fails { ModelError } {

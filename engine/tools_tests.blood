@@ -32,6 +32,22 @@ test "bash returns output and exit status" {
     }
 }
 
+test "a path with a space and no quotes is explained" {
+    provide { std.sys.Host, hemo.Sandbox.Seatbelt, Answer(false) } {
+        let t = std.r#test.TempDir.with_prefix("hemo")?
+        defer std.r#test.TempDir.close(move t)?
+        let p = place(t.path())?
+        std.sys.Fs.make_dir_all("${p.home}/camera stuf")?
+        std.sys.Fs.make_dir_all("${p.folder}/my own files")?
+        let far = hemo.run_tool(p, sh("ls -la ${p.home}/camera stuf/"))
+        assert far.failed && far.text.contains("[\"${p.home}/camera stuf/\" exists") && far.text.contains("double quotes")
+        assert hemo.run_tool(p, sh("ls my own files")).text.contains("/my own files\" exists")
+        // Nothing to say when the quotes are there, or the path is simply wrong.
+        assert !hemo.run_tool(p, sh("ls \"${p.home}/camera stuf\" nope")).text.contains("double quotes")
+        assert !hemo.run_tool(p, sh("ls nope at all")).text.contains("double quotes")
+    }
+}
+
 test "the sandbox blocks writing outside the roots, however it is tried" {
     provide { std.sys.Host, hemo.Sandbox.Seatbelt, Answer(false) } {
         let t = std.r#test.TempDir.with_prefix("hemo")?

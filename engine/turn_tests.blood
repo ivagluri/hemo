@@ -108,9 +108,26 @@ test "a model that repeats itself is told, then stopped" {
         assert t.end is .Failed(why) && why.contains("repeating")
         let results: Vec<str> = []
         for e in t.chat.events { if e.kind == "result" { results.push(e.text.clone()) } }
-        assert results.len() == 8
+        assert results.len() == 7
         assert !results[1].contains("exact call") && results[2].contains("exact call")
     }
+}
+
+test "rotating between useless calls ends a turn, and steady work does not" {
+    // What a small model did in a real chat: 22 calls, only four of them different.
+    let seen: Set<u8> = Set.new()
+    let score: u64 = 0
+    let calls: u64 = 0
+    for c in "ABBBABBCCCCCABBDCCABBC".chars() {
+        if score >= 6 { break }
+        calls += 1
+        score = hemo.circling_score(score, !seen.insert(c.to_u8()))
+    }
+    assert score >= 6 && calls == 11
+    // Test, edit, test, edit: the same failure each time, but a new edit between.
+    let work: u64 = 0
+    for _ in 0..50 { work = hemo.circling_score(hemo.circling_score(work, true), false) }
+    assert work == 0
 }
 
 test "an edited prompt takes effect in a chat already going, and only once" {

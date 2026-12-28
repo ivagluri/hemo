@@ -122,7 +122,28 @@ fn bash(p: Place, a: BashArgs) -> Outcome needs { std.sys.Fs, std.sys.Process, S
     cmd.env = .Some(p.env.clone())
     let file = "${p.chat_dir}/output/${p.serial}.txt"
     let limit = std.num.clamp(a.timeout_seconds, 1, 3600)
-    capture(cmd, file, limit) catch { std.sys.IoError { kind, path } => failed("Could not run the command: $kind ($path)") }
+    let out = capture(cmd, file, limit) catch { std.sys.IoError { kind, path } => failed("Could not run the command: $kind ($path)") }
+    if out.failed && out.text.contains("No such file or directory") && unquoted_path(p, a.command) is .Some(path) {
+        out.text.push("\n[\"$path\" exists, but its name has a space. Put the whole path in double quotes.]")
+    }
+    out
+}
+
+/// A path with a space that `command` names without quotes, so the shell split it. Models rarely see why that failed.
+fn unquoted_path(p: Place, command: str) -> Option<str> needs { std.sys.Fs } {
+    if command.contains("\"") || command.contains("'") || command.contains("\\") { return .None }
+    let words = command.replace("\n", " ").split(" ")
+    for i in 0..words.len() {
+        if words[i].is_empty() || words[i].starts_with("-") { continue }
+        if std.sys.Fs.exists(full_path(p, words[i])) catch { std.sys.IoError { .. } => true } { continue }
+        let whole = words[i].clone()
+        for j in i + 1..std.num.min(i + 7, words.len()) {
+            whole.push(" ${words[j]}")
+            let path = full_path(p, whole)
+            if std.sys.Fs.exists(path) catch { std.sys.IoError { .. } => false } { return .Some(path) }
+        }
+    }
+    .None
 }
 
 /// Runs `cmd` with its output in `file`. A file, not a pipe, so a program left running in the
