@@ -45,6 +45,8 @@ pub struct Settings {
     pub compact_at: u64 = 85
     pub provider: Vec<ProviderRow> = []
     pub tool_server: Vec<ToolServer> = []
+    /// Whether commands and skills made for other agents count too.
+    pub other_agents: bool = true
 }
 
 @derive(std.Show)

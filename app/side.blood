@@ -229,7 +229,9 @@ fn draw_picker(s: State, p: Picker, mut v: ui.View<Msg>) {
                         line.text(mut v, row, 0, "›", .Title)
                     }
                     line.text(mut v, row, 2, it.label, if k == p.at { .Bold } else { .Text })
-                    line.text(mut v, row, std.num.min(wide, 60) + 5, it.detail, .Dim)
+                    let from = std.num.min(wide, 60) + 5
+                    let cols = ((s.view_w - PAD * 2.0) / s.char_w).to_u64()
+                    if cols > from + 1 { line.text(mut v, row, from, cut(it.detail, cols - from), .Dim) }
                 }
             }
             v.spacer("room", .Fill, .Fixed(1.0))

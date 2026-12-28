@@ -35,6 +35,7 @@ pub struct Job {
     pub model: hemo.ModelRow
     pub effort: str
     pub servers: Vec<hemo.ToolServer>
+    pub other_agents: bool
     /// The environment for tools.
     pub env: Vec<str>
     /// The API key from the environment, if that is where it comes from.
@@ -257,7 +258,8 @@ fn one_turn(boot: Boot, job: Job, news: std.sync.Channel<News>, flag: std.sync.A
         std.sys.IoError { kind, .. } => fail TurnError { why: "Can't read ${hemo.prompt_path(boot.root)}: $kind" }
         std.Malformed { .. } => fail TurnError { why: "${hemo.prompt_path(boot.root)} is not valid text." }
     }
-    c.use_prompt(prompt) catch { std.sys.IoError { kind, .. } => fail TurnError { why: "Could not save the chat: $kind" } }
+    let places = hemo.Places { folder: c.folder(), hemo: boot.root.clone(), home: boot.home.clone(), others: job.other_agents }
+    c.use_prompt(prompt, hemo.skill_list(hemo.find_recipes(places))) catch { std.sys.IoError { kind, .. } => fail TurnError { why: "Could not save the chat: $kind" } }
     c.use_tools(job.servers, job.model.sees()) catch { std.sys.IoError { kind, .. } => fail TurnError { why: "Could not save the chat: $kind" } }
     if c.new_context() is .Some(x) { tell(news, host, job.page, .About(x.clone())) }
     let folder = c.folder()
@@ -271,7 +273,7 @@ fn one_turn(boot: Boot, job: Job, news: std.sync.Channel<News>, flag: std.sync.A
     }
     let words = job.text.clone()
     let setup = hemo.Setup {
-        attached: job.pictures.clone(), compact_at: job.compact_at, servers: job.servers.clone(), base_url: job.provider.base_url.clone(), key
+        attached: job.pictures.clone(), compact_at: job.compact_at, servers: job.servers.clone(), other_agents: job.other_agents, base_url: job.provider.base_url.clone(), key
         model: hemo.Model { id: job.model.id.clone(), context: job.model.size(), images: job.model.sees() }
         effort: job.effort.clone()
         place: hemo.Place { folder: real, roots, chat_dir: c.dir.clone(), hemo: std.sys.Fs.resolve(boot.root) catch { std.sys.IoError { .. } => boot.root.clone() }, home: boot.home.clone(), env: job.env.clone() }

@@ -12,7 +12,7 @@ pub struct Picture { pub file: str, pub mime: str }
 
 /// One line of the log. `kind` says which fields matter:
 /// - `chat`: `folder`, `model` and `text`, the system prompt. Always first.
-/// - `user`: `text` and `pictures`.
+/// - `user`: `text` and `pictures`. `given` is what the model gets in place of `text` when that started a command or a skill.
 /// - `assistant`: `text`, `reasoning`, `calls`, `finish`, `model` and the token counts.
 /// - `result`: `call`, `name`, `text`, `failed`, `took_ms` and `pictures`.
 /// - `mode`: `text`, `sandboxed` or `full`.
@@ -28,6 +28,8 @@ pub struct Event {
     pub at: str = ""
     @std.Json(omit_empty: true)
     pub text: str = ""
+    @std.Json(omit_empty: true)
+    pub given: str = ""
     @std.Json(omit_empty: true)
     pub reasoning: str = ""
     @std.Json(omit_empty: true)
@@ -52,6 +54,9 @@ pub struct Event {
     /// How long a tool ran.
     pub took_ms: u64 = 0
 }
+
+/// A message's text as the model gets it.
+pub fn Event.said(e: Event) -> str { if e.given.is_empty() { e.text.clone() } else { e.given.clone() } }
 
 /// The log is unreadable at `line`.
 @derive(std.Show)
@@ -169,10 +174,11 @@ pub fn Chat.system(c: Chat) -> str {
     text
 }
 
-/// Switches the chat to `prompt` and its folder's instructions, if it was started or last used with others.
-pub fn Chat.use_prompt(mut c: Chat, prompt: str) needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+/// Switches the chat to `prompt`, its folder's instructions and `skills`, if it was started or last used with others.
+pub fn Chat.use_prompt(mut c: Chat, prompt: str, skills: str = "") needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
     let rules = find_instructions(c.folder())
-    let whole = if rules.is_empty() { prompt.trim().clone() } else { "${prompt.trim()}\n\n$rules" }
+    let whole = prompt.trim().clone()
+    for part in [rules, skills.clone()] { if !part.is_empty() { whole.push("\n\n$part") } }
     let text = system_prompt(whole, c.folder(), c.events[0].at[0..10], c.folder() == c.dir)
     if text != c.system() { c.append(Event { kind: "system", text })? }
 }

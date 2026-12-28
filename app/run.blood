@@ -17,12 +17,7 @@ fn Page.hear(mut s: Page, move n: Said, root: str) -> Option<u64> {
             s.folder = move folder
         }
         .About(x) => {
-            // Before the message, where it also is in the log.
-            let at = if count > 0 && s.log.blocks[count - 1].kind == .User { count - 1 } else { count }
-            let after: Vec<Block> = []
-            while s.log.blocks.len() > at { after.push(s.log.blocks.pop() catch { NotFound { .. } => break }) }
-            s.log.blocks.push(context_block(x))
-            for b in after { s.log.blocks.push(b.clone()) }
+            let at = s.before_message(context_block(x))
             return .Some(at)
         }
         .Took { ids, text, pictures } => {
@@ -59,6 +54,7 @@ fn Page.hear(mut s: Page, move n: Said, root: str) -> Option<u64> {
                 .Reasoning(t) => return .Some(s.grow(.Thinking, t))
                 .Text(t) => return .Some(s.grow(.Answer, t))
                 .ReasoningEnd => return s.finish_last()
+                .Meant(x) => return .Some(s.before_message(context_block(x)))
                 .Given(x) => {
                     s.log.blocks.push(context_block(x))
                     return .Some(count)
@@ -104,6 +100,17 @@ fn Page.hear(mut s: Page, move n: Said, root: str) -> Option<u64> {
         }
     }
     .None
+}
+
+/// Puts a block before the last message, where it also is in the log.
+fn Page.before_message(mut s: Page, move b: Block) -> u64 {
+    let count = s.log.blocks.len()
+    let at = if count > 0 && s.log.blocks[count - 1].kind == .User { count - 1 } else { count }
+    let after: Vec<Block> = []
+    while s.log.blocks.len() > at { after.push(s.log.blocks.pop() catch { NotFound { .. } => break }) }
+    s.log.blocks.push(move b)
+    for x in after { s.log.blocks.push(x.clone()) }
+    at
 }
 
 /// Adds streamed text to the block being written, starting one if needed.
@@ -187,7 +194,8 @@ fn look(o: Options) -> Found needs { std.sys.Fs, std.sys.Env } {
         shelf: Shelf { data: data.clone() }
     }
     try {
-        std.sys.Fs.make_dir_all(f.boot.root)?
+        // The person's own commands and skills have a place in plain sight from the start.
+        for d in ["Commands", "Skills"] { std.sys.Fs.make_dir_all("${f.boot.root}/$d")? }
         f.settings = hemo.load_settings(data)?
         f.env = hemo.tool_env(f.settings)
         for p in f.settings.provider { if !p.key_env.is_empty() { f.keys.push((p.name.clone(), std.sys.Env.var(p.key_env) ?? "")) } }
@@ -237,6 +245,7 @@ fn start(o: Options) -> u8
     if found.settings.provider.is_empty() && found.problem.is_empty() { s.page.log.push(Block { kind: .Note, text: NO_MODEL }) }
     if !found.problem.is_empty() { s.page.log.push(Block { kind: .Note, text: found.problem.clone(), failed: true }) }
     s.read_all()
+    s.read_recipes()
     let script = if o.script.is_empty() { Script {} } else { Script.load(o.script) }
     let jobs = std.sync.Channel.new<Work>(0)
     defer std.sync.Channel.release(move jobs)
@@ -404,7 +413,7 @@ fn State.launch_page(mut s: State, mut p: Page, jobs: std.sync.Channel<Work>, ti
     p.running = true
     let _ = jobs.try_send(.Message(Job {
         page: p.key, flag, id: p.id.clone(), text: t.text.clone(), pictures: t.pictures.clone(), compact: t.compact, compact_at: s.settings.compact_at, folder: p.folder.clone(), full: p.full
-        provider: provider.clone(), model: model.clone(), effort: p.effort.clone(), servers: s.settings.tool_server.clone(), env: s.env.clone(), key
+        provider: provider.clone(), model: model.clone(), effort: p.effort.clone(), servers: s.settings.tool_server.clone(), other_agents: s.settings.other_agents, env: s.env.clone(), key
     }))
     let _ = ticks.try_send(1)
 }

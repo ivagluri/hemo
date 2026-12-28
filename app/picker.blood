@@ -32,6 +32,12 @@ pub enum Act {
     AddServer
     /// Opens the settings on the tool servers, or on a new one.
     ToolServers
+    /// Looks for commands and skills again.
+    ReadRecipes
+    /// Starts a command or a skill, or puts its name in the message box for the person to add to.
+    UseRecipe { name: str, now: bool }
+    /// Whether those made for other agents count.
+    ToggleOthers
     /// Has the model summarize the older part of the chat.
     Compact
     /// The slider for when that happens by itself, and what it sets, in percent.
@@ -80,7 +86,7 @@ pub fn Picker.shown(p: Picker) -> Vec<u64> {
     let want = p.text.lower()
     for i in 0..p.items.len() {
         // Commands match from their start. Anything else matches anywhere.
-        let hit = if p.slash { p.items[i].label.starts_with("/$want") } else { "${p.items[i].label} ${p.items[i].detail}".lower().contains(want) }
+        let hit = if p.slash { p.items[i].label.lower().starts_with("/$want") } else { "${p.items[i].label} ${p.items[i].detail}".lower().contains(want) }
         if hit { out.push(i) }
     }
     out
@@ -140,8 +146,32 @@ pub fn commands() -> Picker {
         ("/new", "Start a chat  ⌘N", Act.NewChat("")), ("/title", "Rename this chat", Act.AskChatName(""))
         ("/move", "Move this chat to a project, or out of one", Act.PickProject("")), ("/project", "Add a project", Act.AddProject)
         ("/delete", "Move this chat to the Trash  ⇧⌘⌫", Act.Delete("")), ("/compact", "Summarize the older part of this chat, to free context", Act.Compact), ("/autocompact", "Choose how full the context gets before that happens by itself", Act.PickAutoCompact)
-        ("/server", "Add a server", Act.AddServer), ("/mcp", "Tool servers, which give the model more tools", Act.ToolServers), ("/permission", "Switch between sandbox and full access", Act.Permission)
+        ("/server", "Add a server", Act.AddServer), ("/mcp", "Tool servers, which give the model more tools", Act.ToolServers), ("/other-agents", "Use commands and skills made for other agents too, or not", Act.ToggleOthers), ("/permission", "Switch between sandbox and full access", Act.Permission)
         ("/settings", "Servers, models and the system prompt  ⌘,", Act.Settings), ("/prompt", "Edit the system prompt", Act.Prompt), ("/sidebar", "Show or hide the chat list  ⌘B", Act.ToggleSide)
     ] { p.items.push(Item { label: label.clone(), detail: detail.clone(), act: act.clone() }) }
     p
+}
+
+/// Hemo's commands, then the person's own and the skills. A file can't take the name of one of Hemo's.
+fn State.commands(s: State) -> Picker {
+    let p = commands()
+    for r in s.recipes {
+        let label = "/${r.name}"
+        if !r.for_person || p.items.any({ x => x.label == label }) { continue }
+        // One that takes no words can start at once.
+        p.items.push(Item { label, detail: "${if r.hint.is_empty() { "" } else { "${r.hint}  " }}${r.about}", act: .UseRecipe { name: r.name.clone(), now: !r.skill && !r.fills && r.hint.is_empty() } })
+    }
+    p
+}
+
+/// Looks for commands and skills where the chat on screen works.
+fn State.read_recipes(mut s: State) needs { std.sys.Fs } {
+    s.recipes = hemo.find_recipes(hemo.Places { folder: s.page.folder.clone(), hemo: s.shelf.data.clone(), home: s.home.clone(), others: s.settings.other_agents })
+    if s.picker is .Some(p) && p.slash {
+        let q = s.commands()
+        q.text = p.text.clone()
+        q.preedit = p.preedit.clone()
+        q.at = std.num.min(p.at, std.num.max(q.shown().len(), 1) - 1)
+        s.picker = .Some(move q)
+    }
 }

@@ -597,6 +597,7 @@ pub fn blocks_of(c: hemo.Chat) -> Vec<Block> {
                 if hemo.context_changes(had, has, had_tools, has_tools) is .Some(x) { out.push(context_block(x)) }
                 had_tools = has_tools.clone()
                 had = has.clone()
+                if !e.given.is_empty() { out.push(context_block(hemo.recipe_context(e))) }
                 let b = Block { kind: .User, text: e.text.clone() }
                 for p in e.pictures { b.pictures.push("${c.dir}/${p.file}") }
                 out.push(move b)

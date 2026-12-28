@@ -1,6 +1,6 @@
 # What Hemo tells the model
 
-Everything built into Hemo that a model gets and you did not write, word for word. `<…>` stands for what differs. None of it can be changed in the app; the system prompt can, with `/prompt`. The suites `compact.py`, `servers.py` and `window.py` in `app/tests` check this file against what is really sent, so change both together.
+Everything built into Hemo that a model gets and you did not write, word for word. `<…>` stands for what differs. None of it can be changed in the app; the system prompt can, with `/prompt`. The suites `compact.py`, `servers.py`, `recipes.py` and `window.py` in `app/tests` check this file against what is really sent, so change both together.
 
 ## With every message
 
@@ -20,6 +20,12 @@ Before the text of `AGENTS.md` and `CLAUDE.md` files:
 
 ```text
 The project's instructions for agents follow. Where they disagree, the last one wins, and what the user says wins over all of them. A folder deeper in the project may have an AGENTS.md or CLAUDE.md of its own: read it before you change files there.
+```
+
+Before the list of skills, each with its file and its own description:
+
+```text
+Skills are files with instructions for particular kinds of work. When a task fits one of these, read its file first, then follow it. Paths in a skill start from the folder it is in.
 ```
 
 If you have not written a system prompt, the one that `/prompt` shows is used.
@@ -63,6 +69,20 @@ Cover what the user wants, in their own words where it matters, and any rules th
 ```
 
 If that fails, the same is asked once more with the chat as plain text below it, after `The chat:`.
+
+## When you start a command or a skill
+
+A message such as `/review the parser` reaches the model as the text of that file, with your words where it asks for them, or else at its end. Around a skill's text:
+
+```text
+The user wants you to use the skill <name>. Paths in it start from <folder>.
+
+<skill>
+<its text>
+</skill>
+```
+
+The Context line above your message opens to the whole of it.
 
 ## Small notes
 

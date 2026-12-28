@@ -1,0 +1,209 @@
+/// Commands and skills: Markdown files with instructions. The person starts either with `/name`. Skills are also listed
+/// for the model, which reads the file when a task calls for it.
+namespace hemo
+
+pub struct Recipe {
+    pub name: str
+    pub about: str = ""
+    /// What to write after the name, as its author put it.
+    pub hint: str = ""
+    pub path: str
+    pub skill: bool = false
+    /// Whether the model may start it by itself, and the person with `/`.
+    pub for_model: bool = false
+    pub for_person: bool = true
+    /// Whether it has places for what the person writes after its name.
+    pub fills: bool = false
+}
+
+/// Where to look: the folder a chat works in, Hemo's own and the person's. `others` adds those made for other agents.
+pub struct Places { pub folder: str = "", pub hemo: str = "", pub home: str = "", pub others: bool = true }
+
+const SKILLS: str = "Skills are files with instructions for particular kinds of work. When a task fits one of these, read its file first, then follow it. Paths in a skill start from the folder it is in."
+
+const USE: str = "The user wants you to use the skill"
+
+/// Every command and skill there is. Of two with one name the first counts: the project's, the closest folder first,
+/// then those in Hemo's folder, then those made for other agents.
+pub fn find_recipes(w: Places) -> Vec<Recipe> needs { std.sys.Fs } {
+    let out: Vec<Recipe> = []
+    let near: Vec<str> = []
+    if !w.folder.is_empty() { for d in project_folders(w.folder) { near.push(d.clone()) } }
+    near.reverse()
+    for d in near { add_from(d, "Commands", "Skills", mut out) }
+    if !w.hemo.is_empty() { add_from(w.hemo, "Commands", "Skills", mut out) }
+    if w.others {
+        if !w.home.is_empty() && !near.contains(w.home) { near.push(w.home.clone()) }
+        for d in near {
+            add_from("$d/.claude", "commands", "skills", mut out)
+            add_from("$d/.agents", "commands", "skills", mut out)
+        }
+    }
+    out
+}
+
+fn add_from(dir: str, commands: str, skills: str, mut out: Vec<Recipe>) needs { std.sys.Fs } {
+    let all = std.sys.Fs.list(dir) catch { std.sys.IoError { .. } => return }
+    for skill in [false, true] {
+        let name = if skill { skills } else { commands }
+        // By its exact name. A Mac would also take a project's `commands` folder, full of code, for `Commands`.
+        if !all.any({ x => x.name == name }) { continue }
+        let found = std.sys.Fs.list("$dir/$name") catch { std.sys.IoError { .. } => continue }
+        let names: Vec<str> = []
+        for x in found { if !x.name.starts_with(".") { names.push(x.name.clone()) } }
+        names.sort()
+        for x in names {
+            let file = x.ends_with(".md")
+            if !file && !skill { continue }
+            let path = if file { "$dir/$name/$x" } else { "$dir/$name/$x/SKILL.md" }
+            let called = if file { x[0..x.len() - 3].clone() } else { x.clone() }
+            if out.any({ r => r.name == called }) { continue }
+            let text: Option<str> = try std.sys.Fs.read_text(path)
+            if text is .Some(t) { out.push(read_recipe(called, path, t, skill)) }
+        }
+    }
+}
+
+fn read_recipe(name: str, path: str, text: str, skill: bool) -> Recipe {
+    let (facts, body) = front_matter(text)
+    let about = fact(facts, "description")
+    if about.is_empty() { about = first_line(body.replace("#", "")) }
+    let (_, fills) = fill_in(body, "")
+    Recipe {
+        name: name.clone(), about, hint: fact(facts, "argument-hint"), path: path.clone(), skill, fills
+        for_model: skill && fact(facts, "disable-model-invocation") != "true", for_person: fact(facts, "user-invocable") != "false"
+    }
+}
+
+fn fact(facts: Vec<(str, str)>, key: str) -> str {
+    for (k, v) in facts { if k == key { return v.clone() } }
+    ""
+}
+
+/// The facts between two `---` lines at the top of a file, and the text after them. Read loosely, because many are not
+/// quite the YAML they are meant to be.
+pub fn front_matter(text: str) -> (Vec<(str, str)>, str) {
+    let facts: Vec<(str, str)> = []
+    let lines = text.replace("\r", "").split("\n")
+    if lines[0].trim_end() != "---" { return (facts, text.trim().clone()) }
+    let end: u64 = 1
+    while end < lines.len() && lines[end].trim_end() != "---" { end += 1 }
+    if end == lines.len() { return (facts, text.trim().clone()) }
+    for i in 1..end {
+        let line = lines[i].trim().clone()
+        if line.is_empty() || line.starts_with("#") { continue }
+        let colon = line.find(":") catch { NotFound { .. } => 0 }
+        if lines[i].starts_with(" ") || lines[i].starts_with("\t") || colon == 0 {
+            // More of the value above.
+            if facts.is_empty() { continue }
+            let n = facts.len() - 1
+            let (k, v) = facts[n].clone()
+            facts[n] = (k, "$v $line".trim().clone())
+            continue
+        }
+        let value = line[colon + 1..line.len()].trim().clone()
+        if [">", "|", ">-", "|-", ">+", "|+"].any({ x => x == value }) { value = "" }
+        facts.push((line[0..colon].clone(), value))
+    }
+    for i in 0..facts.len() {
+        let (k, v) = facts[i].clone()
+        for mark in ["\"", "'"] { if v.len() > 1 && v.starts_with(mark) && v.ends_with(mark) { facts[i] = (k.clone(), v[1..v.len() - 1].clone().replace("\\\"", "\"")) } }
+    }
+    (facts, std.text.join(lines.slice(end + 1, lines.len()), "\n").trim().clone())
+}
+
+/// Puts what the person wrote after the name where the text asks for it: `$ARGUMENTS` or `$@` for all of it, `$1` for
+/// one word, `${1:-this}` for a word or else `this`. The second value is whether the text asked.
+pub fn fill_in(text: str, args: str) -> (str, bool) {
+    let words = split_words(args)
+    let out = ""
+    let asked = false
+    let at: u64 = 0
+    while at < text.len() {
+        let next = text.find_from("$$", at) catch { NotFound { .. } => text.len() }
+        out.push(text[at..next])
+        at = next
+        if at == text.len() { break }
+        let rest = text[at + 1..text.len()].clone()
+        let key = ""
+        let other = ""
+        let len: u64 = 0
+        if rest.starts_with("ARGUMENTS") { key = "@"; len = 9 } else if rest.starts_with("@") { key = "@"; len = 1 } else if !rest.is_empty() && rest.byte(0) >= '1' && rest.byte(0) <= '9' { key = rest[0..1].clone(); len = 1 } else if rest.starts_with("{") {
+            let close = rest.find("}") catch { NotFound { .. } => 0 }
+            let inside = if close > 0 { rest[1..close].clone() } else { "" }
+            let split = inside.find(":-") catch { NotFound { .. } => inside.len() }
+            let k = inside[0..split].clone()
+            if k == "@" || k == "ARGUMENTS" || (k.len() == 1 && k.byte(0) >= '1' && k.byte(0) <= '9') {
+                key = if k == "ARGUMENTS" { "@" } else { k }
+                if split < inside.len() { other = inside[split + 2..inside.len()].clone() }
+                len = close + 1
+            }
+        }
+        if len == 0 {
+            out.push("$$")
+            at += 1
+            continue
+        }
+        asked = true
+        let value = if key == "@" { args.trim().clone() } else { words.get_cloned((key.byte(0) - '1').to_u64()) ?? "" }
+        out.push(if value.is_empty() { other } else { value })
+        at += 1 + len
+    }
+    (out, asked)
+}
+
+/// Words, where quotes hold several together.
+fn split_words(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let word = ""
+    let quote = ""
+    let some = false
+    for c in text.chars() {
+        let ch = ""
+        ch.push_char(c)
+        if !quote.is_empty() { if ch == quote { quote = "" } else { word.push(ch) } } else if (ch == "\"" || ch == "'") && word.is_empty() {
+            quote = move ch
+            some = true
+        } else if ch == " " || ch == "\n" || ch == "\t" {
+            if some || !word.is_empty() { out.push(std.mem.take(mut word)) }
+            some = false
+        } else { word.push(ch) }
+    }
+    if some || !word.is_empty() { out.push(word) }
+    out
+}
+
+/// The skills as the model is told of them, or `""`.
+pub fn skill_list(all: Vec<Recipe>) -> str {
+    let lines = ""
+    for r in all { if r.for_model { lines.push("\n- ${r.name} (${r.path}): ${r.about}") } }
+    if lines.is_empty() { "" } else { "$SKILLS\n$lines" }
+}
+
+/// What the model gets for a message that starts a command or a skill, and how to show that. `.None` for any other.
+pub fn meant(w: Places, text: str) -> Option<(Context, str)> needs { std.sys.Fs } {
+    if !text.starts_with("/") { return .None }
+    let hit: Option<Recipe> = .None
+    for r in find_recipes(w) {
+        let start = "/${r.name}"
+        if !r.for_person || !(text == start || text.starts_with("$start ") || text.starts_with("$start\n")) { continue }
+        // Names may have spaces, so the longest one is meant.
+        if hit is .Some(h) && h.name.len() >= r.name.len() { continue }
+        hit = .Some(r.clone())
+    }
+    let .Some(r) = hit else { return .None }
+    let file: Option<str> = try std.sys.Fs.read_text(r.path)
+    let .Some(whole) = file else { return .None }
+    let args = text[r.name.len() + 1..text.len()].trim().clone()
+    let (_, body) = front_matter(whole)
+    let (full, asked) = fill_in(body, args)
+    if r.skill { full = "$USE ${r.name}. Paths in it start from ${std.path.parent(r.path) ?? "/"}.\n\n<skill>\n$full\n</skill>" }
+    if !asked && !args.is_empty() { full.push("\n\n$args") }
+    .Some((recipe_context(Event { kind: "user", text: text.clone(), given: full.clone() }), full))
+}
+
+/// What the person sees for a message that started a command or a skill.
+pub fn recipe_context(e: Event) -> Context {
+    let name = e.text.split("\n")[0].split(" ")[0].replace("/", "")
+    Context { line: "Context: ${if e.given.starts_with(USE) { "skill" } else { "command" }} ${name} (about ${tokens(e.given.len())} tokens)", text: e.given.clone() }
+}

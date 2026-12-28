@@ -130,6 +130,8 @@ pub struct State {
     next_key: u64 = 1
     shelf: Shelf
     settings: hemo.Settings = hemo.Settings {}
+    /// The commands and skills found last.
+    recipes: Vec<hemo.Recipe> = []
     /// The environment for tools.
     env: Vec<str> = []
     /// Keys that come from the environment, as (provider, key).
@@ -560,7 +562,11 @@ fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
             s.picker = .Some(q)
         } else { s.page.composer.preedit = t.clone() }
         // A slash in an empty box lists the commands.
-        .Text(t) if t == "/" && s.page.composer.text.is_empty() && !s.editing() => s.picker = .Some(commands())
+        .Text(t) if t == "/" && s.page.composer.text.is_empty() && !s.editing() => {
+            s.picker = .Some(s.commands())
+            // They may have changed since they were last read.
+            s.wants.acts.push(.ReadRecipes)
+        }
         .Do(a) => s.wants.acts.push(a.clone())
         .SidePress { x, y, clicks, menu } => s.side_press(x, y, clicks, menu)
         .MenuAt { x, y } => {

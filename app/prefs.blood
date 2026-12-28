@@ -4,7 +4,7 @@ namespace app
 
 /// Something the keyboard can stop at. Models are counted within the provider shown.
 @derive(Copy, Eq, Show)
-pub enum Stop { Back, Provider(u64), Add, Prompt, Percent, Url, Key, Context(u64), Sees(u64), Remove, Tool(u64), AddTool, Command, Name, Folder, On }
+pub enum Stop { Back, Provider(u64), Add, Prompt, Percent, Url, Key, Context(u64), Sees(u64), Remove, Tool(u64), AddTool, Command, Name, Folder, On, Others }
 
 pub struct Cell { pub col: u64, pub text: str, pub tone: Tone = .Text, pub stop: Option<Stop> = .None, pub cols: u64 = 0 }
 
@@ -102,6 +102,9 @@ pub fn Prefs.rows(p: Prefs, s: hemo.Settings, cols: u64) -> Vec<Vec<Cell>> {
             Cell { col: 13, text: cut("% of the model's context. 0 is only with /compact.", cols - std.num.min(cols, 14)), tone: .Dim }
         ])
         out.push([Cell { col: 2, text: p.why.clone(), tone: .Warn }])
+        out.push([Cell { col: 0, text: "Commands and skills", tone: .Head }])
+        out.push([Cell { col: 2, text: cut("Yours are Markdown files in the Commands and Skills folders, next to your chats.", cols - 3), tone: .Dim }])
+        out.push([Cell { col: 2, text: if s.other_agents { "[x]" } else { "[ ]" }, stop: .Some(.Others), cols: 3 }, Cell { col: 7, text: cut("Also those made for other agents, in .claude and .agents folders", cols - std.num.min(cols, 8)), tone: .Text }])
         return out
     }
     if i >= s.provider.len() { return out }
@@ -482,6 +485,7 @@ fn State.pref_act(mut s: State, stop: Stop) needs { std.sys.Fs, hemo.Keyring } {
             s.settings.provider.push(hemo.ProviderRow { name: "", base_url: "" })
             s.open_provider(s.settings.provider.len() - 1)
         }
+        .Others => { s.wants.acts.push(.ToggleOthers); return }
         .Tool(k) => s.open_tool(k)
         .AddTool => {
             s.settings.tool_server.push(hemo.ToolServer {})

@@ -34,8 +34,16 @@ pub fn context_changes(before: str, now: str, tools_before: str = "", tools_now:
     let new = sections(now)
     let names: Vec<str> = []
     let texts: Vec<str> = []
-    for i in 0..3u64 {
+    for i in 0..4u64 {
         if new[i] == old[i] { continue }
+        if i == 2 {
+            let now_has = skills_in(new[i])
+            let more: Vec<str> = []
+            for x in now_has { if !old[i].contains(x.1) { more.push(x.0.clone()) } }
+            if more.len() > 3 { names.push("${more.len()} skills") } else if !more.is_empty() { names.push("${if more.len() == 1 { "skill" } else { "skills" }} ${std.text.join(more, ", ")}") } else { names.push("fewer skills") }
+            if !new[i].is_empty() { texts.push(new[i].clone()) }
+            continue
+        }
         if new[i].is_empty() {
             names.push(if i == 1 { "project instructions gone" } else { "system prompt now empty" })
             continue
@@ -76,18 +84,32 @@ pub fn Chat.new_context(c: Chat) -> Option<Context> {
     context_changes(before, now, had, has)
 }
 
-/// A system message as `system_prompt` puts it together: the prompt, the project's instructions, and the facts.
+/// A system message as `system_prompt` puts it together: the prompt, the project's instructions, the skills, and the facts.
 fn sections(system: str) -> Vec<str> {
-    let facts = system.len()
+    // The last ones, because a prompt may use the same words.
+    let facts = last_of(system, "Working folder: ")
+    let skills = last_of(system[0..facts], SKILLS)
+    let rules = system[0..skills].find(INTRO) catch { NotFound { .. } => skills }
+    [system[0..rules].trim().clone(), system[rules..skills].trim().clone(), system[skills..facts].trim().clone(), system[facts..system.len()].trim().clone()]
+}
+
+/// Where `part` starts for the last time in `text`, or the end of it.
+fn last_of(text: str, part: str) -> u64 {
+    let found = text.len()
     let at: u64 = 0
-    // The last one, because a prompt may use the same words.
     loop {
-        let hit = system.find_from("Working folder: ", at) catch { NotFound { .. } => break }
-        facts = hit
+        let hit = text.find_from(part, at) catch { NotFound { .. } => break }
+        found = hit
         at = hit + 1
     }
-    let rules = system[0..facts].find(INTRO) catch { NotFound { .. } => facts }
-    [system[0..rules].trim().clone(), system[rules..facts].trim().clone(), system[facts..system.len()].trim().clone()]
+    found
+}
+
+/// The skills in the list the model gets: each one's name and whole line.
+fn skills_in(text: str) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    for l in text.lines() { if l.starts_with("- ") { out.push((l[2..l.find(" (") catch { NotFound { .. } => l.len() }].clone(), l.clone())) } }
+    out
 }
 
 fn files_in(text: str) -> Vec<str> {

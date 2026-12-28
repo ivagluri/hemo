@@ -1,0 +1,73 @@
+/// Finding commands and skills, and what the model gets for them.
+namespace hemo.recipes_tests
+
+fn put(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(std.path.parent(path) ?? "/")?
+    std.sys.write_text(path, text)?
+}
+
+fn w() -> hemo.Places { hemo.Places { folder: "/p/sub", hemo: "/h", home: "/me" } }
+
+fn paths(all: Vec<hemo.Recipe>) -> str {
+    let out: Vec<str> = []
+    for r in all { out.push(r.path.clone()) }
+    std.text.join(out, " ")
+}
+
+test "the closest of one name counts, and only folders by their exact name" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/p/.git")?
+        for f in ["/p/sub/Commands/a.md", "/p/Commands/a.md", "/p/Skills/b/SKILL.md", "/h/Skills/b.md", "/h/Commands/c.md", "/p/.claude/commands/c.md", "/p/.claude/commands/d.md", "/me/.agents/skills/e/SKILL.md", "/p/commands/code.md", "/h/Skills/none/notes.txt", "/h/Commands/.hidden.md"] { put(f, "Do it.")? }
+        assert paths(hemo.find_recipes(w())) == "/p/sub/Commands/a.md /p/Skills/b/SKILL.md /h/Commands/c.md /p/.claude/commands/d.md /me/.agents/skills/e/SKILL.md"
+        let own = w()
+        own.others = false
+        assert paths(hemo.find_recipes(own)) == "/p/sub/Commands/a.md /p/Skills/b/SKILL.md /h/Commands/c.md"
+    }
+}
+
+test "facts are read loosely" {
+    let (f, body) = hemo.front_matter("---\r\nname: x\r\ndescription: >-\r\n  Use it: when\r\n  needed\r\nargument-hint: \"[what]\"\r\n---\r\n\r\n# Hi\r\n")
+    assert f == [("name", "x"), ("description", "Use it: when needed"), ("argument-hint", "[what]")] && body == "# Hi"
+    let (none, all) = hemo.front_matter("---\nno end")
+    assert none.is_empty() && all == "---\nno end"
+}
+
+test "what the person writes goes where the file asks" {
+    for (text, args, want) in [
+        ("Look at $$ARGUMENTS.", "a b", "Look at a b."), ("$$1 then $$2!", "'one two' three", "one two then three!"), ("Focus on ${"$"}{1:-all of it}", "", "Focus on all of it")
+        ("Costs $$ and ${"$"}{HOME}", "x", "Costs $$ and ${"$"}{HOME}"), ("$$@", "", "")
+    ] {
+        assert hemo.fill_in(text, args).0 == want
+    }
+    assert !hemo.fill_in("Costs $$ and more", "x").1
+}
+
+test "a message that starts one reaches the model as its text" {
+    provide { std.sys.MemFs } {
+        put("/h/Commands/review.md", "---\ndescription: Reviews\n---\nReview the changes.")?
+        put("/h/Commands/review all.md", "Review everything.")?
+        put("/h/Skills/art/SKILL.md", "---\ndescription: Draws\ndisable-model-invocation: true\n---\nDraw $$1.")?
+        assert hemo.meant(w(), "/review") is .Some(x) && x.1 == "Review the changes." && x.0.line.starts_with("Context: command review (about ")
+        assert hemo.meant(w(), "/review the parser") is .Some(y) && y.1 == "Review the changes.\n\nthe parser"
+        assert hemo.meant(w(), "/review all") is .Some(z) && z.1 == "Review everything."
+        assert hemo.meant(w(), "/art corgi") is .Some(k) && k.1.contains("start from /h/Skills/art.") && k.1.contains("Draw corgi.")
+        for no in ["/reviewer", "review", "/Users/me/file", ""] { assert hemo.meant(w(), no) is .None }
+        // Asked to stay out of the model's list, it does.
+        assert hemo.skill_list(hemo.find_recipes(w())) == ""
+    }
+}
+
+test "skills are told once, and what is new about them" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        std.sys.Fs.make_dir_all("/w")?
+        put("/h/Skills/a/SKILL.md", "---\ndescription: First\n---\nA")?
+        let c = hemo.Chat.create("/d", "one", "/w", "m", "")?
+        c.use_prompt("P", hemo.skill_list(hemo.find_recipes(w())))?
+        assert c.system().contains("- a (/h/Skills/a/SKILL.md): First") && c.new_context() is .Some(x) && x.line.starts_with("Context: system prompt, skill a, what Hemo adds (")
+        c.append(hemo.Event { kind: "user", text: "/a go", given: "the text" })?
+        assert hemo.request_body(c, "m", "", "[]", false).contains("\"content\":\"the text\"")
+        put("/h/Skills/b.md", "Second\nMore")?
+        c.use_prompt("P", hemo.skill_list(hemo.find_recipes(w())))?
+        assert c.new_context() is .Some(y) && y.line.starts_with("Context: skill b (")
+    }
+}

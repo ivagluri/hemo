@@ -265,6 +265,17 @@ fn State.act(mut s: State, move a: Act, reach: Reach, flags: Vec<std.sync.Atomic
             if s.prefs is .None { s.open_prefs() }
             if s.prefs is .Some(_) { if s.settings.tool_server.is_empty() { s.pref_act(.AddTool) } else { s.prefs = .Some(Prefs { focus: .Tool(0) }) } }
         }
+        .ReadRecipes => s.read_recipes()
+        .UseRecipe { name, now } => {
+            s.page.composer.insert("/$name${if now { "" } else { " " }}")
+            if now { s.send(false) }
+        }
+        .ToggleOthers => {
+            s.settings.other_agents = !s.settings.other_agents
+            s.keep_settings()
+            s.read_recipes()
+            s.say = .Some(if s.settings.other_agents { "Commands and skills made for other agents count too" } else { "Only your own commands and skills count" })
+        }
         .Compact => if s.page.running || s.page.sending is .Some(_) { s.say = .Some("Wait for the reply, or stop it, to compact the chat") } else if here.is_empty() { s.say = .Some("There is nothing to compact yet") } else {
             s.page.stick = true
             s.page.sending = .Some(Outgoing { text: "", pictures: [], compact: true })

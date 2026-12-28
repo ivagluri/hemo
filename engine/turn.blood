@@ -10,6 +10,8 @@ pub struct Setup {
     pub place: Place
     /// The tool servers in the settings.
     pub servers: Vec<ToolServer> = []
+    /// Whether commands and skills made for other agents count.
+    pub other_agents: bool = true
     /// Paths of pictures to send with the message.
     pub attached: Vec<str> = []
     /// Compacts the chat when it reaches this much of the context, in percent. 0 is never.
@@ -33,7 +35,7 @@ const HOUR_MS: u64 = 3600000
 /// Runs one turn. Fails only when the chat log can't be written, because going on would lose work.
 pub fn run_turn(move c: Chat, move s: Setup, text: str) -> Turn
     needs { http.Client, std.sys.Fs, std.sys.Process, std.sys.Clock, Sandbox, Front, Servers } fails { std.sys.IoError } {
-    c.say(Message { text: text.clone(), pictures: s.attached.clone() })?
+    c.say(s, Message { text: text.clone(), pictures: s.attached.clone() })?
     let tools = c.tools(s.model.images)
     let tries: u64 = 0
     let steps: u64 = 0
@@ -46,7 +48,7 @@ pub fn run_turn(move c: Chat, move s: Setup, text: str) -> Turn
         let stop = Front.stopped()
         let more = if stop { Option<Message>.None } else { Front.steered() }
         if more is .Some(m) {
-            c.say(m)?
+            c.say(s, m)?
             // The person has stepped in, so what went before is no sign of being stuck.
             steps = 0
             score = 0
@@ -156,16 +158,24 @@ fn run_call(s: Setup, call: Call, have: Vec<str>, mut fresh: Vec<str>) -> Outcom
 }
 
 /// Adds what the person said to the chat. A picture that can't be used is said to be missing.
-fn Chat.say(mut c: Chat, m: Message) needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+fn Chat.say(mut c: Chat, s: Setup, m: Message) needs { std.sys.Fs, std.sys.Clock, Front } fails { std.sys.IoError } {
     let text = m.text.clone()
+    let given = ""
+    if meant(Places { folder: s.place.folder.clone(), hemo: s.place.hemo.clone(), home: s.place.home.clone(), others: s.other_agents }, m.text) is .Some(x) {
+        given = x.1.clone()
+        Front.show(.Meant(x.0))
+    }
     let pictures: Vec<Picture> = []
     for i in 0..m.pictures.len() {
         match attach_picture(c.dir, "sent-${c.events.len()}-$i", m.pictures[i]) {
             .Ok(p) => pictures.push(move p)
-            .Err(why) => text.push("\n\n[Not attached: $why]")
+            .Err(why) => {
+                text.push("\n\n[Not attached: $why]")
+                if !given.is_empty() { given.push("\n\n[Not attached: $why]") }
+            }
         }
     }
-    c.append(Event { kind: "user", text, pictures })?
+    c.append(Event { kind: "user", text, given, pictures })?
 }
 
 /// Goes up when a call gives a result it gave before in this turn, and down by more when something new

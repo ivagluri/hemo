@@ -14,7 +14,7 @@ A native chat and coding agent written in Blood. [PLAN.md](PLAN.md) has the deci
 open build/Hemo.app
 ```
 
-Everything is in `~/Hemo` (`$HEMO_HOME` overrides it): `Settings.json`, `System prompt.md`, and a folder for each chat with its record, `chat.jsonl`, and whatever it made. Cmd-comma opens the settings: add a server by its address, and its models are read from it. An API key typed there goes to the Keychain. `/mcp` adds tool servers (MCP over stdio), by the command that starts them.
+Everything is in `~/Hemo` (`$HEMO_HOME` overrides it): `Settings.json`, `System prompt.md`, and a folder for each chat with its record, `chat.jsonl`, and whatever it made. Cmd-comma opens the settings: add a server by its address, and its models are read from it. An API key typed there goes to the Keychain. `Commands` and `Skills` there hold Markdown files that `/name` starts. `/mcp` adds tool servers (MCP over stdio), by the command that starts them.
 
 ## Tests
 
@@ -28,6 +28,7 @@ python3 app/tests/steering.py build/Hemo.app/Contents/MacOS/Hemo DIR # messages 
 python3 app/tests/compact.py build/Hemo.app/Contents/MacOS/Hemo DIR  # compaction; the same way
 python3 app/tests/servers.py build/Hemo.app/Contents/MacOS/Hemo DIR  # tool servers (MCP); the same way
 python3 app/tests/present.py build/Hemo.app/Contents/MacOS/Hemo DIR  # files given by linking them; the same way
+python3 app/tests/recipes.py build/Hemo.app/Contents/MacOS/Hemo DIR  # commands and skills; the same way
 python3 app/tests/settings.py build/Hemo.app/Contents/MacOS/Hemo DIR # the settings screen; the same way
 python3 app/tests/on_screen.py build/Hemo.app/Contents/MacOS/Hemo   # shows a panel for a few seconds; needs ffmpeg
 ```

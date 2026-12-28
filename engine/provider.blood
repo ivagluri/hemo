@@ -175,7 +175,7 @@ pub fn request_body(c: Chat, model: str, effort: str, tools: str, sees: bool) ->
         match e.kind {
             "chat" => if compacted is .None { m.push("{\"role\":\"system\",\"content\":${q(c.system())}}") }
             "user" => {
-                let text = if summary.is_empty() { e.text.clone() } else { "$summary\n\nThe chat goes on:\n\n${e.text}" }
+                let text = if summary.is_empty() { e.said() } else { "$summary\n\nThe chat goes on:\n\n${e.said()}" }
                 summary = ""
                 if e.pictures.is_empty() { m.push("{\"role\":\"user\",\"content\":${q(text)}}") } else {
                     m.push("{\"role\":\"user\",\"content\":[")

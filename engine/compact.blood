@@ -24,7 +24,7 @@ fn is_message(e: Event) -> bool { e.kind == "user" || e.kind == "assistant" || e
 /// About how many tokens an event takes.
 fn weight(e: Event) -> u64 {
     if !is_message(e) { return 0 }
-    let n = e.text.len()
+    let n = e.said().len()
     for c in e.calls { n += c.name.len() + c.args.len() }
     n / 4 + e.pictures.len() * 1000 + 8
 }
@@ -120,7 +120,7 @@ pub fn compact(mut c: Chat, s: Setup, by_hand: bool) -> bool needs { http.Client
     let asked: Option<u64> = .None
     for i in 0..c.events.len() { if c.events[i].kind == "user" { asked = .Some(i) } }
     // In the middle of a long turn, what the person asked for must not depend on the summary.
-    if asked is .Some(i) && i < from { text.push("\n\nThe user's last message, word for word:\n\n${c.events[i].text}") }
+    if asked is .Some(i) && i < from { text.push("\n\nThe user's last message, word for word:\n\n${c.events[i].said()}") }
     let e = Event { kind: "compact", text, from, count: gone, model: s.model.id.clone() }
     c.append(move e)?
     Front.show(.Compacted(compact_context(c.events[c.events.len() - 1])))
@@ -140,7 +140,7 @@ fn Chat.transcript(c: Chat, most: u64) -> str {
     for i in start..c.events.len() {
         let e: view Event = c.events[i]
         match e.kind {
-            "user" => out.push("User: ${e.text}\n\n")
+            "user" => out.push("User: ${e.said()}\n\n")
             "assistant" => {
                 if !e.text.is_empty() { out.push("Assistant: ${e.text}\n\n") }
                 for k in e.calls { out.push("Assistant called ${k.name}: ${clip(k.args)}\n\n") }

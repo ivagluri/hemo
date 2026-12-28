@@ -9,7 +9,7 @@ os.makedirs(T + "/work"), os.makedirs(T + "/home")
 server = subprocess.Popen([sys.executable, HERE + "/fake_model.py", T + "/requests"], stdout=subprocess.PIPE, text=True)
 port = server.stdout.readline().strip()
 with open(T + "/home/Settings.json", "w") as f:
-    json.dump({"default_model": "fake/m", "provider": [{"name": "fake", "base_url": f"http://127.0.0.1:{port}/v1", "key_env": "FAKE_KEY", "model": [{"id": "m"}]}]}, f)
+    json.dump({"default_model": "fake/m", "other_agents": False, "provider": [{"name": "fake", "base_url": f"http://127.0.0.1:{port}/v1", "key_env": "FAKE_KEY", "model": [{"id": "m"}]}]}, f)
 env = dict(os.environ, HEMO_HOME=T + "/home", FAKE_KEY="sesame")
 
 
