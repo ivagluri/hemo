@@ -1,7 +1,7 @@
 """Private chats, which are not saved. usage: private.py PATH_TO_APP [KEEP_DIR]"""
 import glob, os, shutil, subprocess
 
-from harness import MAC, SHOTS, T, asked, done, dump, play, settings
+from harness import SHOTS, T, asked, done, dump, play, settings
 
 settings({"id": "m", "context": 131072, "images": True, "images_set": True})
 TEMP = os.path.realpath(os.environ.get("TMPDIR", "/tmp"))
@@ -67,9 +67,8 @@ try:
     assert not any("sleep" in r for r in rows(d, "stopped")) and not os.path.exists(T + "/data/trash") and traces("zebra", "sleep 5") == [], rows(d, "stopped")
 
     # A picture that was pasted goes with it. Nothing private is left anywhere.
-    if MAC:
-        d = play([f"board p {T}/assets/picture.png", "type /private", "key enter", "sleep 50", "key v cmd", "sleep 300", dump("pasted"), "type look zebra", "key enter", "wait", dump("sent")], *WORK)
-        assert d["pasted"][0]["attached"] == "1" and "look zebra" in d["sent"][1], d["pasted"][0]
+    d = play([f"board p {T}/assets/picture.png", "type /private", "key enter", "sleep 50", "key v cmd", "sleep 300", dump("pasted"), "type look zebra", "key enter", "wait", dump("sent")], *WORK)
+    assert d["pasted"][0]["attached"] == "1" and "look zebra" in d["sent"][1], d["pasted"][0]
     new = set(glob.glob(TEMP + "/hemo-private-*") + glob.glob(TEMP + "/pasted-*")) - before
     assert traces("zebra") == [] and not new, new
     print("ok: private")
