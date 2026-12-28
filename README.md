@@ -6,14 +6,12 @@ A native chat and coding agent written in Blood. [PLAN.md](PLAN.md) has the deci
 |---|---|
 | `engine/` | The agent: chat log, model requests, sandboxed tools and the loop. No interface. |
 | `app/` | The window: chat view, message box, and the thread that runs the engine. |
-| `console/` | `hemo`, the engine on the command line. |
+| `console/` | The engine on a command line, for testing it without the window. |
 | `spike/` | The stage 0 test window. Throwaway. |
 
 ```sh
 ./make-app.sh                       # builds build/Hemo.app
-open build/Hemo.app                 # a new chat; after --args, --folder DIR, --model P/M and --resume ID also work
-blood build console.main -o build/hemo
-./build/hemo --help
+open build/Hemo.app
 ```
 
 Settings and chats are in `~/Library/Application Support/Hemo` (`$HEMO_HOME` overrides it). The first run writes a starter `settings.toml` there, which reads the oMLX key from the Keychain. To store the key:
@@ -26,6 +24,7 @@ security add-generic-password -a "$USER" -s omlx-api-key -w
 
 ```sh
 blood test && blood check && blood lint
+blood build console.main -o build/hemo
 python3 console/tests/end_to_end.py build/hemo   # the built program against a fake model server
 python3 app/tests/window.py build/Hemo.app/Contents/MacOS/Hemo DIR   # the window, off screen; screenshots go in DIR
 python3 app/tests/on_screen.py build/Hemo.app/Contents/MacOS/Hemo   # shows a panel for a few seconds; needs ffmpeg
