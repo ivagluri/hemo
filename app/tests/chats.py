@@ -91,7 +91,7 @@ try:
     assert ">Renamed" in rows(d, "named") and d["named"][0]["title"] == "Renamed"
     assert ">About run pwd" not in rows(d, "shut") and "About run pwd" not in rows(d, "shut") and d["plus"][0]["folder"] == code
 
-    # The list Linux shows instead: no gray items, and submenus written out.
+    # The list shown where there can be no menu, as under Wayland: no gray items, and submenus written out.
     e = play(["sidemenu Renamed", "listmenu", "sleep 50", dump("list"), f"shot {SHOTS}/g-menu.png", "type to: work", "key enter", "sleep 100", dump("in"), "sidemenu Renamed", "listmenu", "type no pro", "key enter", "sleep 100", dump("out")])
     assert e["list"][0]["picker"] == f"Choose:  / Open / Rename / Move to: work / Move to: No Project / Show in {FINDER} / Move to Trash / ", e["list"][0]["picker"]
     a, b = rows(e, "in"), rows(e, "out")

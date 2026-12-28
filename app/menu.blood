@@ -1,4 +1,4 @@
-/// Menus for the mouse: ordinary Mac menus, shown where the pointer is. Typing uses the picker instead.
+/// Menus for the mouse: ordinary Mac menus, or GTK ones on Linux, shown where the pointer is. Typing uses the picker instead.
 namespace app
 
 pub struct MenuItem {
@@ -31,7 +31,7 @@ pub fn Menu.lines(m: Menu) -> str {
     out
 }
 
-/// The same choices as a list, where there are no menus of the system's to show.
+/// The same choices as a list, where no menu can be shown, as on Linux under Wayland.
 pub fn Menu.list(m: Menu) -> Picker {
     let p = Picker { title: "Choose" }
     let under = ""

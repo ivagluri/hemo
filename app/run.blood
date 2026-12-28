@@ -562,9 +562,12 @@ fn window_loop(mut sh: ui.Window, mut s: State, b: Boot, mut script: Script, job
         }
         // Shown here, between frames, because it waits for the choice. Other chats go on working.
         if !scripted && std.mem.take(mut s.menu) is .Some(m) && !m.items.is_empty() {
-            let listed = std.os.target() is .Linux
-            if listed { s.picker = .Some(m.list()) }
-            let n = if listed { 0 } else { Shim.menu(m.lines()).to_u64() }
+            let n = Shim.menu(m.lines()).to_u64()
+            // Nowhere to show one, so the same choices as a list.
+            if n > m.items.len() {
+                s.picker = .Some(m.list())
+                n = 0
+            }
             if n > 0 && m.items[n - 1].act is .Some(a) { s.wants.acts.push(a.clone()) }
             w.invalidate()
         }

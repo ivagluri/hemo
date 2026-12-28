@@ -1,5 +1,5 @@
 // What Blood's toolkit lacks, on Linux. Main thread only. Not here yet: video, file drops, and pictures on the
-// clipboard. The app shows menus itself, and there are no system shortcuts to run.
+// clipboard. There are no system shortcuts to run.
 #include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -23,7 +23,6 @@ uint32_t hemo_paste(void) { return 0; }
 uint32_t hemo_paste_test(const uint8_t *what, size_t what_len, const uint8_t *path, size_t len) { (void)what; (void)what_len; (void)path; (void)len; return 0; }
 uint32_t hemo_copy_picture(const uint8_t *path, size_t len) { (void)path; (void)len; return 0; }
 
-uint32_t hemo_menu(const uint8_t *lines, size_t len) { (void)lines; (void)len; return 0; }
 uint32_t hemo_menu_test(const uint8_t *lines, size_t len, uint8_t *out, size_t cap) { (void)lines; (void)len; (void)out; (void)cap; return 0; }
 
 void hemo_keys_install(void) {}
@@ -88,35 +87,130 @@ uint32_t hemo_trash(const uint8_t *path, size_t len) {
     return ok;
 }
 
-// Asks for a folder with GTK's chooser, loaded only when it is first needed. Copies the path into out and returns its
-// length, or 0 when cancelled or when there is no GTK.
-uint32_t hemo_pick_folder(uint8_t *out, size_t cap) {
-    static void *gtk;
-    if (!gtk) gtk = dlopen("libgtk-3.so.0", RTLD_NOW | RTLD_LOCAL);
-    if (!gtk) return 0;
-    void (*keep_locale)(void) = dlsym(gtk, "gtk_disable_setlocale");
-    int (*init)(int *, char ***) = dlsym(gtk, "gtk_init_check");
-    void *(*make)(const char *, void *, int, const char *, ...) = dlsym(gtk, "gtk_file_chooser_dialog_new");
-    int (*ask)(void *) = dlsym(gtk, "gtk_dialog_run");
-    char *(*chosen)(void *) = dlsym(gtk, "gtk_file_chooser_get_filename");
-    void (*destroy)(void *) = dlsym(gtk, "gtk_widget_destroy");
-    int (*pending)(void) = dlsym(gtk, "gtk_events_pending");
-    int (*step)(void) = dlsym(gtk, "gtk_main_iteration");
-    void (*release)(void *) = dlsym(gtk, "g_free");
-    if (!keep_locale || !init || !make || !ask || !chosen || !destroy || !pending || !step || !release) return 0;
-    static bool ready;
+// GTK, loaded only when it is first needed, so that nothing else depends on it.
+static struct {
+    void (*gtk_disable_setlocale)(void);
+    int (*gtk_init_check)(int *, char ***);
+    int (*gtk_events_pending)(void);
+    int (*gtk_main_iteration)(void);
+    void (*gtk_widget_destroy)(void *);
+    void (*gtk_widget_show_all)(void *);
+    void (*gtk_widget_set_sensitive)(void *, int);
+    int (*gtk_widget_get_visible)(void *);
+    void *(*gtk_file_chooser_dialog_new)(const char *, void *, int, const char *, ...);
+    int (*gtk_dialog_run)(void *);
+    char *(*gtk_file_chooser_get_filename)(void *);
+    void *(*gtk_menu_new)(void);
+    void *(*gtk_menu_item_new_with_label)(const char *);
+    void *(*gtk_check_menu_item_new_with_label)(const char *);
+    void (*gtk_check_menu_item_set_active)(void *, int);
+    void *(*gtk_separator_menu_item_new)(void);
+    void (*gtk_menu_item_set_submenu)(void *, void *);
+    void (*gtk_menu_shell_append)(void *, void *);
+    void (*gtk_menu_popup)(void *, void *, void *, void *, void *, unsigned, uint32_t);
+    unsigned long (*g_signal_connect_data)(void *, const char *, void (*)(void), void *, void *, int);
+    void *(*g_object_ref_sink)(void *);
+    void (*g_object_unref)(void *);
+    void (*g_free)(void *);
+} G;
+
+static bool gtk_ready(void) {
+    static int state;
+    if (state) return state > 0;
+    state = -1;
+    void *lib = dlopen("libgtk-3.so.0", RTLD_NOW | RTLD_LOCAL);
+    if (!lib) return false;
+#define LOAD(name) if (!(G.name = dlsym(lib, #name))) return false;
+    LOAD(gtk_disable_setlocale) LOAD(gtk_init_check) LOAD(gtk_events_pending) LOAD(gtk_main_iteration)
+    LOAD(gtk_widget_destroy) LOAD(gtk_widget_show_all) LOAD(gtk_widget_set_sensitive) LOAD(gtk_widget_get_visible)
+    LOAD(gtk_file_chooser_dialog_new) LOAD(gtk_dialog_run) LOAD(gtk_file_chooser_get_filename)
+    LOAD(gtk_menu_new) LOAD(gtk_menu_item_new_with_label) LOAD(gtk_check_menu_item_new_with_label) LOAD(gtk_check_menu_item_set_active)
+    LOAD(gtk_separator_menu_item_new) LOAD(gtk_menu_item_set_submenu) LOAD(gtk_menu_shell_append) LOAD(gtk_menu_popup)
+    LOAD(g_signal_connect_data) LOAD(g_object_ref_sink) LOAD(g_object_unref) LOAD(g_free)
+#undef LOAD
     // The locale also sets how numbers are read, all over the app.
-    if (!ready) keep_locale();
-    if (!ready && !(ready = init(NULL, NULL))) return 0;
+    G.gtk_disable_setlocale();
+    if (!G.gtk_init_check(NULL, NULL)) return false;
+    state = 1;
+    return true;
+}
+
+static void gtk_settle(void) { while (G.gtk_events_pending()) G.gtk_main_iteration(); }
+
+// Asks for a folder with GTK's chooser. Copies the path into out and returns its length, or 0 when cancelled or when
+// there is no GTK.
+uint32_t hemo_pick_folder(uint8_t *out, size_t cap) {
+    if (!gtk_ready()) return 0;
     enum { SELECT_FOLDER = 2, CANCEL = -6, ACCEPT = -3 };
-    void *d = make("Add project", NULL, SELECT_FOLDER, "_Cancel", CANCEL, "_Add project", ACCEPT, NULL);
+    void *d = G.gtk_file_chooser_dialog_new("Add project", NULL, SELECT_FOLDER, "_Cancel", CANCEL, "_Add project", ACCEPT, NULL);
     if (!d) return 0;
-    char *path = ask(d) == ACCEPT ? chosen(d) : NULL;
-    destroy(d);
-    while (pending()) step();
+    char *path = G.gtk_dialog_run(d) == ACCEPT ? G.gtk_file_chooser_get_filename(d) : NULL;
+    G.gtk_widget_destroy(d);
+    gtk_settle();
     size_t n = path ? strlen(path) : 0;
     if (n > cap) n = 0;
     if (n) memcpy(out, path, n);
-    release(path);
+    G.g_free(path);
     return (uint32_t)n;
+}
+
+// Menus. Each line is a depth (0 or 1), a flag (t ticked, g gray, - separator, . plain) and a label.
+static uint32_t g_chosen;
+static bool g_menu_done;
+static void on_choose(void *item, void *line) { (void)item; g_chosen = (uint32_t)(uintptr_t)line; }
+static void on_menu_done(void *menu, void *data) { (void)menu; (void)data; g_menu_done = true; }
+
+static void *build_menu(char *all) {
+    void *menu = G.gtk_menu_new(), *sub = NULL, *last = NULL;
+    uintptr_t n = 0;
+    for (char *line = all, *next; line; line = next) {
+        if ((next = strchr(line, '\n'))) *next++ = '\0';
+        n++;
+        if (strlen(line) < 2) continue;
+        bool deep = line[0] == '1';
+        if (deep && !sub && last) G.gtk_menu_item_set_submenu(last, sub = G.gtk_menu_new());
+        if (!deep) sub = NULL;
+        void *item;
+        if (line[1] == '-') item = G.gtk_separator_menu_item_new();
+        else if (line[1] == 't') {
+            item = G.gtk_check_menu_item_new_with_label(line + 2);
+            // Before it is connected, because this counts as choosing it.
+            G.gtk_check_menu_item_set_active(item, 1);
+        } else item = G.gtk_menu_item_new_with_label(line + 2);
+        if (line[1] == 'g') G.gtk_widget_set_sensitive(item, 0);
+        if (line[1] != '-') G.g_signal_connect_data(item, "activate", (void (*)(void))on_choose, (void *)n, NULL, 0);
+        G.gtk_menu_shell_append(deep && sub ? sub : menu, item);
+        if (!deep) last = item;
+    }
+    return menu;
+}
+
+// Shows a menu at the pointer and waits. Returns the number of the line chosen, from 1, 0 for none, or UINT32_MAX when
+// a menu can't be shown, as under Wayland, where only the toolkit knows the pointer's place.
+uint32_t hemo_menu(const uint8_t *lines, size_t len) {
+    const char *wayland = getenv("WAYLAND_DISPLAY");
+    if ((wayland && *wayland) || !gtk_ready()) return UINT32_MAX;
+    char *all = strndup((const char *)lines, len);
+    if (!all) return UINT32_MAX;
+    void *menu = G.g_object_ref_sink(build_menu(all));
+    free(all);
+    g_chosen = 0;
+    g_menu_done = false;
+    G.g_signal_connect_data(menu, "selection-done", (void (*)(void))on_menu_done, NULL, NULL, 0);
+    G.gtk_widget_show_all(menu);
+    // The window holds the pointer until the button is let go, and GTK shows no menu before it can have it.
+    bool shown = false;
+    for (int i = 0; i < 200 && !shown; i++) {
+        G.gtk_menu_popup(menu, NULL, NULL, NULL, NULL, 0, 0);
+        gtk_settle();
+        shown = G.gtk_widget_get_visible(menu) && !g_menu_done;
+        if (!shown) usleep(10000);
+    }
+    while (shown && !g_menu_done && G.gtk_widget_get_visible(menu)) G.gtk_main_iteration();
+    // The choice comes just after the menu has gone.
+    gtk_settle();
+    G.gtk_widget_destroy(menu);
+    G.g_object_unref(menu);
+    gtk_settle();
+    return shown ? g_chosen : UINT32_MAX;
 }
