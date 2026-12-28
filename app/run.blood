@@ -118,7 +118,7 @@ fn fit(bytes: [u8], w: u32, h: u32) -> image.Image fails { image.Error } {
     image.resize(pic, w, h)?
 }
 
-struct Options { folder: str = "", resume: str = "", model: str = "", script: str = "" }
+struct Options { folder: str = "", resume: str = "", model: str = "", script: str = "", panel: bool = false }
 
 pub fn main() -> u8 {
     let net = http.ClientReactorConfig { allow_http: true, allow_private_ips: true }
@@ -131,6 +131,7 @@ pub fn main() -> u8 {
                 "--folder" => o.folder = args[i + 1].clone()
                 "--resume" => o.resume = args[i + 1].clone()
                 "--model" => o.model = args[i + 1].clone()
+                "--panel" => o.panel = args[i + 1] == "yes"
                 "--script" => o.script = args[i + 1].clone()
                 _ => {}
             }
@@ -173,7 +174,10 @@ fn boot(o: Options) -> (Boot, str) needs { std.sys.Fs, std.sys.Env, std.sys.Proc
 fn start(o: Options) -> u8
     needs { http.Client, hemo.Sandbox, std.tasks.Tasks, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Stdio, ui.WindowHost, Shim, Wake } {
     // A scripted run draws off screen, so it never takes the keyboard from the person at the computer.
-    let mode: ui.SurfaceMode = if o.script.is_empty() { .Standard { min_w_pt: 420.0, min_h_pt: 300.0 } } else { .Headless { scale: .Retina2x } }
+    // Video frames don't draw off screen, so `--panel yes` uses a panel that can't take focus or the mouse.
+    let mode: ui.SurfaceMode = if o.script.is_empty() { .Standard { min_w_pt: 420.0, min_h_pt: 300.0 } } else if o.panel {
+        .FloatingPanel { focus: ui.PanelFocus.NonActivating, ignores_mouse: true }
+    } else { .Headless { scale: .Retina2x } }
     let sh = ui.Window.open(W, H, "Hemo", ui.tokens.Theme.Dark, mode)
     if !sh.is_open() { return 2 }
     defer sh.close()
@@ -408,8 +412,7 @@ fn State.tend_film(mut s: State, seen: Vec<u64>, clicked: Option<u64>, mut pixel
     }
     let n = f.w * f.h * 4
     if (f.playing || !f.shown) && Shim.video_frame(mut pixels.items.slice_mut(0, n)) == 1 {
-        let _ = sh.upload_external(x, pixels, f.w, f.h, ui.PixelOrder.Bgra8)
-        f.shown = true
+        if sh.upload_external(x, pixels, f.w, f.h, ui.PixelOrder.Bgra8) { f.shown = true }
         w.invalidate()
     }
     s.film = .Some(f)
