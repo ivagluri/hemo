@@ -22,9 +22,12 @@ One run each, on a 75 Hz display, where a frame lasts 13.3 ms.
 - Pure Blood: Markdown rows, wrapping, syntax colors, selection, copying, scrolling, picture decoding.
 - Shim (`shim/hemo_shim.m`): file drops, which Blood lists as reserved but not active, and video frames through AVFoundation.
 
+## Tried by hand
+
+Ivan confirmed smooth scrolling, dragging in a file, copying, typing and pasting. Copying on selection was added afterwards and has only been run with simulated input.
+
 ## Not proven yet
 
-- Only injected events were tested: dragging a real file from Finder, trackpad feel, and typing need a person.
 - The message box is a single-line field. The multi-line editor stage 2 needs was not tried.
 - One picture and one video at a time. Video was muted, with no controls.
 - Tables, links, light mode and VoiceOver were not tried.

@@ -24,6 +24,7 @@ priv const MONO: u8 = 16
 priv const MONO_BOLD: u8 = 17
 priv const VIDEO_W: u64 = 1140
 priv const VIDEO_H: u64 = 640
+priv const NOTICE_NS: u64 = 2000000000
 /// Characters streamed per second. Local models manage a few hundred.
 priv const DEFAULT_CPS: u64 = 4000
 
@@ -55,6 +56,20 @@ pub struct State {
     dropped: Vec<str> = []
     input: str = ""
     status: str = ""
+    /// Shown at the top right for a moment, such as after copying.
+    notice: str = ""
+}
+
+/// Asks the window loop to copy the selection. Does nothing when nothing is selected.
+fn State.copy_selection(mut s: State) {
+    let text = s.log.text_between(s.anchor, s.focus)
+    if !text.is_empty() { s.clip = .Some(move text) }
+}
+
+fn copied_notice(text: str) -> str {
+    let n: u64 = 0
+    for _ in text.chars() { n += 1 }
+    if n == 1 { "Copied 1 character" } else { "Copied $n characters" }
 }
 
 fn State.max_scroll(s: State) -> f32 { std.num.max(s.log.height() - s.view_h, 0.0) }
@@ -128,6 +143,11 @@ fn draw(s: State, mut v: ui.View<Msg>) {
     v.col("root", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(t.bg) }) }) { mut v =>
         v.row("head", ui.Box { h: .Fixed(HEAD_H), align: .Center, pad: ui.Insets.xy(PAD, 0.0) }) { mut v =>
             v.text("status", s.status, small)
+            v.space()
+            if !s.notice.is_empty() {
+                v.text("notice", s.notice, v.style(ui.Style { font: ui.Font.sized(11.0, MONO), color: .Some(ink(.Str)) }))
+                v.describe_live_polite()
+            }
         }
         v.col("body", ui.Box { h: .Fill, style: v.style(ui.Style { clip_children: true }) }) { mut v =>
             let count = s.log.rows.len()
@@ -205,7 +225,11 @@ fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
             if y < 0.0 { s.scroll_by(y) } else if y > s.view_h { s.scroll_by(y - s.view_h) }
             s.focus = s.pos_at(x, y)
         }
-        .Release => s.dragging = false
+        .Release => {
+            // Selecting with the mouse copies, as terminals do.
+            if s.dragging { s.copy_selection() }
+            s.dragging = false
+        }
         .Wheel { dy } => s.scroll_by(dy)
         .SelectAll => {
             if !s.log.rows.is_empty() {
@@ -214,7 +238,7 @@ fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
                 s.focus = Pos { row: last, byte: s.log.rows[last].text.len() }
             }
         }
-        .CopySelection => s.clip = .Some(s.log.text_between(s.anchor, s.focus))
+        .CopySelection => s.copy_selection()
         .Input { text } => s.input = move text
         .Quit => cmds.quit()
     }
@@ -310,6 +334,10 @@ fn run(started: u64, auto_dir: str, assets: str, sections: u64, cps: u64) -> u8 
     let phase: u64 = 0
     let ticks: u64 = 0
     let copied = ""
+    let copies: u64 = 0
+    let click_copies: u64 = 0
+    let release_copies: u64 = 0
+    let notice_until: u64 = 0
     let drop_test = false
     let video_shot = false
     let video_playing = true
@@ -354,8 +382,19 @@ fn run(started: u64, auto_dir: str, assets: str, sections: u64, cps: u64) -> u8 
         }
         if s.clip is .Some(c) {
             // A self-driven run must not replace what is on the real clipboard.
-            if auto { copied = c.clone() } else { let _ = sh.clipboard_write(c) }
+            let ok = if auto { true } else { sh.clipboard_write(c) }
+            if auto {
+                copied = c.clone()
+                copies += 1
+            }
+            s.notice = if ok { copied_notice(c) } else { "Could not copy" }
+            notice_until = now + NOTICE_NS
             s.clip = .None
+            w.invalidate()
+        }
+        if !s.notice.is_empty() && now > notice_until {
+            s.notice = ""
+            w.invalidate()
         }
         loop {
             let n = Shim.drop_take(mut path_buf.items.slice_mut(0, 4096))
@@ -398,9 +437,14 @@ fn run(started: u64, auto_dir: str, assets: str, sections: u64, cps: u64) -> u8 
                     s.scroll = 0.0
                     w.invalidate()
                 }
+                // A plain click must not copy. Letting go of a selection must, and so must Cmd-C.
+                if ticks == 2 { w.input_with(mut s, .Down { x: 200.0, y: 200.0 }, draw, on) }
+                if ticks == 3 { w.input_with(mut s, .Up { x: 200.0, y: 200.0 }, draw, on) }
+                if ticks == 5 { click_copies = copies }
                 if ticks == 5 { w.input_with(mut s, .Down { x: 120.0, y: HEAD_H + LINE_H * 2.5 }, draw, on) }
                 if ticks > 5 && ticks < 20 { w.input_with(mut s, .Move { x: 300.0, y: HEAD_H + LINE_H * 2.5 + (ticks - 5).to_f32() * 16.0 }, draw, on) }
                 if ticks == 20 { w.input_with(mut s, .Up { x: 300.0, y: HEAD_H + LINE_H * 14.0 }, draw, on) }
+                if ticks == 21 { release_copies = copies }
                 if ticks == 21 { w.input_with(mut s, .Key { key: ui.KeyIn.Char { ch: 'c' }, mods: ui.Mods { cmd: true } }, draw, on) }
                 if ticks == 22 { drop_test = Shim.drop_selftest("$assets/picture.png") == 1 }
                 if ticks == 26 { let _ = sh.screenshot("$auto_dir/1-select.png") }
@@ -442,7 +486,7 @@ fn run(started: u64, auto_dir: str, assets: str, sections: u64, cps: u64) -> u8 
                 r.push("scroll frame gap: ${scroll_gap.report()}\nrelayout at a new width: ${us(relayout_ns)}\n")
                 r.push("video frames shown: $video_frames  screenshot with video: $video_shot\nidle CPU: ${pct / 10}.${pct % 10}% with ${frames - idle_frames} frames\n")
                 r.push("memory: ${Shim.footprint() / 1048576} MB\n")
-                r.push("drop installed: $drop_ok  drop handler: $drop_test  dropped: ${std.text.join(s.dropped, ", ")}\ncopied text:\n<<$copied>>\n")
+                r.push("drop installed: $drop_ok  drop handler: $drop_test  dropped: ${std.text.join(s.dropped, ", ")}\ncopies after a click: $click_copies, after releasing a selection: $release_copies, after Cmd-C: $copies; notice cleared: ${s.notice.is_empty()}\ncopied text:\n<<$copied>>\n")
                 std.sys.write_text("$auto_dir/report.txt", r) catch { _ => return 4 }
                 return 0
             }
