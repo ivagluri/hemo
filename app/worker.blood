@@ -1,0 +1,217 @@
+/// Runs the engine on its own thread, so the window never waits for a model or a command.
+namespace app
+
+/// What the window asks for.
+pub enum Job { Send(str), Full(bool) }
+
+/// What the engine reports back.
+pub enum News {
+    Show(hemo.Show)
+    Ask(hemo.Ask)
+    /// A chat was created or opened.
+    Chat { id: str, folder: str }
+    Mode(bool)
+    Ended(hemo.End)
+    Problem(str)
+}
+
+/// The thread-safe part of the window: waking its event loop.
+pub shareable extern service Wake {
+    fn post_event(host: u64, kind: u64, mods: u64, a: i64, b: i64) -> u64 = "blood_ui_post_event"
+}
+
+pub const WAKE: u64 = 0x4002
+
+pub struct Boot {
+    pub root: str
+    pub home: str
+    /// The chat to go on with, or `""` for a new one.
+    pub resume: str = ""
+    /// The folder to work in, or `""` to give a new chat its own.
+    pub folder: str = ""
+    pub provider: hemo.ProviderRow
+    pub model: hemo.ModelRow
+    pub effort: str = ""
+    /// The API key, or why there is none.
+    pub key: str = ""
+    pub key_problem: str = ""
+    /// The environment for tools.
+    pub env: Vec<str>
+    pub temp: str
+}
+
+layer Desk(news: std.sync.Channel<News>, answers: std.sync.Channel<bool>, stop: std.sync.Shared<std.sync.Atomic<bool>>, host: u64): hemo.Front
+    needs { Wake } {
+    fn show(what: hemo.Show) { tell(news, host, .Show(what.clone())) }
+    fn approve(ask: hemo.Ask) -> bool {
+        // An answer to an earlier question must not count for this one.
+        while answers.try_recv() is .Ok(_) {}
+        tell(news, host, .Ask(ask.clone()))
+        while !is_set(stop) {
+            if answers.recv_timeout(50000000) is .Ok(yes) { return yes }
+        }
+        false
+    }
+    fn stopped() -> bool { is_set(stop) }
+}
+
+pub fn is_set(flag: std.sync.Shared<std.sync.Atomic<bool>>) -> bool { flag.with { a => a.load(.Acquire) } }
+pub fn set(flag: std.sync.Shared<std.sync.Atomic<bool>>, to: bool) { flag.with { a => a.store(to, .Release) } }
+
+fn tell(news: std.sync.Channel<News>, host: u64, move n: News) needs { Wake } {
+    let _ = news.try_send(move n)
+    let _ = Wake.post_event(host, WAKE, 0, 0, 0)
+}
+
+/// Takes jobs until their channel closes.
+pub fn work(boot: Boot, jobs: std.sync.Channel<Job>, news: std.sync.Channel<News>, answers: std.sync.Channel<bool>, stop: std.sync.Shared<std.sync.Atomic<bool>>, host: u64)
+    needs { http.Client, hemo.Sandbox, std.tasks.Tasks, std.sys.Fs, std.sys.Process, std.sys.Clock, Wake } {
+    let chat: Option<hemo.Chat> = .None
+    let full = false
+    if !boot.resume.is_empty() {
+        chat = reopen(boot.root, boot.resume)
+        match chat {
+            .Some(c) => full = c.is_full_access()
+            .None => tell(news, host, .Problem("Could not open the saved chat ${boot.resume}."))
+        }
+    }
+    loop {
+        let job = jobs.recv() catch { _ => break }
+        match move job {
+            .Full(on) => {
+                full = on
+                if chat is .Some(_) {
+                    let c = std.mem.take(mut chat)
+                    if move c is .Some(d) {
+                        let saved = try d.append(hemo.Event { kind: "mode", text: if on { "full" } else { "sandboxed" } })
+                        if saved is .Err(e) { tell(news, host, .Problem("Could not save the change: ${e.kind}")) }
+                        chat = .Some(move d)
+                    }
+                }
+                tell(news, host, .Mode(on))
+            }
+            .Send(text) => {
+                let c = match std.mem.take(mut chat) {
+                    .Some(d) => move d
+                    .None => match try begin(boot, text, full) {
+                        .Ok(d) => move d
+                        .Err(e) => {
+                            tell(news, host, .Problem("Could not start a chat: ${e.path}: ${e.kind}"))
+                            tell(news, host, .Ended(.Failed("")))
+                            continue
+                        }
+                    }
+                }
+                tell(news, host, .Chat { id: c.id.clone(), folder: c.events[0].folder.clone() })
+                let id = c.id.clone()
+                match try one_turn(boot, move c, text, news, answers, stop, host) {
+                    .Ok(t) => {
+                        let hemo.Turn { chat: d, end } = move t
+                        chat = .Some(move d)
+                        tell(news, host, .Ended(move end))
+                    }
+                    .Err(e) => {
+                        chat = reopen(boot.root, id)
+                        tell(news, host, .Ended(.Failed(e.why)))
+                    }
+                }
+            }
+        }
+    }
+}
+
+struct TurnError { why: str }
+
+fn reopen(root: str, id: str) -> Option<hemo.Chat> needs { std.sys.Fs, std.sys.Clock } {
+    let c: Option<hemo.Chat> = try hemo.Chat.open(root, id)
+    c
+}
+
+fn one_turn(boot: Boot, move c: hemo.Chat, text: str, news: std.sync.Channel<News>, answers: std.sync.Channel<bool>, stop: std.sync.Shared<std.sync.Atomic<bool>>, host: u64) -> hemo.Turn
+    needs { http.Client, hemo.Sandbox, std.tasks.Tasks, std.sys.Fs, std.sys.Process, std.sys.Clock, Wake } fails { TurnError } {
+    if !boot.key_problem.is_empty() { fail TurnError { why: boot.key_problem.clone() } }
+    let folder = c.events[0].folder.clone()
+    // A chat's own folder may have been cleaned up while it was empty.
+    let made = try std.sys.Fs.make_dir_all(folder)
+    if made is .Err(e) { fail TurnError { why: "Can't use the folder $folder: ${e.kind}" } }
+    let real = std.sys.Fs.resolve(folder) catch { std.sys.IoError { kind, .. } => fail TurnError { why: "Can't use the folder $folder: $kind" } }
+    let roots: Vec<str> = [real.clone()]
+    for d in ["/tmp", boot.temp.clone()] {
+        let r = std.sys.Fs.resolve(d) catch { std.sys.IoError { .. } => continue }
+        if r != "/" && !roots.contains(r) { roots.push(r) }
+    }
+    let setup = hemo.Setup {
+        base_url: boot.provider.base_url.clone(), key: boot.key.clone()
+        model: hemo.Model { id: boot.model.id.clone(), context: boot.model.context, images: boot.model.images }
+        effort: boot.effort.clone()
+        place: hemo.Place { folder: real, roots, chat_dir: c.dir.clone(), home: boot.home.clone(), env: boot.env.clone() }
+    }
+    let finished = std.sync.Atomic.new(false)
+    scope {
+        let token = std.tasks.scope_token()
+        // Wakes a read that is waiting for the server when the person presses stop.
+        let watch = fork {
+            while !finished.load(.Acquire) {
+                if is_set(stop) {
+                    token.cancel()
+                    break
+                }
+                std.sys.Clock.sleep(std.time.millis(20))
+            }
+        }
+        defer std.tasks.Task.join_ok(move watch)
+        defer finished.store(true, .Release)
+        provide { Desk(news, answers, stop, host) } {
+            hemo.run_turn(move c, move setup, text) catch { std.sys.IoError { kind, .. } => fail TurnError { why: "Could not save the chat: $kind" } }
+        }
+    }
+}
+
+/// Starts a chat, in its own folder unless one was chosen.
+fn begin(boot: Boot, text: str, full: bool) -> hemo.Chat needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    let now = std.sys.Clock.wall()
+    let date = std.time.format_rfc3339(now)
+    let folder = if boot.folder.is_empty() { new_folder("${boot.home}/Hemo", date[0..10], text)? } else { boot.folder.clone() }
+    let ns = (now.ns % 1000000000).to_u64() + 1000000000
+    let tail = std.text.show(ns)
+    let id = "${date[0..19].clone().replace(":", "").replace("T", "-")}-${tail[1..10]}"
+    let c = hemo.Chat.create(boot.root, id, folder, "${boot.provider.name}/${boot.model.id}", hemo.system_prompt(folder, date[0..10]))?
+    if full { c.append(hemo.Event { kind: "mode", text: "full" })? }
+    c
+}
+
+/// Makes `base/<date> <first words>`, adding a number if it is taken.
+pub fn new_folder(base: str, date: str, text: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(base)?
+    let name = "$date ${folder_words(text)}".trim().clone()
+    for n in 1..1000u64 {
+        let path = if n == 1 { "$base/$name" } else { "$base/$name $n" }
+        let made = try std.sys.Fs.create_dir(path)
+        match made {
+            .Ok(_) => return path
+            .Err(e) => if !(e.kind is .Exists) { fail e }
+        }
+    }
+    fail std.sys.io(.Exists, "$base/$name")
+}
+
+/// The first few words of a message, safe to use in a folder name.
+pub fn folder_words(text: str) -> str {
+    let out = ""
+    let gap = false
+    for c in text.chars() {
+        if text_cols(out) >= 40 { break }
+        let bad = c < 32 || c == '/' || c == ':' || c == '\\' || c == '"' || c == '\'' || c == '`' || c == '$' || c == 127
+        if bad || c == 32 { gap = true; continue }
+        if gap && !out.is_empty() {
+            if text_cols(out) >= 32 { break }
+            out.push(" ")
+        }
+        gap = false
+        // A leading dot would hide the folder.
+        if out.is_empty() && c == '.' { continue }
+        out.push_char(c)
+    }
+    while out.ends_with(".") || out.ends_with(" ") { out = out[0..out.len() - 1].clone() }
+    out
+}

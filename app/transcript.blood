@@ -1,0 +1,472 @@
+/// The chat as blocks, laid out into rows on the monospaced grid.
+namespace app
+
+/// What copying puts between a row and the one before it.
+@derive(Copy, Eq, Show)
+pub enum Join { Newline, Space, Nothing }
+
+/// What clicking a row does.
+@derive(Copy, Eq, Show)
+pub enum Action { None, Toggle(u64), Media(u64), Answer }
+
+pub struct Row {
+    pub text: str = ""
+    pub spans: Vec<Span> = []
+    pub join: Join = .Newline
+    /// Columns the row is shifted right by. Not part of the text.
+    pub indent: u64 = 0
+    pub band: Band = .None
+    pub h: f32 = LINE_H
+    pub action: Action = .None
+}
+
+/// A caret position: a row and a byte offset in its text.
+@derive(Copy, Eq, Show)
+pub struct Pos { pub row: u64 = 0, pub byte: u64 = 0 }
+
+pub fn Pos.before(a: Pos, b: Pos) -> bool { a.row < b.row || (a.row == b.row && a.byte < b.byte) }
+
+@derive(Copy, Eq, Show)
+pub enum Kind { User, Thinking, Answer, Tool, Note, Ask }
+
+pub struct Block {
+    pub kind: Kind
+    pub text: str = ""
+    /// Tools: the command or path. Asks: what is being asked for.
+    pub title: str = ""
+    /// Tools: lines shown above the output, such as an edit's changes.
+    pub detail: str = ""
+    pub failed: bool = false
+    pub running: bool = false
+    pub took_ms: u64 = 0
+    /// Opened or closed by hand; `.None` follows the switch for all.
+    pub open: Option<bool> = .None
+    /// Full paths of pictures to show.
+    pub pictures: Vec<str> = []
+}
+
+@derive(Copy, Eq)
+pub enum MediaKind { Picture, Video, Missing }
+
+/// A picture or video, and its size once known.
+pub struct Media { pub path: str, pub kind: MediaKind, pub w: f32 = 16.0, pub h: f32 = 9.0 }
+
+pub struct Transcript {
+    pub blocks: Vec<Block> = []
+    pub rows: Vec<Row> = []
+    /// `tops[i]` is where row `i` starts; one extra entry holds the total height.
+    pub tops: Vec<f32> = [0.0]
+    pub media: Vec<Media> = []
+    pub cols: u64 = 80
+    pub show_thinking: bool = false
+    pub show_output: bool = false
+    /// Relative picture paths start here.
+    pub folder: str = ""
+    /// The first row of each block.
+    starts: Vec<u64> = []
+}
+
+/// Output lines a closed tool shows.
+const CLOSED_LINES: u64 = 5
+const OPEN_LINES: u64 = 2000
+
+pub fn Transcript.height(t: Transcript) -> f32 { t.tops[t.rows.len()] }
+
+fn Transcript.push_row(mut t: Transcript, move row: Row) {
+    let top = t.tops[t.rows.len()]
+    t.tops.push(top + row.h)
+    t.rows.push(move row)
+}
+
+fn Transcript.space(mut t: Transcript, band: Band, h: f32) { t.push_row(Row { band, h, join: .Nothing }) }
+
+/// Adds a block at the end.
+pub fn Transcript.push(mut t: Transcript, move b: Block) needs { std.sys.Fs } {
+    t.blocks.push(move b)
+    t.lay(t.blocks.len() - 1)
+}
+
+/// Lays out block `from` and everything after it again.
+pub fn Transcript.lay(mut t: Transcript, from: u64) needs { std.sys.Fs } {
+    if from < t.starts.len() {
+        let row = t.starts[from]
+        t.rows.truncate(row)
+        t.tops.truncate(row + 1)
+        t.starts.truncate(from)
+    }
+    for i in from..t.blocks.len() {
+        t.starts.push(t.rows.len())
+        t.lay_block(i)
+    }
+}
+
+pub fn Transcript.set_cols(mut t: Transcript, cols: u64) needs { std.sys.Fs } {
+    if cols == t.cols || cols < 8 { return }
+    t.cols = cols
+    t.lay(0)
+}
+
+pub fn Transcript.is_open(t: Transcript, i: u64) -> bool {
+    t.blocks[i].open ?? (if t.blocks[i].kind == .Thinking { t.show_thinking } else { t.show_output })
+}
+
+pub fn Transcript.toggle(mut t: Transcript, i: u64) needs { std.sys.Fs } {
+    t.blocks[i].open = .Some(!t.is_open(i))
+    t.lay(i)
+}
+
+/// Opens or closes every thinking block, or every tool's output.
+pub fn Transcript.toggle_all(mut t: Transcript, thinking: bool) needs { std.sys.Fs } {
+    if thinking { t.show_thinking = !t.show_thinking } else { t.show_output = !t.show_output }
+    for b in mut t.blocks { if (b.kind == .Thinking) == thinking { b.open = .None } }
+    t.lay(0)
+}
+
+/// Removes escape sequences and control characters, and expands tabs.
+pub fn plain(s: str) -> str {
+    let out = ""
+    let at: u64 = 0
+    while at < s.len() {
+        let c = std.text.decode_char(s, at)
+        at += c.len
+        if c.c == 27 && at < s.len() && s.byte(at) == '[' {
+            at += 1
+            while at < s.len() && (s.byte(at) < 64 || s.byte(at) > 126) { at += 1 }
+            at = std.num.min(at + 1, s.len())
+            at = s.floor_char_boundary(at)
+        } else if c.c == 9 { out.push("    ") } else if c.c == 10 || (c.c >= 32 && !(c.c >= 127 && c.c < 160)) { out.push_char(c.c) }
+    }
+    out
+}
+
+fn Transcript.lay_block(mut t: Transcript, i: u64) needs { std.sys.Fs } {
+    let b = t.blocks[i].clone()
+    let open = t.is_open(i)
+    if i > 0 { t.push_row(Row { h: LINE_H * 0.6 }) }
+    match b.kind {
+        .User => {
+            t.space(.User, 8.0)
+            t.lay_plain(b.text, .User, .User, .None, 100000)
+            t.lay_pictures(b.pictures, .User)
+            t.space(.User, 8.0)
+        }
+        .Note => t.lay_plain(b.text, if b.failed { .Removed } else { .Dim }, .None, .None, 1000)
+        .Answer => t.lay_markdown(b.text, .Text, .None)
+        .Thinking => {
+            if open {
+                t.space(.Thinking, 6.0)
+                t.lay_plain(if b.running { "Thinking…" } else { "Thinking" }, .Comment, .Thinking, .Toggle(i), 1)
+                t.lay_markdown(b.text.trim(), .Dim, .Thinking)
+                t.space(.Thinking, 6.0)
+            } else { t.lay_plain("Thinking…", .Dim, .None, .Toggle(i), 1) }
+        }
+        .Tool => {
+            let band: Band = if b.failed { .Failed } else { .Tool }
+            t.space(band, 8.0)
+            t.lay_plain(b.title, .Title, band, .Toggle(i), if open { 400 } else { 4 })
+            if !b.detail.is_empty() {
+                t.space(band, 6.0)
+                t.lay_changes(b.detail, band, if open { OPEN_LINES } else { 14 }, i)
+            }
+            // Pictures first: what a tool says about one, such as how it was made, reads as its caption.
+            t.lay_pictures(b.pictures, band)
+            if !b.text.is_empty() { t.lay_output(b.text, band, open, i) }
+            t.space(band, 6.0)
+            t.lay_plain(if b.running { "Running…" } else { "Took ${seconds(b.took_ms)}" }, .Dim, band, .None, 1)
+            t.space(band, 8.0)
+        }
+        .Ask => {
+            t.space(.Ask, 8.0)
+            t.lay_plain("The model wants to ${b.title}:", .Warn, .Ask, .None, 4)
+            t.lay_plain(b.text, .Bold, .Ask, .None, 60)
+            if !b.detail.is_empty() { t.lay_plain(b.detail, .Dim, .Ask, .None, 8) }
+            // The buttons are drawn over this row.
+            if b.running { t.push_row(Row { band: .Ask, h: 40.0, join: .Nothing, action: .Answer }) } else {
+                t.lay_plain(if b.failed { "Rejected" } else { "Allowed once" }, .Dim, .Ask, .None, 1)
+            }
+            t.space(.Ask, 8.0)
+        }
+    }
+}
+
+pub fn seconds(ms: u64) -> str {
+    if ms >= 60000 { "${ms / 60000}m ${ms / 1000 % 60}s" } else { "${ms / 1000}.${ms / 100 % 10}s" }
+}
+
+/// Lays out text in one tone, at most `most` source lines of it.
+fn Transcript.lay_plain(mut t: Transcript, text: str, tone: Tone, band: Band, action: Action, most: u64) {
+    let lines = plain(text).split("\n")
+    for k in 0..std.num.min(lines.len(), most) {
+        let last = k + 1 == most && k + 1 < lines.len()
+        let line = if last { "${lines[k]} …" } else { lines[k].clone() }
+        t.wrap(line, [Span { start: 0, end: line.len(), tone }], 0, band, action)
+    }
+}
+
+/// The end of a tool's output, with a line to open the rest.
+fn Transcript.lay_output(mut t: Transcript, text: str, band: Band, open: bool, i: u64) {
+    t.space(band, 6.0)
+    let lines = plain(text.trim_end()).split("\n")
+    let most = if open { OPEN_LINES } else { CLOSED_LINES }
+    let from = if lines.len() > most + 1 { lines.len() - most } else { 0 }
+    if from > 0 {
+        t.lay_plain(if open { "… ($from earlier lines left out)" } else { "… ($from earlier lines, click or ctrl-o to expand)" }, .Dim, band, .Toggle(i), 1)
+    }
+    for k in from..lines.len() {
+        // One enormous line must not fill the screen while closed.
+        let line = if !open && lines[k].len() > 600 { "${lines[k][0..lines[k].floor_char_boundary(600)]}…" } else { lines[k].clone() }
+        t.wrap(line, [Span { start: 0, end: line.len(), tone: .Dim }], 0, band, .None)
+    }
+}
+
+/// An edit's removed and added lines.
+fn Transcript.lay_changes(mut t: Transcript, text: str, band: Band, most: u64, i: u64) {
+    let lines = plain(text).split("\n")
+    for k in 0..std.num.min(lines.len(), most) {
+        let tone: Tone = if lines[k].starts_with("+ ") { .Added } else if lines[k].starts_with("- ") { .Removed } else { .Dim }
+        t.wrap(lines[k], [Span { start: 0, end: lines[k].len(), tone }], 2, band, .None)
+    }
+    if lines.len() > most { t.lay_plain("… (${lines.len() - most} more lines, click or ctrl-o to expand)", .Dim, band, .Toggle(i), 1) }
+}
+
+fn Transcript.lay_markdown(mut t: Transcript, text: str, base: Tone, band: Band) needs { std.sys.Fs } {
+    let m = Markdown.new(base)
+    for raw in plain(text).split("\n") {
+        let .Some(p) = m.line(raw) else { continue }
+        if p.media.is_empty() {
+            t.wrap(p.text, p.spans, p.hang, if p.code && band is .None { .Code } else { band }, .None)
+            continue
+        }
+        t.lay_media(p.media, band)
+        // The caption goes below, lined up with the picture. Without one, the file's name does.
+        let from = t.rows.len()
+        let cols = t.cols
+        t.cols = std.num.max(cols, MEDIA_INDENT + 8) - MEDIA_INDENT
+        let words = if p.text.trim().is_empty() { file_name(p.media) } else { p.text.clone() }
+        t.wrap(words, [Span { start: 0, end: words.len(), tone: .Dim }], 0, band, .None)
+        t.cols = cols
+        for k in from..t.rows.len() { t.rows[k].indent = MEDIA_INDENT }
+    }
+}
+
+fn Transcript.lay_pictures(mut t: Transcript, paths: [str], band: Band) needs { std.sys.Fs } {
+    for p in paths {
+        t.space(band, 6.0)
+        t.lay_media(p, band)
+    }
+}
+
+fn file_name(path: str) -> str {
+    let parts = path.split("/")
+    parts[parts.len() - 1].clone()
+}
+
+fn is_video(path: str) -> bool {
+    for e in [".mp4", ".m4v", ".mov", ".MP4", ".MOV"] { if path.ends_with(e) { return true } }
+    false
+}
+
+/// Adds a row that holds a picture or video, or a line saying why it can't.
+fn Transcript.lay_media(mut t: Transcript, url: str, band: Band) needs { std.sys.Fs } {
+    if url.starts_with("http://") || url.starts_with("https://") {
+        // Fetching it would tell a stranger's server that the chat was opened.
+        t.lay_plain("[Not loaded from the web: $url]", .Dim, band, .None, 1)
+        return
+    }
+    let clean = if url.starts_with("file://") { url[7..url.len()].clone() } else { url.clone() }
+    let path = if clean.starts_with("/") { clean.clone() } else { std.path.join(t.folder, clean) }
+    let id = t.media.len()
+    for k in 0..t.media.len() { if t.media[k].path == path { id = k } }
+    if id == t.media.len() { t.media.push(measure(path)) }
+    let m: view Media = t.media[id]
+    if m.kind == .Missing {
+        t.lay_plain("[Can't show $path]", .Removed, band, .None, 1)
+        return
+    }
+    let (_, h) = t.media_size(id)
+    t.push_row(Row { band, h: h + 8.0, join: .Nothing, action: .Media(id) })
+}
+
+fn measure(path: str) -> Media needs { std.sys.Fs } {
+    if !(std.sys.Fs.exists(path) ?? false) { return Media { path: path.clone(), kind: .Missing } }
+    if is_video(path) { return Media { path: path.clone(), kind: .Video } }
+    let bytes = std.sys.Fs.read(path) catch { std.sys.IoError { .. } => return Media { path: path.clone(), kind: .Missing } }
+    match image.probe(bytes, image.Caps.default()) {
+        .Some(h) if h.w > 0 && h.h > 0 => Media { path: path.clone(), kind: .Picture, w: h.w.to_f32(), h: h.h.to_f32() }
+        _ => Media { path: path.clone(), kind: .Missing }
+    }
+}
+
+/// The size a picture or video is shown at, in points: never enlarged, and never over `MEDIA_H` high.
+pub fn Transcript.media_size(t: Transcript, id: u64) -> (f32, f32) {
+    let m: view Media = t.media[id]
+    if m.kind == .Video && m.w == 16.0 { return (MEDIA_H * 16.0 / 9.0, MEDIA_H) }
+    let scale = std.num.min(std.num.min(MEDIA_H / m.h, (std.num.max(t.cols, MEDIA_INDENT + 8) - MEDIA_INDENT).to_f32() * 7.8 / m.w), 1.0)
+    (m.w * scale, m.h * scale)
+}
+
+fn clip_spans(spans: [Span], from: u64, to: u64) -> Vec<Span> {
+    let out: Vec<Span> = []
+    for s in spans {
+        let a = std.num.max(s.start, from)
+        let b = std.num.min(s.end, to)
+        if a < b { out.push(Span { start: a - from, end: b - from, tone: s.tone }) }
+    }
+    out
+}
+
+/// Breaks `text` into rows at spaces, or inside a word that is longer than a row.
+fn Transcript.wrap(mut t: Transcript, text: str, spans: [Span], hang: u64, band: Band, action: Action) {
+    let start: u64 = 0
+    let at: u64 = 0
+    let col: u64 = 0
+    let space: Option<u64> = .None
+    let join: Join = .Newline
+    let indent: u64 = 0
+    // A deep hang on a narrow window would leave no room for text.
+    let inset = if hang * 2 <= t.cols { hang } else { 0 }
+    while at < text.len() {
+        let g = glyph_at(text, at)
+        let is_space = text.byte(at) == 32
+        if col + g.cols > t.cols && at > start {
+            let cut = at
+            let next = at
+            let next_join: Join = .Nothing
+            if is_space {
+                next = at + 1
+                next_join = .Space
+            } else if band != .Code && space is .Some(s) {
+                cut = s
+                next = s + 1
+                next_join = .Space
+            }
+            t.push_row(Row { text: text[start..cut].clone(), spans: clip_spans(spans, start, cut), join, indent, band, action })
+            join = next_join
+            indent = inset
+            start = next
+            at = next
+            col = inset
+            space = .None
+            continue
+        }
+        if is_space && at > start { space = .Some(at) }
+        col += g.cols
+        at = g.end
+    }
+    t.push_row(Row { text: text[start..text.len()].clone(), spans: clip_spans(spans, start, text.len()), join, indent, band, action })
+}
+
+/// The row at content height `y`, clamped to the first and last rows.
+pub fn Transcript.row_at(t: Transcript, y: f32) -> u64 {
+    let lo: u64 = 0
+    let hi = t.rows.len()
+    while lo + 1 < hi {
+        let mid = (lo + hi) / 2
+        if t.tops[mid] <= y { lo = mid } else { hi = mid }
+    }
+    lo
+}
+
+/// The caret position nearest a point, where `x` is in columns.
+pub fn Transcript.hit(t: Transcript, x: f32, y: f32) -> Pos {
+    if t.rows.is_empty() || y < 0.0 { return Pos {} }
+    let row = t.row_at(y)
+    let text: view str = t.rows[row].text
+    if y >= t.height() { return Pos { row, byte: text.len() } }
+    let col = t.rows[row].indent.to_f32()
+    let at: u64 = 0
+    while at < text.len() {
+        let g = glyph_at(text, at)
+        if x < col + g.cols.to_f32() / 2.0 { break }
+        col += g.cols.to_f32()
+        at = g.end
+    }
+    Pos { row, byte: at }
+}
+
+/// The text between two positions, in either order, with soft-wrapped rows joined again.
+pub fn Transcript.text_between(t: Transcript, a: Pos, b: Pos) -> str {
+    let (from, to) = if b.before(a) { (b, a) } else { (a, b) }
+    let out = ""
+    if t.rows.is_empty() { return out }
+    for i in from.row..=std.num.min(to.row, t.rows.len() - 1) {
+        // A band's empty edge above the first text adds nothing.
+        let edge = out.is_empty() && i > 0 && t.rows[i - 1].join is .Nothing && t.rows[i - 1].text.is_empty()
+        if i > from.row && !edge {
+            match t.rows[i].join { .Newline => out.push("\n"), .Space => out.push(" "), .Nothing => {} }
+        }
+        let n = t.rows[i].text.len()
+        let s = if i == from.row { std.num.min(from.byte, n) } else { 0 }
+        let e = if i == to.row { std.num.min(to.byte, n) } else { n }
+        if s < e { out.push(t.rows[i].text[s..e]) }
+    }
+    out
+}
+
+// Building blocks from the engine.
+
+/// The block for a tool call.
+pub fn tool_block(call: hemo.Call, line: str) -> Block {
+    let v = std.json.Value.parse(call.args) catch { _ => .Null }
+    let title = match call.name {
+        "bash" => "$$ ${field(v, "command")}"
+        _ => "${call.name} $line"
+    }
+    let detail = ""
+    if call.name == "edit" {
+        for l in field(v, "old_text").split("\n") { detail.push("- $l\n") }
+        for l in field(v, "new_text").split("\n") { detail.push("+ $l\n") }
+    } else if call.name == "write" {
+        let content = field(v, "content")
+        // The newline that ends a file does not start another line.
+        if content.ends_with("\n") { content = content[0..content.len() - 1].clone() }
+        for l in content.split("\n") { detail.push("+ $l\n") }
+    }
+    if !detail.is_empty() { detail = detail[0..detail.len() - 1].clone() }
+    Block { kind: .Tool, title, detail, running: true }
+}
+
+fn field(v: std.json.Value, key: str) -> str {
+    match v.get_view(key) { .Some(x) => match x { .Str { value } => value.clone(), _ => "" }, .None => "" }
+}
+
+/// Puts a tool's result in its block.
+pub fn Block.finish(mut b: Block, name: str, text: str, failed: bool, took_ms: u64) {
+    b.running = false
+    b.failed = failed
+    b.took_ms = took_ms
+    // The band already says that a command worked, and an edit's changes speak for themselves.
+    let ok = "[Exit status 0]"
+    let shown = if text.ends_with(ok) { text[0..text.len() - ok.len()].trim_end().clone() } else { text.clone() }
+    b.text = if !failed && (name == "edit" || name == "write" || name == "read_image") { "" } else { shown }
+}
+
+/// The blocks of a saved chat.
+pub fn blocks_of(c: hemo.Chat) -> Vec<Block> {
+    let out: Vec<Block> = []
+    let calls: Vec<(str, u64)> = []
+    for e in c.events {
+        match e.kind {
+            "user" => out.push(Block { kind: .User, text: e.text.clone() })
+            "assistant" => {
+                if !e.reasoning.trim().is_empty() { out.push(Block { kind: .Thinking, text: e.reasoning.clone() }) }
+                if !e.text.trim().is_empty() { out.push(Block { kind: .Answer, text: e.text.clone() }) }
+                calls.clear()
+                for call in e.calls {
+                    calls.push((call.id.clone(), out.len()))
+                    out.push(tool_block(call, hemo.describe(call)))
+                }
+            }
+            "result" => {
+                for (id, at) in calls {
+                    if id == e.call {
+                        out[at].finish(e.name, e.text, e.failed, e.took_ms)
+                        for p in e.pictures { out[at].pictures.push("${c.dir}/${p.file}") }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}

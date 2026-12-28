@@ -5,10 +5,13 @@ A native chat and coding agent written in Blood. [PLAN.md](PLAN.md) has the deci
 | Folder | What it is |
 |---|---|
 | `engine/` | The agent: chat log, model requests, sandboxed tools and the loop. No interface. |
+| `app/` | The window: chat view, message box, and the thread that runs the engine. |
 | `console/` | `hemo`, the engine on the command line. |
 | `spike/` | The stage 0 test window. Throwaway. |
 
 ```sh
+blood build app.main -o build/hemo-app
+./build/hemo-app                    # a new chat; --folder DIR, --model P/M and --resume ID also work
 blood build console.main -o build/hemo
 ./build/hemo --help
 ```
@@ -24,6 +27,7 @@ security add-generic-password -a "$USER" -s omlx-api-key -w
 ```sh
 blood test && blood check && blood lint
 python3 console/tests/end_to_end.py build/hemo   # the built program against a fake model server
+python3 app/tests/window.py build/hemo-app DIR   # the window, off screen; screenshots go in DIR
 ```
 
 ## What the sandbox does and doesn't do

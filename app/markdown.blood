@@ -1,0 +1,157 @@
+/// Turns Markdown into toned text, one source line at a time.
+namespace app
+
+@derive(Copy, Eq, Show)
+pub struct Span { pub start: u64, pub end: u64, pub tone: Tone }
+
+/// One source line ready for wrapping. `hang` is how far its wrapped rows are indented.
+pub struct Piece { pub text: str = "", pub spans: Vec<Span> = [], pub hang: u64 = 0, pub code: bool = false, pub media: str = "" }
+
+pub struct Markdown { fenced: bool = false, lexer: syntax.Lexer, base: Tone = .Text }
+
+pub fn Markdown.new(base: Tone) -> Markdown { Markdown { lexer: syntax.start(""), base } }
+
+priv const STAR: u8 = '*'
+priv const TICK: u8 = '`'
+priv const OPEN: u8 = '['
+
+pub fn Piece.add(mut p: Piece, text: str, tone: Tone) {
+    if text.is_empty() { return }
+    let start = p.text.len()
+    p.text.push(text)
+    p.spans.push(Span { start, end: p.text.len(), tone })
+}
+
+/// Lays out the next line. Returns `.None` for a line that shows nothing, such as a code fence.
+pub fn Markdown.line(mut m: Markdown, raw: str) -> Option<Piece> {
+    let p = Piece {}
+    let line = raw.trim_end().clone()
+    let lead: u64 = 0
+    while lead < line.len() && line.byte(lead) == 32 { lead += 1 }
+    let body = line[lead..line.len()].clone()
+    if body.starts_with("```") {
+        m.fenced = !m.fenced
+        if m.fenced { m.lexer = syntax.start(body[3..body.len()].trim()) }
+        return .None
+    }
+    if m.fenced {
+        p.code = true
+        let found: Vec<syntax.Span> = []
+        syntax.lex_line(mut m.lexer, raw, mut found)
+        p.text = raw.clone()
+        for s in found { p.spans.push(Span { start: s.start, end: s.end, tone: code_tone(s.tone) }) }
+        return .Some(move p)
+    }
+    if body.starts_with("![") && body.ends_with(")") {
+        if link_parts(body[1..body.len()]) is .Some(l) && l.end + 1 == body.len() {
+            p.media = l.url.clone()
+            p.add(l.label, .Dim)
+            return .Some(move p)
+        }
+    }
+    let hashes: u64 = 0
+    while hashes < body.len() && body.byte(hashes) == '#' { hashes += 1 }
+    if hashes > 0 && hashes <= 6 && hashes < body.len() && body.byte(hashes) == 32 {
+        let inner = Piece {}
+        m.inline(body[hashes + 1..body.len()], mut inner)
+        p.add(inner.text, .Head)
+        return .Some(move p)
+    }
+    if body == "---" || body == "***" || body == "___" {
+        p.add("────────────────────", .Dim)
+        return .Some(move p)
+    }
+    p.add(line[0..lead], m.base)
+    let mark = marker_len(body)
+    if mark > 0 {
+        p.add(body[0..mark], .Mark)
+        p.hang = lead + mark
+        m.inline(body[mark..body.len()], mut p)
+    } else if body.starts_with("> ") {
+        p.add("│ ", .Mark)
+        p.hang = lead + 2
+        m.inline(body[2..body.len()], mut p)
+    } else {
+        m.inline(body, mut p)
+    }
+    .Some(move p)
+}
+
+/// The length of a list marker with its space, such as `- ` or `12. `, or 0.
+fn marker_len(s: str) -> u64 {
+    if s.starts_with("- ") || s.starts_with("* ") || s.starts_with("+ ") { return 2 }
+    let i: u64 = 0
+    while i < s.len() && i < 4 && s.byte(i) >= '0' && s.byte(i) <= '9' { i += 1 }
+    if i > 0 && i + 1 < s.len() && (s.byte(i) == '.' || s.byte(i) == ')') && s.byte(i + 1) == 32 { i + 2 } else { 0 }
+}
+
+struct LinkParts { label: str, url: str, end: u64 }
+
+/// Reads `[label](url)` at the start of `s`. The url may be in angle brackets, as paths with spaces are.
+fn link_parts(s: str) -> Option<LinkParts> {
+    let mid = s.find("](") catch { NotFound { .. } => return .None }
+    let from = mid + 2
+    if from < s.len() && s.byte(from) == '<' {
+        let close = s.find_from(">)", from) catch { NotFound { .. } => return .None }
+        return .Some(LinkParts { label: s[1..mid].clone(), url: s[from + 1..close].clone(), end: close + 2 })
+    }
+    let close = s.find_from(")", from) catch { NotFound { .. } => return .None }
+    .Some(LinkParts { label: s[1..mid].clone(), url: s[from..close].clone(), end: close + 1 })
+}
+
+/// Adds `s` with its bold, italic, code and link marks turned into tones. A mark with no partner
+/// stays as text.
+fn Markdown.inline(m: Markdown, s: str, mut p: Piece) {
+    let at: u64 = 0
+    while at < s.len() {
+        let c = s.byte(at)
+        if c == STAR && s[at..s.len()].starts_with("**") {
+            let close = s.find_from("**", at + 2) ?? 0
+            if close > at + 2 {
+                let inner = Piece {}
+                m.inline(s[at + 2..close], mut inner)
+                for sp in inner.spans { p.add(inner.text[sp.start..sp.end], if sp.tone == m.base { .Bold } else { sp.tone }) }
+                at = close + 2
+                continue
+            }
+        } else if c == STAR && at + 1 < s.len() && s.byte(at + 1) != 32 {
+            let close = s.find_from("*", at + 1) ?? 0
+            if close > at + 1 && s.byte(close - 1) != 32 {
+                p.add(s[at + 1..close], .Italic)
+                at = close + 1
+                continue
+            }
+        } else if c == TICK {
+            let close = s.find_from("`", at + 1) ?? 0
+            if close > at + 1 {
+                p.add(s[at + 1..close], .Code)
+                at = close + 1
+                continue
+            }
+        } else if c == OPEN {
+            if link_parts(s[at..s.len()]) is .Some(l) && !l.label.contains("[") {
+                p.add(l.label, .Link)
+                if l.url != l.label { p.add(" (${l.url})", .Dim) }
+                at += l.end
+                continue
+            }
+        }
+        let next = at + 1
+        while next < s.len() && s.byte(next) != STAR && s.byte(next) != TICK && s.byte(next) != OPEN { next += 1 }
+        p.add(s[at..next], m.base)
+        at = next
+    }
+}
+
+fn code_tone(k: syntax.Tone) -> Tone {
+    match k {
+        .Keyword | .Type => .Keyword
+        .StringLit => .Str
+        .Number | .Constant => .Number
+        .Comment => .Comment
+        .Function => .Func
+        .Addition => .Added
+        .Deletion => .Removed
+        _ => .Text
+    }
+}

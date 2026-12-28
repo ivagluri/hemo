@@ -3,6 +3,28 @@ import json, sys, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 
+SHOWCASE = """## Folder overview
+
+The folder (`/Users/me/sprites`) holds **game sprites**, in *three* groups:
+
+- **`chrono_trigger/` (2.3 MB)** holds character animations, organized into folders by character, long enough to wrap onto a second line
+- `ff6/` (3.4 MB)
+  1. nested and numbered 日本語 🔑👩‍💻
+  2. see [the docs](https://example.com/docs)
+
+```python
+def total(sizes):
+    return sum(sizes)  # in bytes
+```
+
+![A picture](<DIR/picture.png>)
+
+![A video](<DIR/clip.mp4>)
+
+That is everything.
+"""
+
+
 class H(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
@@ -35,6 +57,23 @@ class H(BaseHTTPRequestHandler):
                 for i in range(200):
                     self.event({"content": f"w{i} "})
                     time.sleep(0.1)
+            elif ask.startswith("show "):
+                self.event({"reasoning_content": "The user wants to see\n\nhow everything looks."})
+                for part in SHOWCASE.replace("DIR", ask[5:]).splitlines(True):
+                    self.event({"content": part})
+                self.event({}, "stop")
+            elif ask.startswith("free ") and not answered:
+                args = {"command": ask[5:], "unsandboxed": True, "reason": "The test needs it."}
+                self.event({"tool_calls": [{"index": 0, "id": "c1", "function": {"name": "bash", "arguments": json.dumps(args)}}]}, "tool_calls")
+            elif ask.startswith("edit ") and not answered:
+                path = ask[5:]
+                calls = [
+                    ("write", {"path": path, "content": "one\ntwo\nthree\n"}),
+                    ("edit", {"path": path, "old_text": "two", "new_text": "2\ntwo and a half"}),
+                ]
+                for i, (name, args) in enumerate(calls):
+                    self.event({"tool_calls": [{"index": i, "id": f"c{i}", "function": {"name": name, "arguments": json.dumps(args)}}]})
+                self.event({}, "tool_calls")
             elif ask.startswith("run ") and not answered:
                 call = {"index": 0, "id": "c1", "function": {"name": "bash", "arguments": json.dumps({"command": ask[4:]})}}
                 self.event({"reasoning_content": "Let me run that."})
@@ -43,6 +82,7 @@ class H(BaseHTTPRequestHandler):
                 self.event({"reasoning_content": "Thinking."})
                 self.event({"content": "日本 "})
                 self.event({"content": f"reply to {ask} \x1b[31m"}, "stop")
+            self.chunk("data: " + json.dumps({"choices": [], "usage": {"prompt_tokens": 9600, "completion_tokens": 916}}) + "\n\n")
             self.chunk("data: [DONE]\n\n")
             self.wfile.write(b"0\r\n\r\n")
         except (BrokenPipeError, ConnectionResetError):

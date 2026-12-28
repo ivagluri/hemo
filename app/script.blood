@@ -1,0 +1,107 @@
+/// Drives the window from a file, for tests and screenshots. One step per line:
+/// `type TEXT`, `key NAME [cmd|shift|opt|ctrl]...`, `compose TEXT`, `click X Y [CLICKS]`,
+/// `drag X0 Y0 X1 Y1`, `find TEXT` (clicks the first row holding it), `wheel DY`, `wait` (for the
+/// engine), `waitask`, `sleep MS`, `size`, `shot FILE`, `dump FILE`, `quit`. `\n` in TEXT is a newline.
+namespace app
+
+struct Script { steps: Vec<str> = [], at: u64 = 0, clip: str = "", until: u64 = 0, settle: u64 = 0, said: u64 = 0, since: u64 = 0, code: u8 = 0 }
+
+fn Script.load(path: str) -> Script needs { std.sys.Fs, std.sys.Stdio } {
+    let text: Option<str> = try std.sys.Fs.read_text(path)
+    let r = Script {}
+    for l in (text ?? "quit").lines() { if !l.is_empty() && !l.starts_with("#") { r.steps.push(l.clone()) } }
+    r
+}
+
+/// Runs the next step if it is time. True means quit.
+fn Script.step(mut r: Script, mut s: State, mut w: ui.Scene<Msg>, sh: ui.Window, now: u64) -> bool needs { std.sys.Fs, std.sys.Stdio, ui.WindowHost } {
+    if now < r.until { return false }
+    // Let the last step reach the screen first.
+    if r.settle > 0 {
+        r.settle -= 1
+        return false
+    }
+    if r.at >= r.steps.len() { return true }
+    let line = r.steps[r.at].clone()
+    if r.said != r.at + 1 {
+        std.sys.Stdio.eprintln("step ${r.at + 1}: $line  running=${s.running}")
+        r.said = r.at + 1
+        r.since = now
+    }
+    if now - r.since > 8000000000 {
+        std.sys.Stdio.eprintln("script: gave up. The last rows:")
+        let from = if s.log.rows.len() > 14 { s.log.rows.len() - 14 } else { 0 }
+        for i in from..s.log.rows.len() { std.sys.Stdio.eprintln("  ${s.log.rows[i].band}|${s.log.rows[i].text}") }
+        std.sys.Stdio.eprintln("  box=${s.composer.text} asking=${s.asking is .Some(_)} running=${s.running}")
+        r.code = 8
+        return true
+    }
+    let word = line.split(" ")[0].clone()
+    let rest = if line.len() > word.len() { line[word.len() + 1..line.len()].clone() } else { "" }
+    let n: Vec<f32> = []
+    for p in rest.split(" ") { n.push((std.num.parse_f64(p) ?? 0.0).to_f32()) }
+    match word {
+        "wait" => if s.running || s.sending is .Some(_) { return false }
+        "waitask" => if s.asking is .None { return false }
+        "sleep" => r.until = now + n[0].to_u64() * 1000000
+        "type" => w.input_with(mut s, .Commit { text: rest.replace("\\n", "\n") }, draw, on)
+        "compose" => w.input_with(mut s, .Preedit { text: rest.clone() }, draw, on)
+        "click" => {
+            for _ in 0..(if n.len() > 2 { n[2].to_u64() } else { 1 }) {
+                w.input_with(mut s, .Down { x: n[0], y: n[1] }, draw, on)
+                w.input_with(mut s, .Up { x: n[0], y: n[1] }, draw, on)
+            }
+        }
+        "drag" => {
+            w.input_with(mut s, .Down { x: n[0], y: n[1] }, draw, on)
+            for k in 1..=8u64 {
+                let f = k.to_f32() / 8.0
+                w.input_with(mut s, .Move { x: n[0] + (n[2] - n[0]) * f, y: n[1] + (n[3] - n[1]) * f }, draw, on)
+            }
+            w.input_with(mut s, .Up { x: n[2], y: n[3] }, draw, on)
+        }
+        "find" => {
+            for i in 0..s.log.rows.len() {
+                if s.log.rows[i].text.contains(rest) {
+                    // Bring it on screen, as a person would.
+                    if s.log.tops[i] < s.scroll || s.log.tops[i] > s.scroll + s.log_h() - 40.0 { s.scroll_to(s.log.tops[i] - 60.0) }
+                    let y = s.log.tops[i] - s.scroll + 6.0 + LINE_H / 2.0
+                    w.input_with(mut s, .Down { x: PAD + 20.0, y }, draw, on)
+                    w.input_with(mut s, .Up { x: PAD + 20.0, y }, draw, on)
+                    break
+                }
+            }
+        }
+        "wheel" => w.input_with(mut s, .Wheel { x: 200.0, y: 100.0, dy: n[0], precise: true }, draw, on)
+        "key" => {
+            let parts = rest.split(" ")
+            let has = parts.contains("cmd")
+            let mods = ui.Mods { cmd: has, shift: parts.contains("shift"), opt: parts.contains("opt"), ctrl: parts.contains("ctrl") }
+            w.input_with(mut s, .Key { key: key_named(parts[0]), mods }, draw, on)
+        }
+        "shot" => if !sh.screenshot(rest) { r.code = 5 }
+        "dump" => {
+            let out = "folder=${s.folder}\nbox=${s.composer.text}\nselected=${s.composer.selected()}\nclip=${r.clip}\nrunning=${s.running}\nfull=${s.full}\nstick=${s.stick}\n---\n"
+            for row in s.log.rows { if !row.text.is_empty() { out.push("${row.band}|${row.text}\n") } }
+            std.sys.write_text(rest, out) catch { std.sys.IoError { .. } => r.code = 6 }
+        }
+        "quit" => return true
+        _ => {
+            std.sys.Stdio.eprintln("script: unknown step $line")
+            r.code = 7
+            return true
+        }
+    }
+    r.at += 1
+    r.settle = 2
+    false
+}
+
+fn key_named(name: str) -> ui.KeyIn {
+    match name {
+        "enter" => .Enter, "escape" => .Escape, "backspace" => .Backspace, "delete" => .Delete, "space" => .Space
+        "left" => .Left, "right" => .Right, "up" => .Up, "down" => .Down, "home" => .Home, "end" => .End
+        "pageup" => .PageUp, "pagedown" => .PageDown, "tab" => .Tab
+        _ => .Char { ch: std.text.decode_char(name, 0).c }
+    }
+}

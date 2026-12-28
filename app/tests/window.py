@@ -1,0 +1,117 @@
+"""Drives the real window against the fake model server. usage: window.py PATH_TO_APP [KEEP_DIR]"""
+import difflib, json, os, shutil, subprocess, sys, tempfile
+
+APP = os.path.abspath(sys.argv[1])
+ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+T = os.path.realpath(tempfile.mkdtemp(prefix="hemo-win-"))
+SHOTS = os.path.abspath(sys.argv[2]) if len(sys.argv) > 2 else T
+for d in ("data", "home", "work", "assets"):
+    os.makedirs(f"{T}/{d}")
+os.makedirs(SHOTS, exist_ok=True)
+for f in ("picture.png", "clip.mp4"):
+    shutil.copy(f"{ROOT}/spike/assets/{f}", f"{T}/assets/{f}")
+server = subprocess.Popen([sys.executable, ROOT + "/console/tests/fake_model.py", T + "/requests"], stdout=subprocess.PIPE, text=True)
+port = server.stdout.readline().strip()
+with open(T + "/data/settings.toml", "w") as f:
+    f.write(f'default_model = "fake/m"\neffort = "low"\n[[provider]]\nname = "fake"\nbase_url = "http://127.0.0.1:{port}/v1"\n[[provider.model]]\nid = "m"\ncontext = 131072\n')
+
+
+def play(steps, *args):
+    """Runs a script and returns its dumps, by name."""
+    with open(T + "/script", "w") as f:
+        f.write("\n".join(steps + ["quit"]) + "\n")
+    env = dict(os.environ, HEMO_HOME=T + "/data", HOME=T + "/home")
+    with open(T + "/trace", "w+") as trace:
+        p = subprocess.Popen([APP, "--script", T + "/script", *args], env=env, stdout=trace, stderr=trace)
+        try:
+            code = p.wait(timeout=20)
+        except subprocess.TimeoutExpired:
+            stacks = subprocess.run(["sample", str(p.pid), "1", "-mayDie"], capture_output=True, text=True).stdout
+            p.kill()
+            p.wait()
+            code = "stuck\n" + "\n".join(stacks.split("\n")[:90])
+        trace.seek(0)
+        assert code == 0, f"{code}\n--- last steps\n" + "".join(trace.readlines()[-24:])
+    out = {}
+    for s in steps:
+        if s.startswith("dump "):
+            head, _, rows = open(s[5:]).read().partition("\n---\n")
+            fields = dict(x.split("=", 1) for x in head.split("\n") if "=" in x)
+            out[os.path.basename(s[5:])] = (fields, rows.replace("Band.", ""))
+    return out
+
+
+def dump(name):
+    return f"dump {T}/{name}"
+
+
+try:
+    # A chat with no folder chosen: everything a reply can hold.
+    d = play([
+        f"type show {T}/assets", "key enter", "wait", "sleep 300", dump("a"), f"shot {SHOTS}/1-end.png",
+        "key t ctrl", "key up cmd", "sleep 200", dump("b"), f"shot {SHOTS}/2-thinking.png",
+    ])
+    f, rows = d["a"]
+    assert "User|show " in rows and "None|Thinking…" in rows and "how everything looks" not in rows, rows
+    assert "None|Folder overview" in rows and "Code|def total(sizes):" in rows and "```" not in rows, rows
+    assert f["stick"] == "true" and f["folder"].startswith(T + "/home/Hemo/20") and os.path.isdir(f["folder"]), f
+    f, rows = d["b"]
+    assert "Thinking|how everything looks." in rows and f["stick"] == "false", (f, rows)
+
+    # Tools, asking, the sandbox switch, and stopping.
+    out = f"{T}/home/outside"
+    d = play([
+        "type run seq 1 30; sleep 0.3", "key enter", "wait", dump("tool"), "find earlier lines", dump("open"), "find $ seq",
+        "type run ls /nope", "key enter", "wait", "type edit notes.txt", "key enter", "wait", f"shot {SHOTS}/3-tools.png", dump("edit"),
+        f"type free echo 1 >> {out}", "key enter", "waitask", "sleep 100", f"shot {SHOTS}/4-ask.png", "key escape", "wait", dump("no"),
+        f"type free echo 2 >> {out}", "key enter", "waitask", "key y cmd", "wait", dump("yes"),
+        "type slow", "key enter", "sleep 700", "type typing while it works", dump("busy"), "key escape", "wait", dump("stopped"),
+    ], "--folder", T + "/work")
+    rows = d["tool"][1]
+    assert "Tool|$ seq 1 30; sleep 0.3" in rows and "Tool|… (25 earlier lines" in rows and "Tool|30" in rows and "Tool|1\n" not in rows, rows
+    assert "Tool|Took 0." in rows, rows
+    assert "Tool|1\nTool|2\n" in d["open"][1], d["open"]
+    rows = d["edit"][1]
+    assert "Failed|$ ls /nope" in rows and "Tool|- two" in rows and "Tool|+ two and a half" in rows, rows
+    assert open(T + "/work/notes.txt").read() == "one\n2\ntwo and a half\nthree\n"
+    assert "Ask|Rejected" in d["no"][1] and "Ask|Allowed once" in d["yes"][1]
+    assert open(out).read() == "2\n"
+    assert d["busy"][0]["running"] == "true" and d["busy"][0]["box"] == "typing while it works"
+    assert d["stopped"][0]["running"] == "false" and "None|Stopped." in d["stopped"][1]
+
+    # The same chat, opened again, looks the same.
+    chat = sorted(os.listdir(T + "/data/chats"))[-1]
+    d2 = play([dump("again")], "--resume", chat)
+    want = [r for r in d["stopped"][1].split("\n") if r.startswith(("User", "Tool", "Failed"))]
+    got = [r for r in d2["again"][1].split("\n") if r.startswith(("User", "Tool", "Failed"))]
+    assert len(want) > 20 and got == want, "\n".join(difflib.unified_diff(want, got, "live", "reopened", lineterm="", n=1))
+    assert d2["again"][0]["folder"] == T + "/work"
+
+    # Clicking a button, or outside everything, must not take the keyboard from the message box.
+    d = play([
+        "type run seq 1 9", "key enter", "wait", "key o ctrl", "type run seq 1 40", "key enter", "wait", "key up cmd", "sleep 100", dump("up"),
+        "click 470 656", "sleep 100", "type after the button", dump("button"), "click -5 -5", "type  and outside", dump("outside"),
+    ], "--folder", T + "/work")
+    assert d["up"][0]["stick"] == "false" and d["button"][0]["stick"] == "true", (d["up"][0], d["button"][0])
+    assert d["button"][0]["box"] == "after the button" and d["outside"][0]["box"] == "after the button and outside", d["outside"][0]
+
+    # The message box, with the mouse and the keyboard. Lines are 19 points, text starts at x=16.
+    d = play([
+        "type hello brave new world\\nsecond line", "sleep 100", "click 80 675 2", dump("word"), "drag 16 675 400 700", dump("drag"),
+        "key c cmd", "key right", "key v cmd", dump("paste"), "key z cmd", dump("undo"), f"shot {SHOTS}/5-box.png",
+        "key a cmd", "key backspace", "compose にほ", dump("ime"), f"shot {SHOTS}/6-ime.png", "type 日本", dump("ime2"),
+        "key a cmd", "type /permission", "key enter", "sleep 200", dump("full"), "key enter shift", "type x", dump("newline"),
+    ])
+    assert d["word"][0]["selected"] == "brave", d["word"][0]
+    assert d["drag"][0]["clip"] == "", "selecting in the message box must not copy"
+    assert d["paste"][0]["clip"] == "hello brave new world", d["paste"][0]
+    assert d["undo"][0]["box"] == "hello brave new world" and d["ime"][0]["box"] == "" and d["ime2"][0]["box"] == "日本", d
+    assert d["full"][0]["full"] == "true" and d["full"][0]["box"] == ""
+
+    # Selecting in the chat copies.
+    d = play(["type hello", "key enter", "wait", "sleep 100", "drag 16 20 300 30", dump("copy")], "--folder", T + "/work")
+    assert d["copy"][0]["clip"] == "hello", d["copy"]
+    print("ok: window")
+finally:
+    server.kill()
+    shutil.rmtree(T)

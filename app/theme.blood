@@ -1,0 +1,38 @@
+/// Every color and size in one place, so themes can come later.
+namespace app
+
+@derive(Copy, Eq, Show)
+pub enum Tone { Text, Bold, Italic, Code, Head, Dim, Mark, Link, Keyword, Str, Number, Comment, Func, User, Title, Added, Removed, Warn }
+
+/// The background a block sits on.
+@derive(Copy, Eq, Show)
+pub enum Band { None, User, Tool, Failed, Thinking, Ask, Code }
+
+pub const PT: f32 = 13.0
+pub const LINE_H: f32 = 19.0
+pub const PAD: f32 = 16.0
+pub const MEDIA_H: f32 = 320.0
+/// Columns that pictures, videos and their captions are set in from the text.
+pub const MEDIA_INDENT: u64 = 4
+
+pub fn ink(t: Tone) -> ui.Color {
+    let rgb: u32 = match t {
+        .Text => 0xd8dcd8, .Bold => 0xffffff, .Italic => 0xc4ccd4, .Code | .Mark => 0xd98bd9, .Head => 0xd9c46a
+        .Dim | .Comment => 0x8a8f8a, .Link => 0x7ab0ff, .Keyword => 0xc792ea, .Str => 0xa5d6a7, .Number => 0xf78c6c
+        .Func => 0x82aaff, .User => 0xe6ecff, .Title => 0x7ee787, .Added => 0x7ee787, .Removed => 0xff8f8f, .Warn => 0xf0b45a
+    }
+    ui.Color.from_rgb(rgb, 1.0)
+}
+
+pub fn band_color(b: Band) -> Option<ui.Color> {
+    let rgb: u32 = match b {
+        .None => return .None
+        .User => 0x16254f, .Tool => 0x1b2b1c, .Failed => 0x331d1d, .Thinking => 0x1e1e20, .Ask => 0x33290f, .Code => 0x19191c
+    }
+    .Some(ui.Color.from_rgb(rgb, 1.0))
+}
+
+pub fn window_bg() -> ui.Color { ui.Color.from_rgb(0x111112u32, 1.0) }
+pub fn rule_color() -> ui.Color { ui.Color.from_rgb(0x2f6f73u32, 1.0) }
+pub fn selection_color() -> ui.Color { ui.Color.from_rgb(0x3d5a80u32, 1.0) }
+pub fn caret_color() -> ui.Color { ui.Color.from_rgb(0x7ee787u32, 1.0) }

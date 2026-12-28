@@ -1,0 +1,416 @@
+/// The window's loop: engine news, media, clipboard and drawing.
+namespace app
+
+/// Applies one report. Returns the first block that needs laying out again, if any.
+fn State.hear(mut s: State, move n: News, root: str) -> Option<u64> {
+    let count = s.log.blocks.len()
+    match move n {
+        .Problem(why) => {
+            s.log.blocks.push(Block { kind: .Note, text: move why, failed: true })
+            return .Some(count)
+        }
+        .Chat { id, folder } => {
+            s.chat_dir = "$root/$id"
+            s.log.folder = folder.clone()
+            s.folder = move folder
+        }
+        .Mode(on) => s.full = on
+        .Ask(a) => {
+            s.log.blocks.push(Block { kind: .Ask, title: a.what.clone(), text: a.detail.clone(), detail: a.reason.clone(), running: true })
+            s.asking = .Some(count)
+            return .Some(count)
+        }
+        .Ended(end) => {
+            s.running = false
+            s.asking = .None
+            let from = count
+            for i in 0..count {
+                if s.log.blocks[i].running {
+                    s.log.blocks[i].running = false
+                    if s.log.blocks[i].kind == .Ask { s.log.blocks[i].failed = true }
+                    from = std.num.min(from, i)
+                }
+            }
+            match move end {
+                .Done => {}
+                .Stopped => s.log.blocks.push(Block { kind: .Note, text: "Stopped." })
+                .Failed(why) => if !why.is_empty() { s.log.blocks.push(Block { kind: .Note, text: move why, failed: true }) }
+            }
+            return .Some(from)
+        }
+        .Show(what) => {
+            match move what {
+                .Reasoning(t) => return .Some(s.grow(.Thinking, t))
+                .Text(t) => return .Some(s.grow(.Answer, t))
+                .ReasoningEnd => return s.finish_last()
+                .Notice(t) => {
+                    s.log.blocks.push(Block { kind: .Note, text: move t })
+                    return .Some(count)
+                }
+                .Usage { prompt, completion } => {
+                    s.prompt = prompt
+                    s.completion = completion
+                }
+                .ToolStart { call, line } => {
+                    let from = s.finish_last() ?? count
+                    s.log.blocks.push(tool_block(call, line))
+                    return .Some(from)
+                }
+                .ToolEnd { name, text, failed, took_ms, pictures } => {
+                    let i = count
+                    while i > 0 {
+                        i -= 1
+                        if s.log.blocks[i].kind == .Tool && s.log.blocks[i].running {
+                            s.log.blocks[i].finish(name, text, failed, took_ms)
+                            for p in pictures { s.log.blocks[i].pictures.push("${s.chat_dir}/${p.file}") }
+                            return .Some(i)
+                        }
+                    }
+                }
+            }
+        }
+    }
+    .None
+}
+
+/// Adds streamed text to the block being written, starting one if needed.
+fn State.grow(mut s: State, kind: Kind, text: str) -> u64 {
+    let n = s.log.blocks.len()
+    if n > 0 && s.log.blocks[n - 1].kind == kind && s.log.blocks[n - 1].running {
+        s.log.blocks[n - 1].text.push(text)
+        return n - 1
+    }
+    let from = s.finish_last() ?? n
+    // Models often start with blank lines.
+    s.log.blocks.push(Block { kind, text: text.trim_start().clone(), running: true })
+    from
+}
+
+fn State.finish_last(mut s: State) -> Option<u64> {
+    let n = s.log.blocks.len()
+    if n == 0 || !s.log.blocks[n - 1].running || s.log.blocks[n - 1].kind == .Tool { return .None }
+    s.log.blocks[n - 1].running = false
+    .Some(n - 1)
+}
+
+/// Rows on screen that hold media.
+fn State.visible_media(s: State) -> Vec<u64> {
+    let out: Vec<u64> = []
+    if s.log.rows.is_empty() { return out }
+    for i in s.log.row_at(s.scroll)..s.log.rows.len() {
+        if s.log.tops[i] > s.scroll + s.log_h() { break }
+        if s.log.rows[i].action is .Media(id) { out.push(id) }
+    }
+    out
+}
+
+fn load_picture(path: str, w: f32, h: f32, mut sh: ui.Window) -> ui.ImageId needs { std.sys.Fs, ui.WindowHost } {
+    let bytes = std.sys.Fs.read(path) catch { std.sys.IoError { .. } => return ui.ImageId.none() }
+    // Twice the points shown is every pixel a Retina screen has.
+    let got: Option<image.Image> = try fit(bytes, (w * 2.0).to_u32(), (h * 2.0).to_u32())
+    let .Some(pic) = got else { return ui.ImageId.none() }
+    sh.upload_image(pic.pixels, pic.w.to_u64(), pic.h.to_u64())
+}
+
+fn fit(bytes: [u8], w: u32, h: u32) -> image.Image fails { image.Error } {
+    let pic = image.decode(bytes, image.Caps.default())?
+    if pic.w <= w || w == 0 || h == 0 { return move pic }
+    image.resize(pic, w, h)?
+}
+
+struct Options { folder: str = "", resume: str = "", model: str = "", script: str = "" }
+
+pub fn main() -> u8 {
+    let net = http.ClientReactorConfig { allow_http: true, allow_private_ips: true }
+    provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup, http.Client.Reactor(net), hemo.Sandbox.Seatbelt, ui.WindowHost, Shim, Wake } {
+        let o = Options {}
+        let args = std.os.args()
+        let i: u64 = 0
+        while i + 1 < args.len() {
+            match args[i] {
+                "--folder" => o.folder = args[i + 1].clone()
+                "--resume" => o.resume = args[i + 1].clone()
+                "--model" => o.model = args[i + 1].clone()
+                "--script" => o.script = args[i + 1].clone()
+                _ => {}
+            }
+            i += 2
+        }
+        start(o)
+    }
+}
+
+/// Reads the settings. A problem with them is shown in the window, not lost on a terminal nobody sees.
+fn boot(o: Options) -> (Boot, str) needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
+    let home = std.sys.Env.var("HOME") ?? "/"
+    let data = hemo.data_dir(home)
+    let b = Boot {
+        root: "$data/chats", home, resume: o.resume.clone(), env: [], temp: std.sys.Env.var("TMPDIR") ?? "/tmp"
+        provider: hemo.ProviderRow { name: "", base_url: "" }, model: hemo.ModelRow { id: "no model" }
+    }
+    let problem = ""
+    try {
+        std.sys.Fs.make_dir_all(b.root)?
+        let file = "$data/settings.toml"
+        if !std.sys.Fs.exists(file)? { std.sys.write_text(file, hemo.starter_settings())? }
+        let settings = hemo.parse_settings(std.sys.Fs.read_text(file)?)?
+        let (p, m) = settings.find(if o.model.is_empty() { settings.default_model } else { o.model })?
+        b.env = hemo.tool_env(settings)
+        b.effort = settings.effort.clone()
+        b.model = move m
+        b.provider = p.clone()
+        if !o.folder.is_empty() { b.folder = std.sys.Fs.resolve(o.folder)? }
+        b.key = hemo.read_key(p)?
+    } catch {
+        hemo.BadSettings { why } => problem = "settings.toml: $why"
+        std.sys.IoError { kind, path } => problem = "$path: $kind"
+        std.Malformed { .. } => problem = "settings.toml is not valid text."
+    }
+    b.key_problem = problem.clone()
+    (move b, problem)
+}
+
+fn start(o: Options) -> u8
+    needs { http.Client, hemo.Sandbox, std.tasks.Tasks, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Stdio, ui.WindowHost, Shim, Wake } {
+    // A scripted run draws off screen, so it never takes the keyboard from the person at the computer.
+    let mode: ui.SurfaceMode = if o.script.is_empty() { .Standard { min_w_pt: 420.0, min_h_pt: 300.0 } } else { .Headless { scale: .Retina2x } }
+    let sh = ui.Window.open(W, H, "Hemo", ui.tokens.Theme.Dark, mode)
+    if !sh.is_open() { return 2 }
+    defer sh.close()
+    if !sh.font(MONO, "Menlo", 0) || !sh.font(MONO_BOLD, "Menlo", 3) { return 3 }
+    let char_w = sh.measure_text("MMMMMMMMMMMMMMMMMMMM", PT, MONO, "") / 20.0
+    let (b, problem) = boot(o)
+    let slot = ui.ExternalSlot.new(1)
+    let s = State {
+        log: Transcript { folder: b.folder.clone() }, composer: Composer {}, char_w, images: Map.new()
+        film_image: match slot { .Some(x) => ui.ImageId.external(x), .None => ui.ImageId.none() }
+        model: b.model.id.clone(), effort: b.effort.clone(), context: b.model.context, home: b.home.clone(), folder: b.folder.clone()
+    }
+    s.resize(W, H)
+    if !problem.is_empty() { s.log.push(Block { kind: .Note, text: problem, failed: true }) }
+    if !b.resume.is_empty() {
+        let old: Option<hemo.Chat> = try hemo.Chat.open_quiet(b.root, b.resume)
+        if old is .Some(c) && !c.events.is_empty() {
+            s.log.folder = c.events[0].folder.clone()
+            s.folder = c.events[0].folder.clone()
+            s.chat_dir = c.dir.clone()
+            s.full = c.is_full_access()
+            for e in c.events {
+                if e.prompt_tokens > 0 {
+                    s.prompt = e.prompt_tokens
+                    s.completion = e.completion_tokens
+                }
+                if e.kind == "user" && s.title == "New chat" { s.title = folder_words(e.text) }
+            }
+            s.log.blocks = blocks_of(c)
+            s.log.lay(0)
+        }
+    }
+    let script = if o.script.is_empty() { Script {} } else { Script.load(o.script) }
+    let jobs = std.sync.Channel.new<Job>(0)
+    defer std.sync.Channel.release(move jobs)
+    let news = std.sync.Channel.new<News>(0)
+    defer std.sync.Channel.release(move news)
+    let answers = std.sync.Channel.new<bool>(0)
+    defer std.sync.Channel.release(move answers)
+    let stop = std.sync.Shared.new_atomic<bool>(false)
+    defer std.sync.Shared.release_atomic(move stop)
+    let host = sh.host_handle()
+    scope {
+        let worker = fork { work(b, jobs, news, answers, stop, host) }
+        defer std.tasks.Task.join_ok(move worker)
+        // Closing the window stops the model and any command before the app leaves.
+        defer jobs.close()
+        defer set(stop, true)
+        window_loop(mut sh, mut s, b, mut script, jobs, news, answers, stop, slot)
+    }
+}
+
+fn State.resize(mut s: State, w: f32, h: f32) needs { std.sys.Fs } {
+    s.view_w = w
+    s.view_h = h
+    let cols = std.num.max(((w - PAD * 2.0) / s.char_w).to_u64(), 8)
+    s.composer.cols = cols
+    s.log.set_cols(cols)
+    s.settle()
+}
+
+fn window_loop(mut sh: ui.Window, mut s: State, b: Boot, mut script: Script, jobs: std.sync.Channel<Job>, news: std.sync.Channel<News>, answers: std.sync.Channel<bool>, stop: std.sync.Shared<std.sync.Atomic<bool>>, slot: Option<ui.ExternalSlot>) -> u8
+    needs { std.sys.Fs, std.sys.Stdio, ui.WindowHost, Shim } {
+    let w = ui.Scene.open<Msg>(512, W, H)
+    let no_event = ui.engine.HostEvent { kind: 0, mods: 0, a: 0, b: 0, t_ns: 0 }
+    let ev: buf<ui.engine.HostEvent> = std.buf.filled<ui.engine.HostEvent>(64, no_event)
+    let text = ui.OutlineText { advance: 8.0 }
+    let pixels: Vec<u8> = []
+    let notice_until: u64 = 0
+    let title = ""
+    let ime = ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+    let scripted = !script.steps.is_empty()
+    loop {
+        let playing = match s.film { .Some(f) => f.playing || !f.shown, .None => false }
+        let wait: u64 = if playing { 6 } else if scripted { 15 } else if s.notice.is_empty() { 2000 } else { 200 }
+        let open = {
+            let into: [ui.engine.HostEvent] = std.buf.slice_mut<ui.engine.HostEvent>(mut ev, 0, 64)
+            sh.poll_inputs_with(wait, mut into, mut w, mut s, text, draw, on)
+        }
+        if !open { return 0 }
+        let now = std.perf.now_ns()
+        let vp = w.vp()
+        if vp.w != s.view_w || vp.h != s.view_h {
+            s.resize(vp.w, vp.h)
+            w.invalidate()
+        }
+
+        // Everything the engine reported since the last frame, laid out once.
+        let dirty: Option<u64> = .None
+        loop {
+            let .Ok(n) = news.try_recv() else { break }
+            let at = s.hear(move n, b.root)
+            if at is .Some(i) { dirty = .Some(std.num.min(dirty ?? i, i)) }
+            w.invalidate()
+        }
+        if dirty is .Some(i) {
+            s.log.lay(i)
+            s.settle()
+        }
+        if !s.toggles.is_empty() || s.toggle_output {
+            for t in std.mem.take(mut s.toggles) { match t { .Some(i) => s.log.toggle(i), .None => s.log.toggle_all(true) } }
+            if s.toggle_output { s.log.toggle_all(false) }
+            s.toggle_output = false
+            s.anchor = Pos {}
+            s.focus = Pos {}
+            s.settle()
+            w.invalidate()
+        }
+
+        if s.sending is .Some(t) {
+            s.log.push(Block { kind: .User, text: t.clone() })
+            if s.title == "New chat" { s.title = folder_words(t) }
+            s.running = true
+            // Cleared here, not by the engine, so a stop pressed right away still counts.
+            set(stop, false)
+            let _ = jobs.try_send(.Send(t.clone()))
+            s.sending = .None
+            s.scroll_to(1.0e9)
+            w.invalidate()
+        }
+        let wants = std.mem.replace(mut s.wants, Wants {})
+        if wants.stop { set(stop, true) }
+        if wants.answer is .Some(yes) && s.asking is .Some(i) {
+            let _ = answers.try_send(yes)
+            s.log.blocks[i].running = false
+            s.log.blocks[i].failed = !yes
+            s.asking = .None
+            s.log.lay(i)
+            s.settle()
+            w.invalidate()
+        }
+        if wants.copy is .Some(c) {
+            // A scripted run must not replace what is on the real clipboard.
+            let ok = if scripted { true } else { sh.clipboard_write(c) }
+            if scripted { script.clip = c.clone() }
+            let n = std.text.grapheme_count(c)
+            s.notice = if !ok { "Could not copy" } else if n == 1 { "Copied 1 character" } else { "Copied $n characters" }
+            notice_until = now + NOTICE_NS
+            w.invalidate()
+        }
+        if wants.paste {
+            let got = if scripted { Option.Some(script.clip.clone()) } else { sh.clipboard_read() }
+            if got is .Some(t) { s.composer.insert(t) }
+            s.follow_caret()
+            s.settle()
+            w.invalidate()
+        }
+        for j in move wants.jobs { let _ = jobs.try_send(move j) }
+        if !s.notice.is_empty() && now > notice_until {
+            s.notice = ""
+            w.invalidate()
+        }
+
+        // Pictures load when they scroll into view.
+        let seen = s.visible_media()
+        for id in seen {
+            if s.log.media[id].kind == .Picture && !s.images.contains(id) {
+                let (mw, mh) = s.log.media_size(id)
+                s.images.insert(id, load_picture(s.log.media[id].path, mw, mh, mut sh))
+                w.invalidate()
+            }
+        }
+        if s.images.len() > 40 {
+            for id in 0..s.log.media.len() {
+                if !seen.contains(id) && s.images.remove(id) is .Some(img) { sh.release_image(img) }
+            }
+        }
+        s.tend_film(seen, wants.media, mut pixels, mut sh, slot, mut w)
+        if s.log_stale {
+            s.log_stale = false
+            s.log.lay(0)
+            s.settle()
+            w.invalidate()
+        }
+
+        if title != s.title {
+            title = s.title.clone()
+            let _ = sh.set_title(title)
+        }
+        let kind = w.step_host_with(s, mut sh, draw)
+        if !(kind is ui.engine.FrameKind.Idle) { let _ = sh.present(mut w, kind, w.wants_frame()) }
+        // Typing always reaches the message box: from the first moment, and after clicking a button.
+        if w.focused() != ui.key("root") { w.input_with(mut s, .Focus { id: ui.key("root") }, draw, on) }
+        // Where an input method puts its list of candidates.
+        let lines = lines_of(s.shown_text(), s.composer.cols)
+        let on_line = line_at(lines, s.shown_caret())
+        let cx = PAD + text_cols(s.shown_text()[lines[on_line].start..s.shown_caret()]).to_f32() * s.char_w
+        let at = ui.Rect { x: cx, y: s.log_h() + BOX_PAD + (on_line.to_f32() - s.box_top.to_f32()) * LINE_H, w: 1.0, h: LINE_H }
+        if at.x != ime.x || at.y != ime.y {
+            ime = at
+            let _ = sh.set_ime_cursor(ui.ImeCursor.at(at, 0, 0))
+        }
+        if scripted && script.step(mut s, mut w, sh, now) { return script.code }
+    }
+}
+
+/// Keeps one video going: the one clicked, or a still frame of the first one in view.
+fn State.tend_film(mut s: State, seen: Vec<u64>, clicked: Option<u64>, mut pixels: Vec<u8>, mut sh: ui.Window, slot: Option<ui.ExternalSlot>, mut w: ui.Scene<Msg>)
+    needs { ui.WindowHost, Shim } {
+    let .Some(x) = slot else { return }
+    let current = match s.film { .Some(f) => Option.Some(f.media), .None => Option<u64>.None }
+    let want = current
+    if clicked is .Some(_) { want = clicked } else if current is .None || !(current is .Some(c) && seen.contains(c)) {
+        want = .None
+        for id in seen { if want is .None && s.log.media[id].kind == .Video { want = .Some(id) } }
+    }
+    if want != current {
+        s.film = .None
+        Shim.video_play(0)
+        w.invalidate()
+        if want is .Some(id) {
+            let size = Shim.video_open(s.log.media[id].path, 1280, (MEDIA_H * 2.0).to_u32())
+            if size == 0 {
+                s.log.media[id].kind = .Missing
+                s.log_stale = true
+            } else {
+                let f = Film { media: id, w: size >> 32, h: size & 0xffffffff }
+                pixels = Vec.filled(f.w * f.h * 4, 0)
+                // Now the real shape is known.
+                s.log.media[id].w = f.w.to_f32()
+                s.log.media[id].h = f.h.to_f32()
+                s.film = .Some(f)
+                s.log_stale = true
+            }
+        }
+    }
+    let .Some(f) = s.film else { return }
+    if clicked is .Some(id) && id == f.media {
+        f.playing = !f.playing
+        Shim.video_play(if f.playing { 1 } else { 0 })
+        w.invalidate()
+    }
+    let n = f.w * f.h * 4
+    if (f.playing || !f.shown) && Shim.video_frame(mut pixels.items.slice_mut(0, n)) == 1 {
+        let _ = sh.upload_external(x, pixels, f.w, f.h, ui.PixelOrder.Bgra8)
+        f.shown = true
+        w.invalidate()
+    }
+    s.film = .Some(f)
+}
