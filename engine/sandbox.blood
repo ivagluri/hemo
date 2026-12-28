@@ -12,7 +12,8 @@ pub layer Sandbox.Native: Sandbox needs { std.sys.Fs } {
     fn wrap(script: str, roots: [str], hemo: str) -> std.sys.Command {
         if std.os.target() is .Linux {
             let session = std.sys.Fs.exists("/run/user") catch { std.sys.IoError { .. } => false }
-            return bubblewrap(script, roots, hemo, session)
+            let screen = std.sys.Fs.exists(X11) catch { std.sys.IoError { .. } => false }
+            return bubblewrap(script, roots, hemo, session, screen)
         }
         provide { Sandbox.Seatbelt } { Sandbox.wrap(script, roots, hemo) }
     }
@@ -21,8 +22,10 @@ pub layer Sandbox.Native: Sandbox needs { std.sys.Fs } {
 /// Linux: `bwrap`, which gives the command its own view of the disk. Everything can be read, only `roots` written.
 /// It sees only processes it started, and they all end with it, even when only `bwrap`'s process group is killed.
 /// `/run/user` is hidden when there is one (`session`): through its sockets systemd and D-Bus start programs outside,
-/// and the keyring gives out passwords. The network stays open, and with it X11's abstract socket.
-pub fn bubblewrap(script: str, roots: [str], hemo: str, session: bool) -> std.sys.Command {
+/// and the keyring gives out passwords. The network stays open.
+/// Where there is an X11 display (`screen`) it is out of reach, because any program on it can type into the windows of
+/// others. Its socket is hidden like the rest. It has another that is only a name, which `NO_NAMES` keeps out.
+pub fn bubblewrap(script: str, roots: [str], hemo: str, session: bool, screen: bool) -> std.sys.Command {
     let cmd = std.sys.command("/usr/bin/bwrap")
     let args: Vec<str> = ["--ro-bind", "/", "/"]
     // Later mounts lie over earlier ones, so a folder that holds Hemo's comes before it, and a chat's own after.
@@ -39,12 +42,23 @@ pub fn bubblewrap(script: str, roots: [str], hemo: str, session: bool) -> std.sy
         for n in ["chat.jsonl", "card.json"] { if is_record("$r/$n", hemo) { mount(mut args, "--ro-bind-try", "$r/$n") } }
     }
     if session { for a in ["--tmpfs", "/run/user"] { args.push(a.clone()) } }
+    // A folder of its own, so that a command can still start a display for itself, such as Xvfb.
+    if screen { for a in ["--perms", "1777", "--tmpfs", X11, "--setenv", "PERL_BADLANG", "0"] { args.push(a.clone()) } }
     // No terminal: a program could type into the one Hemo was started from.
-    for a in ["--dev", "/dev", "--dev-bind", "/dev/null", "/dev/tty", "--unshare-pid", "--proc", "/proc", "--unsetenv", "DISPLAY", "--unsetenv", "WAYLAND_DISPLAY", "--", "/bin/bash", "-c"] { args.push(a.clone()) }
+    for a in ["--dev", "/dev", "--dev-bind", "/dev/null", "/dev/tty", "--unshare-pid", "--proc", "/proc", "--unsetenv", "DISPLAY", "--unsetenv", "WAYLAND_DISPLAY", "--"] { args.push(a.clone()) }
+    if screen { for a in ["/usr/bin/perl", "-e", NO_NAMES] { args.push(a.clone()) } }
+    for a in ["/bin/bash", "-c"] { args.push(a.clone()) }
     args.push(script.clone())
     for a in args { std.sys.arg(mut cmd, a) }
     cmd
 }
+
+priv const X11: str = "/tmp/.X11-unix"
+
+/// Runs the rest of its arguments without a way to sockets that have a name but no file, except those made inside.
+/// `bwrap` can't, but Landlock can since Linux 6.12: 444 makes the rules and 446 applies them. The command doesn't run
+/// without them.
+priv const NO_NAMES: str = "delete $$ENV{PERL_BADLANG}; my $$rules = pack('QQQ', 0, 0, 1); my $$fd = syscall(444, $$rules, 24, 0); $$fd >= 0 && syscall(446, $$fd, 0) == 0 or die qq(The sandbox can't close off the X11 display. That takes Linux 6.12 or newer, with Landlock.\n); exec { $$ARGV[0] } @ARGV; die qq($$ARGV[0]: $$!\n)"
 
 fn mount(mut args: Vec<str>, how: str, path: str) {
     args.push(how.clone())

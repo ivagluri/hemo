@@ -225,3 +225,23 @@ test "a link to a file reads as the file, and a pipe is refused" {
         assert found.len() == 1 && found[0].name == "good"
     }
 }
+
+test "a sandboxed command can't reach the X11 display, but can have one of its own" {
+    provide { std.sys.Host, hemo.Sandbox.Native, Answer(true) } {
+        // Only where there is one to reach.
+        if !(std.os.target() is .Linux) || !std.sys.Fs.exists("/tmp/.X11-unix/X0")? { return }
+        let t = std.r#test.TempDir.with_prefix("hemo")?
+        defer std.r#test.TempDir.close(move t)?
+        let p = place(t.path())?
+        // By its name alone, then by its file.
+        let reach = "perl -MSocket -e 'for (qq(\\0/tmp/.X11-unix/X0), q(/tmp/.X11-unix/X0)) { socket(my $$s, PF_UNIX, SOCK_STREAM, 0); print connect($$s, sockaddr_un($$_)) ? q(in ) : q(out ) }'"
+        let r = hemo.run_tool(p, sh(reach))
+        assert !r.failed && r.text.starts_with("out out ")
+        for c in ["unshare -Urm sh -c 'umount /tmp/.X11-unix && ls /tmp/.X11-unix/X0'", "unshare -Urm sh -c 'mkdir m && mount --bind /tmp m && ls m/.X11-unix/X0'", "ls /tmp/.X11-unix/X0"] { assert hemo.run_tool(p, sh(c)).failed }
+        let own = "perl -MSocket -e 'my $$a = sockaddr_un(qq(\\0hemo-own)); socket(my $$l, PF_UNIX, SOCK_STREAM, 0); bind($$l, $$a); listen($$l, 1); socket(my $$s, PF_UNIX, SOCK_STREAM, 0); print connect($$s, $$a) ? q(in) : q(out)'; echo; touch /tmp/.X11-unix/mine && echo made; echo \"[$$PERL_BADLANG]\""
+        assert hemo.run_tool(p, sh(own)).text.starts_with("in\nmade\n[]\n")
+        // With the person's yes it is outside the sandbox.
+        let free = hemo.run_tool(p, call("bash", "{\"command\":${std.json.encode(reach)},\"unsandboxed\":true,\"reason\":\"test\"}"))
+        assert free.text.contains("in in ")
+    }
+}
