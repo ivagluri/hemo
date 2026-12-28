@@ -282,25 +282,30 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     let assets = "spike/assets"
     let sections: u64 = 12
     let cps = DEFAULT_CPS
+    let off_screen = false
     let i: u64 = 0
     while i + 1 < args.len() {
         match args[i] {
             "--auto" => auto_dir = args[i + 1].clone()
             "--assets" => assets = args[i + 1].clone()
             "--cps" => cps = std.num.parse_u64(args[i + 1]) ?? cps
+            "--off-screen" => off_screen = args[i + 1] == "yes"
             "--sections" => sections = std.num.parse_u64(args[i + 1]) ?? sections
             _ => {}
         }
         i += 2
     }
-    provide { ui.WindowHost, Shim } { run(started, auto_dir, assets, sections, cps) }
+    provide { ui.WindowHost, Shim } { run(started, auto_dir, assets, sections, cps, off_screen) }
 }
 
-fn run(started: u64, auto_dir: str, assets: str, sections: u64, cps: u64) -> u8 needs { ui.WindowHost, Shim, std.sys.Fs, std.sys.Stdio } {
-    let sh = ui.Window.open(W, H, "Hemo stage 0", ui.tokens.Theme.Dark, ui.SurfaceMode.Standard {})
+fn run(started: u64, auto_dir: str, assets: str, sections: u64, cps: u64, off_screen: bool) -> u8 needs { ui.WindowHost, Shim, std.sys.Fs, std.sys.Stdio } {
+    // On Linux only an off-screen window can be saved as a picture.
+    let mode: ui.SurfaceMode = if off_screen { .Headless { scale: .Retina2x } } else { .Standard {} }
+    let sh = ui.Window.open(W, H, "Hemo stage 0", ui.tokens.Theme.Dark, mode)
     if !sh.is_open() { return 2 }
     defer sh.close()
-    if !sh.font(MONO, "Menlo", 0) || !sh.font(MONO_BOLD, "Menlo", 3) { return 3 }
+    let family = if std.os.target() is .Linux { "DejaVu Sans Mono" } else { "Menlo" }
+    if !sh.font(MONO, family, 0) || !sh.font(MONO_BOLD, family, 3) { return 3 }
     let char_w = sh.measure_text("MMMMMMMMMMMMMMMMMMMM", PT, MONO, "") / 20.0
     let slot = ui.ExternalSlot.new(1)
     let video = match slot { .Some(x) => ui.ImageId.external(x), .None => ui.ImageId.none() }
