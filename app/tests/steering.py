@@ -17,7 +17,7 @@ def bands(rows, *kinds):
 try:
     # Enter steers: the message goes in after the tool that runs, in the same turn. Cmd-Enter waits for the reply.
     d = play([
-        "type run sleep 1; echo first", "key enter", "sleep 400", "type queued one", "key enter cmd", "type queued two", "key enter cmd", "type hello", "key enter",
+        "type run sleep 2; echo first", "key enter", "sleep 400", "type queued one", "key enter cmd", "type queued two", "key enter cmd", "type hello", "key enter",
         "sleep 100", dump("waiting"), f"shot {SHOTS}/w1-waiting.png", "wait", "sleep 100", "wait", dump("end"), f"shot {SHOTS}/w2-end.png",
     ], *WORK)
     assert d["waiting"][0]["next"] == "steer hello / queue queued one / queue queued two / " and d["waiting"][0]["box"] == "", d["waiting"][0]
@@ -29,9 +29,9 @@ try:
     assert [m["role"] for m in a[1]] == ["system", "user", "assistant", "tool", "user"] and a[1][-1]["content"] == "hello", a[1]
     assert a[2][-1]["content"] == "queued one" and a[2][-2]["role"] == "assistant" and a[3][-1]["content"] == "queued two", (tail(a[2], 2), tail(a[3], 2))
     live = bands(d["end"][1], "User", "Tool", "Failed")
-    assert [r for r in live if r.startswith("User")] == ["User|run sleep 1; echo first", "User|hello", "User|queued one", "User|queued two"], live
+    assert [r for r in live if r.startswith("User")] == ["User|run sleep 2; echo first", "User|hello", "User|queued one", "User|queued two"], live
     assert live.index("Tool|first") < live.index("User|hello"), live
-    chat = [x for x in os.listdir(T + "/data") if "sleep-1" in x][0]
+    chat = [x for x in os.listdir(T + "/data") if "sleep-2" in x][0]
     e = play([dump("again")], "--resume", chat)
     assert bands(e["again"][1], "User", "Tool", "Failed") == live, e["again"][1]
 
