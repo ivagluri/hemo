@@ -1,7 +1,7 @@
 /// `hemo`: the engine on the command line.
 Package {
-    name: "cli"
-    entry: "cli.main"
+    name: "console"
+    entry: "console.main"
     deps: [
         Dep { name: "engine", caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler] }
         Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }

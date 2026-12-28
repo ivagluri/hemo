@@ -46,5 +46,7 @@ test "a request replays the log, with pictures after all results" {
         assert !text.contains("old thought") && text.contains("new thought")
         assert text.contains("data:image/png;base64,AQID")
         assert text.contains("\"reasoning_effort\":\"low\"")
+        std.sys.Fs.remove("${c.dir}/images/p.png")?
+        assert hemo.request_body(c, "m", "", "[]").contains("A saved picture is missing")
     }
 }

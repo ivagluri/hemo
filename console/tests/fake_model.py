@@ -1,0 +1,55 @@
+"""A fake chat completions server. Replies depend on the last user message."""
+import json, sys, time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+
+class H(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, *a):
+        pass
+
+    def chunk(self, text):
+        b = text.encode()
+        self.wfile.write(b"%x\r\n%s\r\n" % (len(b), b))
+        self.wfile.flush()
+
+    def event(self, delta, finish=None):
+        self.chunk("data: " + json.dumps({"choices": [{"index": 0, "delta": delta, "finish_reason": finish}]}, ensure_ascii=False) + "\n\n")
+
+    def do_POST(self):
+        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        with open(sys.argv[1], "a") as f:
+            f.write(json.dumps({"auth": self.headers.get("Authorization"), "body": body}) + "\n")
+        msgs = body["messages"]
+        ask = [m for m in msgs if m["role"] == "user"][-1]["content"]
+        answered = msgs[-1]["role"] == "tool"
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.send_header("Transfer-Encoding", "chunked")
+        self.end_headers()
+        try:
+            if ask == "wait":
+                time.sleep(20)
+            elif ask == "slow":
+                for i in range(200):
+                    self.event({"content": f"w{i} "})
+                    time.sleep(0.1)
+            elif ask.startswith("run ") and not answered:
+                call = {"index": 0, "id": "c1", "function": {"name": "bash", "arguments": json.dumps({"command": ask[4:]})}}
+                self.event({"reasoning_content": "Let me run that."})
+                self.event({"tool_calls": [call]}, "tool_calls")
+            else:
+                self.event({"content": "日本 "})
+                self.event({"content": f"reply to {ask} \x1b[31m"}, "stop")
+            self.chunk("data: [DONE]\n\n")
+            self.wfile.write(b"0\r\n\r\n")
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+
+
+s = ThreadingHTTPServer(("127.0.0.1", 0), H)
+s.daemon_threads = True
+s.handle_error = lambda *a: None  # clients that hang up are part of the tests
+print(s.server_port, flush=True)
+s.serve_forever()

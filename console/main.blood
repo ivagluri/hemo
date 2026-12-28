@@ -1,0 +1,277 @@
+/// `hemo [options] [message]`: chat with the engine from a terminal.
+namespace console
+
+const USAGE: str = "usage: hemo [options] [message]
+
+  --folder DIR      work in DIR (default: the current folder)
+  --model P/M       use this model instead of the default
+  --effort LEVEL    reasoning effort, such as low, medium or high
+  --resume ID       continue a chat; \"last\" picks the newest
+  --full            start with full access instead of the sandbox
+  --chats           list saved chats
+
+With no message, reads one per line. /permission switches the sandbox, /quit leaves.
+Ctrl-C stops the current reply.
+"
+
+struct Options {
+    folder: str = ""
+    model: str = ""
+    effort: str = ""
+    resume: str = ""
+    full: bool = false
+    chats: bool = false
+    message: str = ""
+}
+
+@derive(std.Show)
+struct Problem { why: str }
+
+/// Shows progress on the terminal. `stop` is set by Ctrl-C.
+layer Terminal(stop: std.sync.Shared<std.sync.Atomic<bool>>, color: bool): hemo.Front needs { std.sys.Stdio } {
+    fn show(what: hemo.Show) {
+        match what {
+            .Text(t) => put(t)
+            .Reasoning(t) => note(t, color)
+            .ToolStart { name, line } => note("\n> $name  $line\n", color)
+            .ToolEnd { text, failed, .. } => {
+                let lines = text.lines()
+                let shown = std.num.min(lines.len(), 6)
+                let out = ""
+                for i in 0..shown { out.push("  ${lines[i]}\n") }
+                if shown < lines.len() { out.push("  … ${lines.len() - shown} more lines\n") }
+                if failed { out.push("  (failed)\n") }
+                note(out, color)
+            }
+            .Notice(t) => note("\n$t\n", color)
+        }
+    }
+    fn approve(ask: hemo.Ask) -> bool {
+        if !std.sys.Stdio.is_tty(0) { return false }
+        let why = if ask.reason.is_empty() { "" } else { "  Reason given: ${ask.reason}\n" }
+        put("\nThe model wants to ${ask.what}:\n  ${ask.detail}\n${why}Allow it once? [y/N] ")
+        let answer = read_line() ?? ""
+        !is_set(stop) && (answer.trim() == "y" || answer.trim() == "yes")
+    }
+    fn stopped() -> bool { is_set(stop) }
+}
+
+fn is_set(flag: std.sync.Shared<std.sync.Atomic<bool>>) -> bool { flag.with { a => a.load(.Acquire) } }
+
+/// Removes control characters, so a model or a file can't send commands to the terminal.
+fn clean(s: str) -> str {
+    let out = ""
+    for c in s.chars() { if c == 10 || c == 9 || (c >= 32 && !(c >= 127 && c < 160)) { out.push_char(c) } }
+    out
+}
+
+fn put(s: str) needs { std.sys.Stdio } { std.sys.Stdio.write_out(clean(s)) catch { std.sys.IoError { .. } => return } }
+
+fn note(s: str, color: bool) needs { std.sys.Stdio } {
+    let text = if color { "\x1b[2m${clean(s)}\x1b[0m" } else { clean(s) }
+    std.sys.Stdio.write_out(text) catch { std.sys.IoError { .. } => return }
+}
+
+/// One line of input, or `.None` at the end.
+fn read_line() -> Option<str> needs { std.sys.Stdio } {
+    let line = std.bytes.Bytes.new()
+    loop {
+        let one = std.bytes.Bytes.new()
+        let n = std.sys.Stdio.read_in_max(mut one, 1) catch { _ => return .None }
+        if n == 0 { return if line.is_empty() { .None } else { .Some(line.to_str() ?? "") } }
+        if one.view_of()[0] == 10 { return .Some(line.to_str() ?? "") }
+        line.push_bytes(one.view_of())
+    }
+}
+
+fn parse(args: Vec<str>) -> Options fails { Problem } {
+    let o = Options {}
+    let words: Vec<str> = []
+    let i: u64 = 0
+    while i < args.len() {
+        let a = args[i].clone()
+        i += 1
+        if a == "--full" { o.full = true; continue }
+        if a == "--chats" { o.chats = true; continue }
+        if !a.starts_with("--") { words.push(a.clone()); continue }
+        if i >= args.len() { fail Problem { why: "$a needs a value.\n\n$USAGE" } }
+        let v = args[i].clone()
+        i += 1
+        match a {
+            "--folder" => o.folder = move v
+            "--model" => o.model = move v
+            "--effort" => o.effort = move v
+            "--resume" => o.resume = move v
+            _ => fail Problem { why: "Unknown option $a.\n\n$USAGE" }
+        }
+    }
+    o.message = std.text.join(words, " ")
+    o
+}
+
+pub fn main() -> u8 {
+    // Settings.find has already refused plain http to anything but a local address.
+    let net = http.ClientReactorConfig { allow_http: true, allow_private_ips: true }
+    provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup, http.Client.Reactor(net), hemo.Sandbox.Seatbelt } {
+        try { go(std.os.args())? } catch {
+            Problem { why } => complain(why)
+            hemo.BadSettings { why } => complain(why)
+            hemo.BadLog { line, why } => complain("This chat's log is damaged at line $line: $why")
+            std.sys.IoError { kind, path } => complain("$path: $kind")
+            std.Malformed { .. } => complain("A file this app needs is not valid text.")
+        }
+    }
+}
+
+fn complain(why: str) -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("hemo: ${clean(why)}")
+    1
+}
+
+/// Saved chat ids, oldest first. Ids start with their date.
+fn chat_ids(root: str) -> Vec<str> needs { std.sys.Fs } {
+    let ids: Vec<str> = []
+    let found = std.sys.Fs.list(root) catch { std.sys.IoError { .. } => return ids }
+    for d in found { if d.kind is .Dir { ids.push(d.name.clone()) } }
+    ids.sort()
+    ids
+}
+
+/// Four random hex digits, so two chats started in the same second differ.
+fn random_tag() -> str needs { std.sys.Random } fails { Problem } {
+    let b = std.sys.Random.bytes(2) catch { _ => fail Problem { why: "The system gave no random numbers." } }
+    std.text.fmt_hex_u64(b[0].to_u64() * 256 + b[1].to_u64(), 4)
+}
+
+fn go(args: Vec<str>) -> u8
+    needs { http.Client, hemo.Sandbox, std.tasks.Tasks, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Signals }
+    fails { Problem, hemo.BadSettings, hemo.BadLog, std.sys.IoError, std.Malformed } {
+    for a in args { if a == "--help" || a == "-h" { put(USAGE); return 0 } }
+    let o = parse(args)?
+    let home = std.sys.Env.var("HOME") ?? "/"
+    let data = hemo.data_dir(home)
+    let root = "$data/chats"
+    std.sys.Fs.make_dir_all(root)?
+
+    if o.chats {
+        for id in chat_ids(root) {
+            let c = hemo.Chat.open_quiet(root, id) catch { _ => { put("$id  (unreadable)\n"); continue } }
+            let first = "(empty)"
+            for e in c.events { if e.kind == "user" { first = e.text.clone(); break } }
+            let lines = first.lines()
+            put("$id  ${if lines.is_empty() { "" } else { lines[0] }}\n")
+        }
+        return 0
+    }
+
+    let file = "$data/settings.toml"
+    if !std.sys.Fs.exists(file)? {
+        std.sys.write_text(file, hemo.starter_settings())?
+        put("Created $file\n")
+    }
+    let settings = hemo.parse_settings(std.sys.Fs.read_text(file)?)?
+
+    let id = if o.resume == "last" {
+        let ids = chat_ids(root)
+        if ids.is_empty() { fail Problem { why: "There are no saved chats." } }
+        ids[ids.len() - 1].clone()
+    } else { o.resume.clone() }
+    // An id names a folder, so it must not lead anywhere else.
+    if id.contains("/") || id.starts_with(".") { fail Problem { why: "That is not a chat id." } }
+
+    let old: Option<hemo.Chat> = if id.is_empty() { .None } else { .Some(hemo.Chat.open(root, id)?) }
+    let started = match old { .Some(c) => c.events[0].folder.clone(), .None => "" }
+    let folder = std.sys.Fs.resolve(if !o.folder.is_empty() { o.folder } else if !started.is_empty() { started } else { "." })?
+    let name = if o.model.is_empty() { settings.default_model.clone() } else { o.model.clone() }
+    let (provider, row) = settings.find(name)?
+    let key = hemo.read_key(provider)?
+
+    let chat = match move old {
+        .Some(c) => move c
+        .None => {
+            let now = std.sys.Clock.wall()
+            let date = std.time.format_rfc3339(now)
+            // Milliseconds keep ids in the order the chats were made, which "last" relies on.
+            let ms = std.text.show((now.ns / 1000000 % 1000).to_u64() + 1000)
+            let stamp = "${date[0..19].clone().replace(":", "").replace("T", "-")}-${ms[1..4]}"
+            let fresh = "$stamp-${random_tag()?}"
+            hemo.Chat.create(root, fresh, folder, name, hemo.system_prompt(folder, date[0..10]))?
+        }
+    }
+    if o.full && !chat.is_full_access() { chat.append(hemo.Event { kind: "mode", text: "full" })? }
+    put("Chat ${chat.id}  ·  $name  ·  $folder  ·  ${if chat.is_full_access() { "full access" } else { "sandboxed" }}\n")
+
+    let once = !o.message.is_empty()
+    let text = o.message.clone()
+    let code: u8 = 0
+    loop {
+        if !once {
+            put("\n› ")
+            let .Some(line) = read_line() else { break }
+            text = line.trim().clone()
+            if text.is_empty() { continue }
+            if text == "/quit" { break }
+            if text == "/permission" {
+                let to = if chat.is_full_access() { "sandboxed" } else { "full" }
+                chat.append(hemo.Event { kind: "mode", text: to.clone() })?
+                put("Now ${if to == "full" { "full access" } else { "sandboxed" }}.\n")
+                continue
+            }
+            if text.starts_with("/") { put("Commands: /permission, /quit\n"); continue }
+        }
+        let setup = hemo.Setup {
+            base_url: provider.base_url.clone(), key: key.clone()
+            model: hemo.Model { id: row.id.clone(), context: row.context, images: row.images }
+            effort: if o.effort.is_empty() { settings.effort.clone() } else { o.effort.clone() }
+            place: hemo.Place {
+                folder: folder.clone(), roots: hemo.writable_roots(folder), chat_dir: chat.dir.clone(), home: home.clone()
+                env: hemo.tool_env(settings)
+            }
+        }
+        let done = watched_turn(move chat, move setup, text)?
+        chat = move done.chat
+        code = match done.end {
+            .Done => { put("\n"); 0 }
+            .Stopped => { put("\n[stopped]\n"); 130 }
+            .Failed(why) => { put("\n[$why]\n"); 1 }
+        }
+        if once { break }
+    }
+    code
+}
+
+struct Job { chat: hemo.Chat, setup: hemo.Setup, text: str }
+
+/// Runs a turn on another thread while this one waits for Ctrl-C.
+fn watched_turn(move chat: hemo.Chat, move setup: hemo.Setup, text: str) -> hemo.Turn
+    needs { http.Client, hemo.Sandbox, std.tasks.Tasks, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Signals }
+    fails { std.sys.IoError } {
+    let watcher = std.sys.Signals.open([.Int, .Term])?
+    defer std.sys.Signals.close(move watcher)?
+    let stop = std.sync.Shared.new_atomic<bool>(false)
+    defer std.sync.Shared.release_atomic(move stop)
+    let finished = std.sync.Atomic.new(false)
+    let color = std.sys.Stdio.is_tty(1)
+    // A thread can't take a value straight from this one, so the job goes through a channel.
+    let jobs = std.sync.Channel.new<Job>(1)
+    defer std.sync.Channel.release(move jobs)
+    let _ = jobs.try_send(Job { chat: move chat, setup: move setup, text: text.clone() })
+    let result = scope {
+        let token = std.tasks.scope_token()
+        let turn = fork {
+            defer finished.store(true, .Release)
+            let .Ok(job) = jobs.try_recv() else { fail std.sys.io(.Invalid, "chat") }
+            provide { Terminal(stop, color) } { hemo.run_turn(move job.chat, move job.setup, job.text)? }
+        }
+        while !finished.load(.Acquire) {
+            let got = std.sys.Signals.wait(watcher, .Some(50000000)) catch { _ => .None }
+            if got is .Some(_) {
+                stop.with { a => a.store(true, .Release) }
+                // Wakes a read that is waiting for the server.
+                token.cancel()
+            }
+        }
+        std.tasks.Task.join(move turn)
+    }
+    match move result { .Ok(t) => move t, .Err(e) => fail e }
+}

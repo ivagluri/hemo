@@ -1,0 +1,138 @@
+/// `settings.toml`: the providers and the default model.
+namespace hemo
+
+@derive(std.Json)
+pub struct ModelRow { pub id: str, pub context: u64 = 0, pub images: bool = false }
+
+@derive(std.Json)
+pub struct ProviderRow {
+    pub name: str
+    pub base_url: str
+    /// A command that prints the API key, for example from the Keychain. Wins over `key_env`.
+    pub key_command: str = ""
+    /// An environment variable that holds the API key.
+    pub key_env: str = ""
+    pub model: Vec<ModelRow> = []
+}
+
+@derive(std.Json)
+pub struct Settings {
+    /// `provider/model`.
+    pub default_model: str = ""
+    pub effort: str = ""
+    pub provider: Vec<ProviderRow> = []
+}
+
+@derive(std.Show)
+pub struct BadSettings { pub why: str }
+
+pub fn parse_settings(text: str) -> Settings fails { BadSettings } {
+    let v = toml.parse(text) catch { toml.Error { line, msg, .. } => fail BadSettings { why: "line $line: $msg" } }
+    std.json.decode<Settings>(toml.encode_json(v, false)) catch { b => fail BadSettings { why: b.format() } }
+}
+
+/// What a new `settings.toml` holds.
+pub fn starter_settings() -> str {
+    r#"# Hemo settings. default_model is "provider/model".
+default_model = "omlx/gpt-oss-20b-MXFP4-Q8"
+effort = "low"
+
+[[provider]]
+name = "omlx"
+base_url = "http://127.0.0.1:8000/v1"
+# Prints the API key. To use an environment variable instead: key_env = "OMLX_API_KEY"
+key_command = "security find-generic-password -s omlx-api-key -w"
+
+[[provider.model]]
+id = "gpt-oss-20b-MXFP4-Q8"
+context = 131072
+
+[[provider.model]]
+id = "Inkling-2-Mini-Unbound-oQ4e"
+context = 1048576
+images = true
+"#
+}
+
+/// Finds `provider/model`. Model ids may contain slashes; provider names may not.
+pub fn Settings.find(s: Settings, name: str) -> (ProviderRow, ModelRow) fails { BadSettings } {
+    let slash = name.find("/") catch { NotFound { .. } => fail BadSettings { why: "Name a model as provider/model, not \"$name\"." } }
+    for p in s.provider {
+        if p.name != name[0..slash] { continue }
+        if !is_safe_url(p.base_url) {
+            fail BadSettings { why: "${p.base_url} must use https. Plain http is only for this computer and the local network." }
+        }
+        for m in p.model { if m.id == name[slash + 1..name.len()] { return (p.clone(), m.clone()) } }
+    }
+    fail BadSettings { why: "There is no model \"$name\" in settings.toml." }
+}
+
+/// Whether requests to `url` are encrypted or stay on this computer or the local network.
+pub fn is_safe_url(url: str) -> bool {
+    if url.starts_with("https://") { return true }
+    if !url.starts_with("http://") { return false }
+    let rest = url[7..url.len()].clone()
+    for stop in ["/", "?", "#"] { rest = rest.split(stop)[0].clone() }
+    // `user@host` could disguise the real host.
+    if rest.contains("@") { return false }
+    let host = rest.split(":")[0].clone()
+    if host == "localhost" || host.ends_with(".local") { return true }
+    let parts: Vec<u64> = []
+    for p in host.split(".") { parts.push(std.num.parse_u64(p) catch { _ => return false }) }
+    if parts.len() != 4 { return false }
+    for n in parts { if n > 255 { return false } }
+    parts[0] == 127 || parts[0] == 10 || (parts[0] == 192 && parts[1] == 168) || (parts[0] == 172 && parts[1] >= 16 && parts[1] <= 31)
+}
+
+/// The provider's API key, or `""` when it needs none.
+pub fn read_key(p: ProviderRow) -> str needs { std.sys.Process, std.sys.Env } fails { BadSettings } {
+    if !p.key_command.is_empty() {
+        let cmd = std.sys.command("/bin/sh")
+        std.sys.arg(mut cmd, "-c")
+        std.sys.arg(mut cmd, p.key_command)
+        std.sys.timeout(mut cmd, 30000000000)
+        let out = std.sys.Process.run_status(cmd) catch { _ => fail BadSettings { why: "Could not run key_command for ${p.name}." } }
+        let key = out.stdout.trim().clone()
+        // The command's own message is left out in case it holds part of the key.
+        if !(out.status is .Code { code: 0 }) || key.is_empty() {
+            fail BadSettings { why: "key_command for ${p.name} gave no key." }
+        }
+        return key
+    }
+    if p.key_env.is_empty() { return "" }
+    match std.sys.Env.var_non_empty(p.key_env) {
+        .Some(key) => key
+        .None => fail BadSettings { why: "The environment variable ${p.key_env} for ${p.name} is not set." }
+    }
+}
+
+/// The environment to give commands: this process's, without any provider's API key.
+pub fn tool_env(s: Settings) -> Vec<str> needs { std.sys.Env } {
+    let out: Vec<str> = []
+    for (name, value) in std.sys.Env.vars() {
+        let secret = false
+        for p in s.provider { if p.key_env == name { secret = true } }
+        if !secret { out.push("$name=$value") }
+    }
+    out
+}
+
+/// The app's own folder for settings and chats.
+pub fn data_dir(home: str) -> str needs { std.sys.Env } {
+    if std.sys.Env.var_non_empty("HEMO_HOME") is .Some(d) { return d }
+    if std.os.target() is .MacOs { "$home/Library/Application Support/Hemo" } else { "$home/.local/share/hemo" }
+}
+
+/// The working folder and the system's temporary folders, resolved: where tools may write.
+pub fn writable_roots(folder: str) -> Vec<str> needs { std.sys.Fs, std.sys.Env } {
+    let out: Vec<str> = []
+    for d in [folder.clone(), "/tmp", std.sys.Env.var("TMPDIR") ?? "/tmp"] {
+        let real = std.sys.Fs.resolve(d) catch { _ => continue }
+        if real != "/" && !out.contains(real) { out.push(real) }
+    }
+    out
+}
+
+pub fn system_prompt(folder: str, date: str) -> str {
+    "You are Hemo, an assistant on the user's own computer. You can chat, and you can use tools to work with files and run commands.\n\n- Use tools when the task needs them. For ordinary questions, just answer.\n- Look before you change: read a file before editing it, and check that a change worked.\n- Do what was asked, no more. Say so if something failed or you are unsure.\n- Keep answers short. Write Markdown. To show a picture or video, write ![description](</absolute/path>) on its own line.\n\nWorking folder: $folder\nDate: $date"
+}

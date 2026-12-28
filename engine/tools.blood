@@ -148,7 +148,9 @@ fn capture(cmd: std.sys.Command, file: str, limit_s: u64) -> Outcome
     // Also stops anything the command left running.
     std.sys.IoChild.abort(move child)
 
-    let all = std.sys.Fs.read(file) catch { _ => [] }
+    let all = std.sys.Fs.read(file) catch {
+        std.sys.IoError { kind, .. } => return failed("The command ran, but its output could not be read: $kind")
+    }
     let text = tail_text(all)
     let long = text.len() < all.len()
     if long { text = "[First ${all.len() - text.len()} bytes left out. All of it: $file]\n$text" } else {

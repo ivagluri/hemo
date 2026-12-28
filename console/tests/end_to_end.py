@@ -1,0 +1,85 @@
+"""Drives the built program against the fake server. usage: end_to_end.py PATH_TO_HEMO"""
+import json, os, signal, subprocess, sys, tempfile, time
+
+HEMO = os.path.abspath(sys.argv[1])
+HERE = os.path.dirname(os.path.abspath(__file__))
+tmp = tempfile.TemporaryDirectory(prefix="hemo-e2e-")
+T = os.path.realpath(tmp.name)
+os.makedirs(T + "/work"), os.makedirs(T + "/home")
+server = subprocess.Popen([sys.executable, HERE + "/fake_model.py", T + "/requests"], stdout=subprocess.PIPE, text=True)
+port = server.stdout.readline().strip()
+with open(T + "/home/settings.toml", "w") as f:
+    f.write(f'default_model = "fake/m"\n[[provider]]\nname = "fake"\nbase_url = "http://127.0.0.1:{port}/v1"\nkey_env = "FAKE_KEY"\n[[provider.model]]\nid = "m"\n')
+env = dict(os.environ, HEMO_HOME=T + "/home", FAKE_KEY="sesame")
+
+
+def start(*args, **kw):
+    return subprocess.Popen([HEMO, *args], cwd=T + "/work", env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, **kw)
+
+
+def run(*args, text=""):
+    p = start(*args)
+    out = p.communicate(text.encode(), timeout=20)[0].decode()
+    return p.returncode, out
+
+
+def last_log():
+    d = T + "/home/chats/"
+    with open(d + sorted(os.listdir(d))[-1] + "/log.jsonl") as f:
+        return [json.loads(x) for x in f]
+
+
+def requests():
+    with open(T + "/requests") as f:
+        return [json.loads(x) for x in f]
+
+
+try:
+    code, out = run("hello")
+    assert code == 0 and "日本 reply to hello" in out and "\x1b" not in out, out
+    assert requests()[-1]["auth"] == "Bearer sesame"
+
+    code, out = run("run echo made > f; cat f; echo key=$FAKE_KEY")
+    assert code == 0 and "made" in out and "key=\n" in out, out
+    assert open(T + "/work/f").read() == "made\n"
+    assert requests()[-1]["body"]["messages"][-1]["role"] == "tool"
+
+    # The home folder is not a writable root. (The temporary folder is, so it can't be used here.)
+    probe = os.path.expanduser(f"~/.hemo-e2e-{os.getpid()}")
+    code, out = run(f"run echo x > {probe}")
+    leaked = os.path.exists(probe)
+    if leaked:
+        os.remove(probe)
+    assert not leaked and "Operation not permitted" in out, out
+
+    code, out = run("--resume", "last", text="again\n/permission\n/quit\n")
+    assert code == 0 and "reply to again" in out and "full access" in out, out
+    assert [e["kind"] for e in last_log()][-1] == "mode"
+
+    # Ctrl-C: before any reply, in the middle of one, and during a command.
+    for ask, kinds in [("wait", ["chat", "user"]), ("slow", ["chat", "user", "assistant"]), ("run sleep 77.7", ["chat", "user", "assistant", "result"])]:
+        p = start(ask)
+        time.sleep(1.2)
+        p.send_signal(signal.SIGINT)
+        t = time.time()
+        out = p.communicate(timeout=10)[0].decode()
+        took = time.time() - t
+        assert p.returncode == 130 and took < 2, (ask, p.returncode, took, out)
+        assert [e["kind"] for e in last_log()] == kinds, (ask, last_log())
+    assert subprocess.run(["pgrep", "-f", "sleep 77.7"], capture_output=True).returncode == 1
+
+    # A hard kill during a command leaves a chat that can go on.
+    p = start("run sleep 5")
+    time.sleep(1.2)
+    p.kill()
+    p.wait()
+    code, out = run("--resume", "last", "hello again")
+    assert code == 0, out
+    assert [e["kind"] for e in last_log()] == ["chat", "user", "assistant", "result", "user", "assistant"]
+
+    assert run("--resume", "../x", "hi")[0] == 1
+    assert "sesame" not in subprocess.run(["grep", "-r", "sesame", T + "/home"], capture_output=True, text=True).stdout
+    print("ok: end to end")
+finally:
+    server.kill()
+    tmp.cleanup()

@@ -125,9 +125,13 @@ pub fn request_body(c: Chat, model: str, effort: str, tools: str) -> str needs {
             "result" => {
                 m.push("{\"role\":\"tool\",\"tool_call_id\":${q(e.call)},\"content\":${q(e.text)}}")
                 for p in e.pictures {
-                    let bytes = std.sys.Fs.read("${c.dir}/${p.file}") catch { _ => [] }
-                    if bytes.is_empty() { continue }
                     if !pictures.is_empty() { pictures.push(",") }
+                    let bytes = std.sys.Fs.read("${c.dir}/${p.file}") catch {
+                        std.sys.IoError { .. } => {
+                            pictures.push("{\"type\":\"text\",\"text\":\"[A saved picture is missing.]\"}")
+                            continue
+                        }
+                    }
                     pictures.push("{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:${p.mime};base64,${std.enc.base64_str(bytes, .Standard)}\"}}")
                 }
             }

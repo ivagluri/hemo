@@ -71,7 +71,10 @@ pub fn Chat.append(mut c: Chat, move e: Event) needs { std.sys.Fs, std.sys.Clock
 pub fn Chat.create(root: str, id: str, folder: str, model: str, system: str) -> Chat
     needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
     let c = Chat { id: id.clone(), dir: "$root/$id" }
-    std.sys.Fs.make_dir_all("${c.dir}/images")?
+    std.sys.Fs.make_dir_all(root)?
+    // Fails if the id is taken, so two chats can never share a log.
+    std.sys.Fs.create_dir(c.dir)?
+    std.sys.Fs.create_dir("${c.dir}/images")?
     c.append(Event { kind: "chat", folder: folder.clone(), model: model.clone(), text: system.clone() })?
     c
 }
@@ -115,6 +118,17 @@ pub fn Chat.open(root: str, id: str) -> Chat
             text: "Interrupted: the app stopped before this finished. It may have partly run."
         })?
     }
+    c
+}
+
+/// Reads a saved chat without changing its files.
+pub fn Chat.open_quiet(root: str, id: str) -> Chat needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, BadLog } {
+    let c = Chat { id: id.clone(), dir: "$root/$id" }
+    let bytes = std.sys.Fs.read(c.log_path())?
+    let end = bytes.len()
+    while end > 0 && bytes[end - 1] != 10 { end -= 1 }
+    let (events, _) = parse_log(std.text.from_utf8(bytes.slice(0, end))?)?
+    c.events = move events
     c
 }
 
