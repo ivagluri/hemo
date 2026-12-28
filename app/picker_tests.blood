@@ -1,0 +1,24 @@
+namespace app.picker_tests
+
+test "commands narrow as you type, and choosing gives the act" {
+    let p = app.commands()
+    assert p.shown().len() == p.items.len() && p.chosen() is .Some(.PickModel)
+    p.typed("pr")
+    assert p.shown().len() == 2 && p.items[p.shown()[0]].label == "/project"
+    p.step(true)
+    assert p.chosen() is .Some(.Prompt)
+    p.step(true)
+    assert p.at == 0
+    p.typed("zz")
+    assert p.shown().is_empty() && p.chosen() is .None && p.lines() == 2
+}
+
+test "names keep what was typed, and erase whole characters" {
+    let p = app.Picker { title: "Name", naming: true, text: "a 👩‍💻", items: [app.Item { label: "", act: .NameChat { id: "x", name: "" } }] }
+    p.erase(false)
+    assert p.text == "a "
+    p.typed("b\nc")
+    assert p.chosen() is .Some(.NameChat { id, name }) && id == "x" && name == "a b c"
+    p.erase(true)
+    assert p.chosen() is .None
+}

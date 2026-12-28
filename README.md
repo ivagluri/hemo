@@ -5,7 +5,7 @@ A native chat and coding agent written in Blood. [PLAN.md](PLAN.md) has the deci
 | Folder | What it is |
 |---|---|
 | `engine/` | The agent: chat log, model requests, sandboxed tools and the loop. No interface. |
-| `app/` | The window: chat view, message box, and the thread that runs the engine. |
+| `app/` | The window: chat list, chat view, message box, and the threads that run the engine. |
 | `console/` | The engine on a command line, for testing it without the window. |
 | `spike/` | The stage 0 test window. Throwaway. |
 
@@ -14,10 +14,10 @@ A native chat and coding agent written in Blood. [PLAN.md](PLAN.md) has the deci
 open build/Hemo.app
 ```
 
-Settings and chats are in `~/Library/Application Support/Hemo` (`$HEMO_HOME` overrides it). The first run writes a starter `settings.toml` there, which reads the oMLX key from the Keychain. To store the key:
+Settings and chats are in `~/Library/Application Support/Hemo` (`$HEMO_HOME` overrides it). The first run writes a `settings.toml` there to fill in with your servers and models. An API key can live in the Keychain:
 
 ```sh
-security add-generic-password -a "$USER" -s omlx-api-key -w
+security add-generic-password -a "$USER" -s my-key -w
 ```
 
 ## Tests
@@ -27,6 +27,7 @@ blood test && blood check && blood lint
 blood build console.main -o build/hemo
 python3 console/tests/end_to_end.py build/hemo   # the built program against a fake model server
 python3 app/tests/window.py build/Hemo.app/Contents/MacOS/Hemo DIR   # the window, off screen; screenshots go in DIR
+python3 app/tests/chats.py build/Hemo.app/Contents/MacOS/Hemo DIR    # many chats, projects, deleting; the same way
 python3 app/tests/on_screen.py build/Hemo.app/Contents/MacOS/Hemo   # shows a panel for a few seconds; needs ffmpeg
 ```
 

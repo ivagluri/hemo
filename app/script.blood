@@ -4,7 +4,7 @@
 /// engine), `waitask`, `sleep MS`, `size`, `shot FILE`, `dump FILE`, `syskey CODE FLAGS`, `drop PATH`, `sysdrop PATH`, `quit`. `\n` in TEXT is a newline.
 namespace app
 
-struct Script { steps: Vec<str> = [], at: u64 = 0, clip: str = "", until: u64 = 0, settle: u64 = 0, said: u64 = 0, since: u64 = 0, code: u8 = 0 }
+struct Script { steps: Vec<str> = [], at: u64 = 0, clip: str = "", pick: str = "", until: u64 = 0, settle: u64 = 0, said: u64 = 0, since: u64 = 0, patience: u64 = 8000000000, code: u8 = 0 }
 
 fn Script.load(path: str) -> Script needs { std.sys.Fs, std.sys.Stdio } {
     let text: Option<str> = try std.sys.Fs.read_text(path)
@@ -24,55 +24,76 @@ fn Script.step(mut r: Script, mut s: State, mut w: ui.Scene<Msg>, sh: ui.Window,
     if r.at >= r.steps.len() { return true }
     let line = r.steps[r.at].clone()
     if r.said != r.at + 1 {
-        std.sys.Stdio.eprintln("step ${r.at + 1}: $line  running=${s.running}")
+        std.sys.Stdio.eprintln("step ${r.at + 1}: $line  running=${s.page.running}")
         r.said = r.at + 1
         r.since = now
     }
-    if now - r.since > 8000000000 {
+    if now - r.since > r.patience {
         std.sys.Stdio.eprintln("script: gave up. The last rows:")
-        let from = if s.log.rows.len() > 14 { s.log.rows.len() - 14 } else { 0 }
-        for i in from..s.log.rows.len() { std.sys.Stdio.eprintln("  ${s.log.rows[i].band}|${s.log.rows[i].text}") }
-        std.sys.Stdio.eprintln("  box=${s.composer.text} asking=${s.asking is .Some(_)} running=${s.running}")
+        let from = if s.page.log.rows.len() > 14 { s.page.log.rows.len() - 14 } else { 0 }
+        for i in from..s.page.log.rows.len() { std.sys.Stdio.eprintln("  ${s.page.log.rows[i].band}|${s.page.log.rows[i].text}") }
+        std.sys.Stdio.eprintln("  box=${s.page.composer.text} asking=${s.page.asking is .Some(_)} running=${s.page.running}")
         r.code = 8
         return true
     }
     let word = line.split(" ")[0].clone()
     let rest = if line.len() > word.len() { line[word.len() + 1..line.len()].clone() } else { "" }
+    // Coordinates are from the chat's left edge, whether or not the list shows.
+    let left = s.side_w()
     let n: Vec<f32> = []
     for p in rest.split(" ") { n.push((std.num.parse_f64(p) ?? 0.0).to_f32()) }
     match word {
-        "wait" => if s.running || s.sending is .Some(_) { return false }
-        "waitask" => if s.asking is .None { return false }
+        "wait" => if s.page.running || s.page.sending is .Some(_) { return false }
+        // Seconds a step may take, for real models.
+        "patience" => r.patience = n[0].to_u64() * 1000000000
+        "waitall" => if s.busy() > 0 { return false }
+        "waitname" => if s.card(s.page.id) is .Some(c) { if !c.named { return false } } else { return false }
+        // The folder the next folder chooser gives.
+        "pick" => r.pick = rest.clone()
+        // Clicks a row of the chat list by its text, or its right edge.
+        "side" | "sidemore" => {
+            let y = TOP - s.side_scroll
+            let hit = false
+            for row in s.shelf.rows() {
+                if !hit && s.side_text(row) == rest {
+                    hit = true
+                    w.input_with(mut s, .Down { x: if word == "side" { 60.0 } else { SIDE_W - 20.0 }, y: y + 8.0 }, draw, on)
+                }
+                y += side_h(row)
+            }
+            if !hit { r.code = 10 }
+        }
+        "waitask" => if s.page.asking is .None { return false }
         "sleep" => r.until = now + n[0].to_u64() * 1000000
         "type" => w.input_with(mut s, .Commit { text: rest.replace("\\n", "\n") }, draw, on)
         "compose" => w.input_with(mut s, .Preedit { text: rest.clone() }, draw, on)
         "click" => {
             for _ in 0..(if n.len() > 2 { n[2].to_u64() } else { 1 }) {
-                w.input_with(mut s, .Down { x: n[0], y: n[1] }, draw, on)
-                w.input_with(mut s, .Up { x: n[0], y: n[1] }, draw, on)
+                w.input_with(mut s, .Down { x: left + n[0], y: n[1] }, draw, on)
+                w.input_with(mut s, .Up { x: left + n[0], y: n[1] }, draw, on)
             }
         }
         "drag" => {
-            w.input_with(mut s, .Down { x: n[0], y: n[1] }, draw, on)
+            w.input_with(mut s, .Down { x: left + n[0], y: n[1] }, draw, on)
             for k in 1..=8u64 {
                 let f = k.to_f32() / 8.0
-                w.input_with(mut s, .Move { x: n[0] + (n[2] - n[0]) * f, y: n[1] + (n[3] - n[1]) * f }, draw, on)
+                w.input_with(mut s, .Move { x: left + n[0] + (n[2] - n[0]) * f, y: n[1] + (n[3] - n[1]) * f }, draw, on)
             }
-            w.input_with(mut s, .Up { x: n[2], y: n[3] }, draw, on)
+            w.input_with(mut s, .Up { x: left + n[2], y: n[3] }, draw, on)
         }
         "find" => {
-            for i in 0..s.log.rows.len() {
-                if s.log.rows[i].text.contains(rest) {
+            for i in 0..s.page.log.rows.len() {
+                if s.page.log.rows[i].text.contains(rest) {
                     // Bring it on screen, as a person would.
-                    if s.log.tops[i] < s.scroll || s.log.tops[i] > s.scroll + s.log_h() - 40.0 { s.scroll_to(s.log.tops[i] - 60.0) }
-                    let y = s.log.tops[i] - s.scroll + TOP + 6.0 + LINE_H / 2.0
-                    w.input_with(mut s, .Down { x: PAD + 20.0, y }, draw, on)
-                    w.input_with(mut s, .Up { x: PAD + 20.0, y }, draw, on)
+                    if s.page.log.tops[i] < s.page.scroll || s.page.log.tops[i] > s.page.scroll + s.log_h() - 40.0 { s.scroll_to(s.page.log.tops[i] - 60.0) }
+                    let y = s.page.log.tops[i] - s.page.scroll + TOP + 6.0 + LINE_H / 2.0
+                    w.input_with(mut s, .Down { x: left + PAD + 20.0, y }, draw, on)
+                    w.input_with(mut s, .Up { x: left + PAD + 20.0, y }, draw, on)
                     break
                 }
             }
         }
-        "wheel" => w.input_with(mut s, .Wheel { x: 200.0, y: 100.0, dy: n[0], precise: true }, draw, on)
+        "wheel" => w.input_with(mut s, .Wheel { x: left + 200.0, y: 100.0, dy: n[0], precise: true }, draw, on)
         "key" => {
             let parts = rest.split(" ")
             let has = parts.contains("cmd")
@@ -89,8 +110,18 @@ fn Script.step(mut r: Script, mut s: State, mut w: ui.Scene<Msg>, sh: ui.Window,
             let ran: Vec<u8> = Vec.filled(64, 0)
             let len = Shim.keys_ran(mut ran.items.slice_mut(0, 64)).to_u64()
             let menu = std.text.from_utf8(ran.slice(0, len)) catch { std.Malformed { .. } => "?" }
-            let out = "menu=$menu\nnotice=${s.notice}\nediting=${s.editing()}\nattached=${s.attached.len()}\nfolder=${s.folder}\nbox=${s.composer.text}\nselected=${s.composer.selected()}\nclip=${r.clip}\nrunning=${s.running}\nfull=${s.full}\nstick=${s.stick}\n---\n"
-            for row in s.log.rows { if !row.text.is_empty() { out.push("${row.band}|${row.text}\n") } }
+            let list = ""
+            for row in s.shelf.rows() {
+                let here = row.kind == .Chat && s.shelf.chats[row.at].id == s.page.id
+                if row.kind != .Gap { list.push("${if here { ">" } else { "" }}${if row.kind == .Chat { s.mark(s.shelf.chats[row.at].id).0 } else { "" }}${s.side_text(row)} / ") }
+            }
+            let picks = ""
+            if s.picker is .Some(p) {
+                picks.push("${p.title}: ${p.text} / ")
+                for i in p.shown() { picks.push("${p.items[i].label} / ") }
+            }
+            let out = "list=$list\npicker=$picks\ntitle=${s.page.title}\nmodel=${s.page.model}\neffort=${s.page.effort}\nmenu=$menu\nnotice=${s.notice}\nediting=${s.editing()}\nattached=${s.page.attached.len()}\nfolder=${s.page.folder}\nbox=${s.page.composer.text}\nselected=${s.page.composer.selected()}\nclip=${r.clip}\nrunning=${s.page.running}\nfull=${s.page.full}\nstick=${s.page.stick}\n---\n"
+            for row in s.page.log.rows { if !row.text.is_empty() { out.push("${row.band}|${row.text}\n") } }
             std.sys.write_text(rest, out) catch { std.sys.IoError { .. } => r.code = 6 }
         }
         "quit" => return true
@@ -103,6 +134,14 @@ fn Script.step(mut r: Script, mut s: State, mut w: ui.Scene<Msg>, sh: ui.Window,
     r.at += 1
     r.settle = 2
     false
+}
+
+/// What a row of the chat list says.
+fn State.side_text(s: State, r: SideRow) -> str {
+    match r.kind {
+        .NewChat => "New chat", .AddProject => "Add project", .ChatsHead => "Chats", .Gap => ""
+        .ProjectHead => s.shelf.choices.projects[r.at].name.clone(), .Chat => s.shelf.chats[r.at].title.clone()
+    }
 }
 
 fn key_named(name: str) -> ui.KeyIn {

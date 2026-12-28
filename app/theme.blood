@@ -36,3 +36,7 @@ pub fn window_bg() -> ui.Color { ui.Color.from_rgb(0x111112u32, 1.0) }
 pub fn rule_color() -> ui.Color { ui.Color.from_rgb(0x2f6f73u32, 1.0) }
 pub fn selection_color() -> ui.Color { ui.Color.from_rgb(0x3d5a80u32, 1.0) }
 pub fn caret_color() -> ui.Color { ui.Color.from_rgb(0x7ee787u32, 1.0) }
+pub fn side_bg() -> ui.Color { ui.Color.from_rgb(0x0b0b0cu32, 1.0) }
+pub fn side_pick() -> ui.Color { ui.Color.from_rgb(0x1f2a44u32, 1.0) }
+pub fn side_hover() -> ui.Color { ui.Color.from_rgb(0x18181bu32, 1.0) }
+pub fn picker_bg() -> ui.Color { ui.Color.from_rgb(0x1a1b20u32, 1.0) }

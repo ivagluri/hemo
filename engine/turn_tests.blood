@@ -135,6 +135,13 @@ test "titles come out clean, or not at all" {
     provide { http.Client.Stub(http.ClientStubConfig.empty()), Quiet } {
         http.ClientStubCtrl.on_post(URL, 200, says("Greeting"))
         assert hemo.make_title(setup(), "hi", "hello")? == "Greeting"
+        // Asked again without the extras when the server refuses them.
+        http.ClientStubCtrl.clear_routes()
+        http.ClientStubCtrl.on_post(URL, 400, "{}")
+        assert (try hemo.make_title(setup(), "hi", "hello")).is_err()
+        let sent = http.ClientStubCtrl.requests()
+        let last = match sent[sent.len() - 1].body { .Json { data } => data.clone(), _ => "" }
+        assert sent.len() == 3 && !last.contains("enable_thinking") && !last.contains("reasoning_effort")
     }
 }
 

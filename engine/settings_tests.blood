@@ -1,10 +1,16 @@
 namespace hemo.settings_tests
 
-test "the starter settings parse, and the default model exists" {
-    let s = hemo.parse_settings(hemo.starter_settings())?
+test "the starter settings are blank, and work once filled in" {
+    let blank = hemo.parse_settings(hemo.starter_settings())?
+    assert blank.provider.is_empty() && blank.default_model.is_empty()
+    let filled = ""
+    for l in hemo.starter_settings().lines() {
+        if l.starts_with("# [") || (l.starts_with("# ") && l.contains(" = ")) { filled.push("${l[2..l.len()]}\n") }
+    }
+    let s = hemo.parse_settings(filled)?
     let (p, m) = s.find(s.default_model)?
-    assert p.name == "omlx" && m.context == 131072 && !m.images
-    assert (try s.find("omlx/none")).is_err() && (try s.find("bare")).is_err()
+    assert p.name == "local" && m.context == 32768 && !m.images
+    assert (try s.find("local/none")).is_err() && (try s.find("bare")).is_err()
 }
 
 test "mistakes name the problem" {

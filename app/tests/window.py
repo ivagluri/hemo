@@ -1,48 +1,7 @@
-"""Drives the real window against the fake model server. usage: window.py PATH_TO_APP [KEEP_DIR]"""
-import difflib, json, os, shutil, subprocess, sys, tempfile
+"""One chat: replies, tools, asking, stopping, the message box, files. usage: window.py PATH_TO_APP [KEEP_DIR]"""
+import difflib, json, os
 
-APP = os.path.abspath(sys.argv[1])
-ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-T = os.path.realpath(tempfile.mkdtemp(prefix="hemo-win-"))
-SHOTS = os.path.abspath(sys.argv[2]) if len(sys.argv) > 2 else T
-for d in ("data", "home", "work", "assets"):
-    os.makedirs(f"{T}/{d}")
-os.makedirs(SHOTS, exist_ok=True)
-for f in ("picture.png", "clip.mp4"):
-    shutil.copy(f"{ROOT}/spike/assets/{f}", f"{T}/assets/{f}")
-server = subprocess.Popen([sys.executable, ROOT + "/console/tests/fake_model.py", T + "/requests"], stdout=subprocess.PIPE, text=True)
-port = server.stdout.readline().strip()
-with open(T + "/data/settings.toml", "w") as f:
-    f.write(f'default_model = "fake/m"\neffort = "low"\n[[provider]]\nname = "fake"\nbase_url = "http://127.0.0.1:{port}/v1"\n[[provider.model]]\nid = "m"\ncontext = 131072\n')
-
-
-def play(steps, *args):
-    """Runs a script and returns its dumps, by name."""
-    with open(T + "/script", "w") as f:
-        f.write("\n".join(steps + ["quit"]) + "\n")
-    env = dict(os.environ, HEMO_HOME=T + "/data", HOME=T + "/home")
-    with open(T + "/trace", "w+") as trace:
-        p = subprocess.Popen([APP, "--script", T + "/script", *args], env=env, stdout=trace, stderr=trace)
-        try:
-            code = p.wait(timeout=20)
-        except subprocess.TimeoutExpired:
-            stacks = subprocess.run(["sample", str(p.pid), "1", "-mayDie"], capture_output=True, text=True).stdout
-            p.kill()
-            p.wait()
-            code = "stuck\n" + "\n".join(stacks.split("\n")[:90])
-        trace.seek(0)
-        assert code == 0, f"{code}\n--- last steps\n" + "".join(trace.readlines()[-24:])
-    out = {}
-    for s in steps:
-        if s.startswith("dump "):
-            head, _, rows = open(s[5:]).read().partition("\n---\n")
-            fields = dict(x.split("=", 1) for x in head.split("\n") if "=" in x)
-            out[os.path.basename(s[5:])] = (fields, rows.replace("Band.", ""))
-    return out
-
-
-def dump(name):
-    return f"dump {T}/{name}"
+from harness import SHOTS, T, asked, done, dump, play
 
 
 try:
@@ -121,8 +80,7 @@ try:
     assert all(d[k][0]["editing"] == "true" and "Not saved" in d[k][0]["notice"] for k in ("warn", "warn2")), (d["warn"], d["warn2"])
     assert d["left"][0]["editing"] == "false" and d["left"][0]["box"] == "half a message", d["left"]
     assert d["saved"][0]["editing"] == "false" and open(saved).read() == "Be a pirate.\nAlways."
-    system = json.loads(open(T + "/requests").read().strip().split("\n")[-1])
-    system = system.get("body", system)["messages"][0]
+    system = asked()[-1][0]
     assert system["role"] == "system" and system["content"].startswith("Be a pirate.\nAlways.\n\nWorking folder: "), system
 
     # Dropped files: a picture goes to the model as a picture, anything else by its path.
@@ -136,9 +94,7 @@ try:
     assert d["two"][0]["attached"] == "2" and d["sent"][0]["attached"] == "0" and d["off"][0]["attached"] == "0", (d["two"][0], d["off"][0])
     assert f"User|- {clip}" in d["sent"][1].replace("\nUser|", "\nUser|"), d["sent"][1]
     assert "reply to look at these" in d["sent"][1] and "reach the model" not in d["alone"][1], d["alone"][1]
-    asked = [json.loads(x) for x in open(T + "/requests").read().strip().split("\n")[-2:]]
-    asked = [[m for m in x.get("body", x)["messages"] if m["role"] == "user"] for x in asked]
-    first, alone = asked[0][-1]["content"], asked[1][-1]["content"]
+    first, alone = [[m for m in x if m["role"] == "user"][-1]["content"] for x in asked()[-2:]]
     assert [p["type"] for p in first] == ["text", "image_url"] and clip in first[0]["text"], str(first)[:400]
     assert first[1]["image_url"]["url"].startswith("data:image/") and [p["type"] for p in alone] == ["image_url"]
 
@@ -147,5 +103,4 @@ try:
     assert d["copy"][0]["clip"] == "hello", d["copy"]
     print("ok: window")
 finally:
-    server.kill()
-    shutil.rmtree(T)
+    done()

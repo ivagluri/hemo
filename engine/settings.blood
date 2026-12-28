@@ -33,24 +33,23 @@ pub fn parse_settings(text: str) -> Settings fails { BadSettings } {
 
 /// What a new `settings.toml` holds.
 pub fn starter_settings() -> str {
-    r#"# Hemo settings. default_model is "provider/model".
-default_model = "omlx/gpt-oss-20b-MXFP4-Q8"
-effort = "low"
+    r#"# Hemo settings. Each provider is a server that speaks the OpenAI chat format.
+# Take the # off the lines below and fill in your own.
 
-[[provider]]
-name = "omlx"
-base_url = "http://127.0.0.1:8000/v1"
-# Prints the API key. To use an environment variable instead: key_env = "OMLX_API_KEY"
-key_command = "security find-generic-password -s omlx-api-key -w"
+# default_model = "local/model-name"
+# effort = "low"
 
-[[provider.model]]
-id = "gpt-oss-20b-MXFP4-Q8"
-context = 131072
+# [[provider]]
+# name = "local"
+# base_url = "http://127.0.0.1:8000/v1"
+# A command that prints the API key, if it needs one, or the name of an environment variable:
+# key_command = "security find-generic-password -s my-key -w"
+# key_env = "MY_API_KEY"
 
-[[provider.model]]
-id = "Inkling-2-Mini-Unbound-oQ4e"
-context = 1048576
-images = true
+# [[provider.model]]
+# id = "model-name"
+# context = 32768
+# images = false
 "#
 }
 

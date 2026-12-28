@@ -2,19 +2,20 @@
 namespace app
 
 /// Applies one report. Returns the first block that needs laying out again, if any.
-fn State.hear(mut s: State, move n: News, root: str) -> Option<u64> {
+fn Page.hear(mut s: Page, move n: Said, root: str) -> Option<u64> {
     let count = s.log.blocks.len()
     match move n {
         .Problem(why) => {
             s.log.blocks.push(Block { kind: .Note, text: move why, failed: true })
             return .Some(count)
         }
-        .Chat { id, folder } => {
+        .Title { .. } => {}
+        .Chat { id, folder, .. } => {
             s.chat_dir = "$root/$id"
+            s.id = move id
             s.log.folder = folder.clone()
             s.folder = move folder
         }
-        .Mode(on) => s.full = on
         .Ask(a) => {
             s.log.blocks.push(Block { kind: .Ask, title: a.what.clone(), text: a.detail.clone(), detail: a.reason.clone(), running: true })
             s.asking = .Some(count)
@@ -74,7 +75,7 @@ fn State.hear(mut s: State, move n: News, root: str) -> Option<u64> {
 }
 
 /// Adds streamed text to the block being written, starting one if needed.
-fn State.grow(mut s: State, kind: Kind, text: str) -> u64 {
+fn Page.grow(mut s: Page, kind: Kind, text: str) -> u64 {
     let n = s.log.blocks.len()
     if n > 0 && s.log.blocks[n - 1].kind == kind && s.log.blocks[n - 1].running {
         s.log.blocks[n - 1].text.push(text)
@@ -86,7 +87,7 @@ fn State.grow(mut s: State, kind: Kind, text: str) -> u64 {
     from
 }
 
-fn State.finish_last(mut s: State) -> Option<u64> {
+fn Page.finish_last(mut s: Page) -> Option<u64> {
     let n = s.log.blocks.len()
     if n == 0 || !s.log.blocks[n - 1].running || s.log.blocks[n - 1].kind == .Tool { return .None }
     s.log.blocks[n - 1].running = false
@@ -96,10 +97,10 @@ fn State.finish_last(mut s: State) -> Option<u64> {
 /// Rows on screen that hold media.
 fn State.visible_media(s: State) -> Vec<u64> {
     let out: Vec<u64> = []
-    if s.log.rows.is_empty() || s.editing() { return out }
-    for i in s.log.row_at(s.scroll)..s.log.rows.len() {
-        if s.log.tops[i] > s.scroll + s.log_h() { break }
-        if s.log.rows[i].action is .Media(id) { out.push(id) }
+    if s.page.log.rows.is_empty() || s.editing() { return out }
+    for i in s.page.log.row_at(s.page.scroll)..s.page.log.rows.len() {
+        if s.page.log.tops[i] > s.page.scroll + s.log_h() { break }
+        if s.page.log.rows[i].action is .Media(id) { out.push(id) }
     }
     out
 }
@@ -141,34 +142,41 @@ pub fn main() -> u8 {
     }
 }
 
-/// Reads the settings. A problem with them is shown in the window, not lost on a terminal nobody sees.
-fn boot(o: Options) -> (Boot, str) needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
+/// What starting up found: what stays fixed, the settings, keys from the environment, and any problem.
+struct Found { boot: Boot, settings: hemo.Settings = hemo.Settings {}, keys: Vec<(str, str)> = [], shelf: Shelf, folder: str = "", problem: str = "" }
+
+/// Reads the settings and the chat list. A problem is shown in the window, not lost on a terminal nobody sees.
+fn look(o: Options) -> Found needs { std.sys.Fs, std.sys.Env } {
     let home = std.sys.Env.var("HOME") ?? "/"
     let data = hemo.data_dir(home)
-    let b = Boot {
-        root: "$data/chats", home, resume: o.resume.clone(), env: [], temp: std.sys.Env.var("TMPDIR") ?? "/tmp"
-        provider: hemo.ProviderRow { name: "", base_url: "" }, model: hemo.ModelRow { id: "no model" }
+    let f = Found {
+        boot: Boot { root: "$data/chats", data: data.clone(), home: home.clone(), env: [], temp: std.sys.Env.var("TMPDIR") ?? "/tmp" }
+        shelf: Shelf { data: data.clone(), home: home.clone() }
     }
-    let problem = ""
     try {
-        std.sys.Fs.make_dir_all(b.root)?
+        std.sys.Fs.make_dir_all(f.boot.root)?
         let file = "$data/settings.toml"
         if !std.sys.Fs.exists(file)? { std.sys.write_text(file, hemo.starter_settings())? }
-        let settings = hemo.parse_settings(std.sys.Fs.read_text(file)?)?
-        let (p, m) = settings.find(if o.model.is_empty() { settings.default_model } else { o.model })?
-        b.env = hemo.tool_env(settings)
-        b.effort = settings.effort.clone()
-        b.model = move m
-        b.provider = p.clone()
-        if !o.folder.is_empty() { b.folder = std.sys.Fs.resolve(o.folder)? }
-        b.key = hemo.read_key(p)?
+        f.settings = hemo.parse_settings(std.sys.Fs.read_text(file)?)?
+        f.boot.env = hemo.tool_env(f.settings)
+        for p in f.settings.provider { if !p.key_env.is_empty() { f.keys.push((p.name.clone(), std.sys.Env.var(p.key_env) ?? "")) } }
+        if !o.folder.is_empty() { f.folder = std.sys.Fs.resolve(o.folder)? }
     } catch {
-        hemo.BadSettings { why } => problem = "settings.toml: $why"
-        std.sys.IoError { kind, path } => problem = "$path: $kind"
-        std.Malformed { .. } => problem = "settings.toml is not valid text."
+        hemo.BadSettings { why } => f.problem = "settings.toml: $why"
+        std.sys.IoError { kind, path } => f.problem = "$path: $kind"
+        std.Malformed { .. } => f.problem = "settings.toml is not valid text."
     }
-    b.key_problem = problem.clone()
-    (move b, problem)
+    let (shelf, trouble) = load_shelf(data, home)
+    if f.problem.is_empty() { f.problem = trouble }
+    // The model last used, unless it has gone from the settings.
+    let last: Option<(hemo.ProviderRow, hemo.ModelRow)> = try f.settings.find(shelf.choices.model)
+    if last is .None {
+        shelf.choices.model = f.settings.default_model.clone()
+        shelf.choices.effort = f.settings.effort.clone()
+    }
+    if !o.model.is_empty() { shelf.choices.model = o.model.clone() }
+    f.shelf = shelf
+    move f
 }
 
 fn start(o: Options) -> u8
@@ -184,65 +192,143 @@ fn start(o: Options) -> u8
     if !sh.font(MONO, "Menlo", 0) || !sh.font(MONO_BOLD, "Menlo", 3) { return 3 }
     Shim.keys_install()
     let char_w = sh.measure_text("MMMMMMMMMMMMMMMMMMMM", PT, MONO, "") / 20.0
-    let (b, problem) = boot(o)
+    let found = look(o)
+    let b = found.boot.clone()
     let slot = ui.ExternalSlot.new(1)
     let s = State {
-        log: Transcript { folder: b.folder.clone() }, composer: Composer {}, char_w, images: Map.new()
+        page: Page { key: 0 }, shelf: found.shelf.clone(), settings: found.settings.clone(), keys: found.keys.clone(), start_folder: found.folder.clone()
+        char_w, images: Map.new(), home: b.home.clone()
         film_image: match slot { .Some(x) => ui.ImageId.external(x), .None => ui.ImageId.none() }
-        model: b.model.id.clone(), effort: b.effort.clone(), context: b.model.context, sees: b.model.images, home: b.home.clone(), folder: b.folder.clone()
     }
+    let first = s.fresh("")
+    s.show(move first)
     s.resize(W, H)
-    if !problem.is_empty() { s.log.push(Block { kind: .Note, text: problem, failed: true }) }
-    if !b.resume.is_empty() {
-        let old: Option<hemo.Chat> = try hemo.Chat.open_quiet(b.root, b.resume)
-        if old is .Some(c) && !c.events.is_empty() {
-            s.log.folder = c.events[0].folder.clone()
-            s.folder = c.events[0].folder.clone()
-            s.chat_dir = c.dir.clone()
-            s.full = c.is_full_access()
-            for e in c.events {
-                if e.prompt_tokens > 0 {
-                    s.prompt = e.prompt_tokens
-                    s.completion = e.completion_tokens
-                }
-                if e.kind == "user" && s.title == "New chat" { s.title = folder_words(e.text) }
-            }
-            s.log.blocks = blocks_of(c)
-            s.log.lay(0)
-        }
-    }
+    if !o.resume.is_empty() { s.open_chat(b.root, o.resume) }
+    if !found.problem.is_empty() { s.page.log.push(Block { kind: .Note, text: found.problem.clone(), failed: true }) }
     let script = if o.script.is_empty() { Script {} } else { Script.load(o.script) }
     let jobs = std.sync.Channel.new<Job>(0)
     defer std.sync.Channel.release(move jobs)
+    let ticks = std.sync.Channel.new<u64>(0)
+    defer std.sync.Channel.release(move ticks)
     let news = std.sync.Channel.new<News>(0)
     defer std.sync.Channel.release(move news)
-    let answers = std.sync.Channel.new<bool>(0)
-    defer std.sync.Channel.release(move answers)
-    let stop = std.sync.Shared.new_atomic<bool>(false)
-    defer std.sync.Shared.release_atomic(move stop)
+    let flags = Vec.zeroed_atomic_u64(FLAGS)
     let host = sh.host_handle()
     Shim.drops_install(host)
     scope {
-        let worker = fork { work(b, jobs, news, answers, stop, host) }
+        let worker = fork { work(b, jobs, ticks, news, flags, host) }
         defer std.tasks.Task.join_ok(move worker)
-        // Closing the window stops the model and any command before the app leaves.
-        defer jobs.close()
-        defer set(stop, true)
-        window_loop(mut sh, mut s, b, mut script, jobs, news, answers, stop, slot)
+        defer ticks.close()
+        // Closing the window stops every model and command before the app leaves.
+        defer stop_all(flags)
+        window_loop(mut sh, mut s, b, mut script, jobs, ticks, news, flags, slot)
     }
 }
 
+fn stop_all(flags: Vec<std.sync.Atomic<u64>>) { for i in 0..FLAGS { let _ = flags[i].fetch_or(STOP, .AcqRel) } }
+
+/// Files a report with the page it is for, and keeps the chat list up to date.
+fn State.news(mut s: State, move n: News, reach: Reach) -> Option<u64> needs { std.sys.Fs, std.sys.Clock, Shim } {
+    let key = n.page
+    let what = move n.what
+    if what is .Title { id, title } {
+        let .Some(c) = s.card(id) else { return .None }
+        // A name the person gave wins.
+        if c.named { return .None }
+        c.title = title.clone()
+        c.named = true
+        s.keep_card(c)
+        s.each_page(id) { mut p => p.title = title.clone() }
+        return .None
+    }
+    let made: Option<(str, str, str)> = if what is .Chat { id, folder, own } { .Some((id.clone(), folder.clone(), own.clone())) } else { .None }
+    let ended = what is .Ended(_)
+    let at: Option<u64> = .None
+    let who: Option<Page> = .None
+    if s.page.key == key {
+        at = s.page.hear(move what, reach.root)
+        who = .Some(s.page.outline())
+    } else {
+        for p in mut s.away {
+            if p.key == key {
+                let _ = p.hear(move what, reach.root)
+                if ended { p.unseen = true }
+                who = .Some(p.outline())
+                break
+            }
+        }
+    }
+    let .Some(p) = who else { return at }
+    if made is .Some(m) {
+        let (id, folder, own) = m
+        let c = s.card(id) ?? Card { id: id.clone(), own_folder: own.clone(), title: p.title.clone() }
+        c.folder = folder.clone()
+        c.project = p.project.clone()
+        c.model = p.model.clone()
+        c.effort = p.effort.clone()
+        c.at = std.time.format_rfc3339(std.sys.Clock.wall())
+        s.keep_card(c)
+    }
+    if ended {
+        if p.doomed { s.trash(p.id, reach) } else if s.card(p.id) is .Some(c) {
+            c.at = std.time.format_rfc3339(std.sys.Clock.wall())
+            s.keep_card(c)
+        }
+    }
+    at
+}
+
+/// A page's facts without its contents.
+fn Page.outline(p: Page) -> Page {
+    Page { key: p.key, id: p.id.clone(), title: p.title.clone(), project: p.project.clone(), model: p.model.clone(), effort: p.effort.clone(), doomed: p.doomed }
+}
+
+/// Sends the page's waiting message to the engine.
+fn State.launch(mut s: State, t: Outgoing, jobs: std.sync.Channel<Job>, ticks: std.sync.Channel<u64>, flags: Vec<std.sync.Atomic<u64>>) needs { std.sys.Fs } {
+    s.page.log.push(Block { kind: .User, text: t.text.clone(), pictures: t.pictures.clone() })
+    s.scroll_to(1.0e9)
+    let row: Option<(hemo.ProviderRow, hemo.ModelRow)> = try s.settings.find(s.page.model)
+    let .Some((provider, model)) = row else {
+        s.page.log.push(Block { kind: .Note, text: if s.page.model.is_empty() { "No model is set up yet. Add a server and its models to ${s.short_path(s.shelf.data)}/settings.toml, then open Hemo again." } else { "There is no model \"${s.page.model}\" in the settings. /model chooses another." }, failed: true })
+        s.scroll_to(1.0e9)
+        return
+    }
+    if s.page.id.is_empty() { s.page.title = first_title(t.text, if t.pictures.is_empty() { "New chat" } else { file_name(t.pictures[0]) }) }
+    let key = ""
+    for (name, value) in s.keys { if name == provider.name { key = value.clone() } }
+    // A flag no other running chat has.
+    let flag = s.next_key % FLAGS
+    s.next_key += 1
+    for _ in 0..FLAGS {
+        let taken = false
+        for p in s.away { if p.running && p.flag == flag { taken = true } }
+        if !taken { break }
+        flag = (flag + 1) % FLAGS
+    }
+    // Cleared here, not by the engine, so a stop pressed right away still counts.
+    flags[flag].store(0, .Release)
+    s.page.flag = flag
+    s.page.running = true
+    let _ = jobs.try_send(Job {
+        page: s.page.key, flag, id: s.page.id.clone(), text: t.text.clone(), pictures: t.pictures.clone(), folder: s.page.folder.clone(), full: s.page.full
+        provider: provider.clone(), model: model.clone(), effort: s.page.effort.clone(), key
+    })
+    let _ = ticks.try_send(1)
+}
+
 fn State.resize(mut s: State, w: f32, h: f32) needs { std.sys.Fs } {
-    s.view_w = w
+    s.win_w = w
+    s.view_w = w - s.side_w()
+    s.side_scroll = std.num.clamp(s.side_scroll, 0.0, s.side_max())
     s.view_h = h
-    let cols = std.num.max(((w - PAD * 2.0) / s.char_w).to_u64(), 8)
-    s.composer.cols = cols
-    s.log.set_cols(cols)
+    let cols = std.num.max(((s.view_w - PAD * 2.0) / s.char_w).to_u64(), 8)
+    s.page.composer.cols = cols
+    s.page.log.set_cols(cols)
     s.settle()
 }
 
-fn window_loop(mut sh: ui.Window, mut s: State, b: Boot, mut script: Script, jobs: std.sync.Channel<Job>, news: std.sync.Channel<News>, answers: std.sync.Channel<bool>, stop: std.sync.Shared<std.sync.Atomic<bool>>, slot: Option<ui.ExternalSlot>) -> u8
-    needs { std.sys.Fs, std.sys.Stdio, ui.WindowHost, Shim } {
+fn window_loop(mut sh: ui.Window, mut s: State, b: Boot, mut script: Script, jobs: std.sync.Channel<Job>, ticks: std.sync.Channel<u64>, news: std.sync.Channel<News>, flags: Vec<std.sync.Atomic<u64>>, slot: Option<ui.ExternalSlot>) -> u8
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, ui.WindowHost, Shim } {
     let w = ui.Scene.open<Msg>(512, W, H)
     let no_event = ui.engine.HostEvent { kind: 0, mods: 0, a: 0, b: 0, t_ns: 0 }
     let ev: buf<ui.engine.HostEvent> = std.buf.filled<ui.engine.HostEvent>(64, no_event)
@@ -263,52 +349,49 @@ fn window_loop(mut sh: ui.Window, mut s: State, b: Boot, mut script: Script, job
         if !open { return 0 }
         let now = std.perf.now_ns()
         let vp = w.vp()
-        if vp.w != s.view_w || vp.h != s.view_h {
+        if vp.w != s.win_w || vp.h != s.view_h {
             s.resize(vp.w, vp.h)
             w.invalidate()
         }
 
         // Everything the engine reported since the last frame, laid out once.
+        let reach = Reach { root: b.root.clone(), scripted, pick: script.pick.clone() }
         let dirty: Option<u64> = .None
+        let shown = s.page.key
         loop {
             let .Ok(n) = news.try_recv() else { break }
-            let at = s.hear(move n, b.root)
+            let at = s.news(move n, reach)
             if at is .Some(i) { dirty = .Some(std.num.min(dirty ?? i, i)) }
             w.invalidate()
         }
-        if dirty is .Some(i) {
-            s.log.lay(i)
+        if dirty is .Some(i) && s.page.key == shown {
+            s.page.log.lay(i)
             s.settle()
         }
         if !s.toggles.is_empty() || s.toggle_output {
-            for t in std.mem.take(mut s.toggles) { match t { .Some(i) => s.log.toggle(i), .None => s.log.toggle_all(true) } }
-            if s.toggle_output { s.log.toggle_all(false) }
+            for t in std.mem.take(mut s.toggles) { match t { .Some(i) => s.page.log.toggle(i), .None => s.page.log.toggle_all(true) } }
+            if s.toggle_output { s.page.log.toggle_all(false) }
             s.toggle_output = false
-            s.anchor = Pos {}
-            s.focus = Pos {}
+            s.page.anchor = Pos {}
+            s.page.focus = Pos {}
             s.settle()
             w.invalidate()
         }
 
-        if s.sending is .Some(t) {
-            s.log.push(Block { kind: .User, text: t.text.clone(), pictures: t.pictures.clone() })
-            if s.title == "New chat" { s.title = if t.text.is_empty() { file_name(t.pictures[0]) } else { folder_words(t.text) } }
-            s.running = true
-            // Cleared here, not by the engine, so a stop pressed right away still counts.
-            set(stop, false)
-            let _ = jobs.try_send(.Send { text: t.text.clone(), pictures: t.pictures.clone() })
-            s.sending = .None
-            s.scroll_to(1.0e9)
+        if s.page.sending is .Some(t) {
+            let out = Outgoing { text: t.text.clone(), pictures: t.pictures.clone() }
+            s.page.sending = .None
+            s.launch(out, jobs, ticks, flags)
             w.invalidate()
         }
         let wants = std.mem.replace(mut s.wants, Wants {})
-        if wants.stop { set(stop, true) }
-        if wants.answer is .Some(yes) && s.asking is .Some(i) {
-            let _ = answers.try_send(yes)
-            s.log.blocks[i].running = false
-            s.log.blocks[i].failed = !yes
-            s.asking = .None
-            s.log.lay(i)
+        if wants.stop { let _ = flags[s.page.flag].fetch_or(STOP, .AcqRel) }
+        if wants.answer is .Some(yes) && s.page.asking is .Some(i) {
+            let _ = flags[s.page.flag].fetch_or(if yes { YES } else { NO }, .AcqRel)
+            s.page.log.blocks[i].running = false
+            s.page.log.blocks[i].failed = !yes
+            s.page.asking = .None
+            s.page.log.lay(i)
             s.settle()
             w.invalidate()
         }
@@ -323,18 +406,9 @@ fn window_loop(mut sh: ui.Window, mut s: State, b: Boot, mut script: Script, job
         }
         if wants.paste {
             let got = if scripted { Option.Some(script.clip.clone()) } else { sh.clipboard_read() }
-            if got is .Some(t) { s.composer.insert(t) }
+            if got is .Some(t) { if s.picker is .Some(_) { s.pick_text(t) } else { s.page.composer.insert(t) } }
             s.follow_caret()
             s.settle()
-            w.invalidate()
-        }
-        if wants.open_prompt {
-            if s.running { s.say = .Some("Wait for the reply, or stop it, to edit the prompt") } else {
-                match try read_prompt(s.home) {
-                    .Ok(t) => s.open_prompt(move t)
-                    .Err(e) => s.say = .Some(e.why)
-                }
-            }
             w.invalidate()
         }
         if wants.save_prompt is .Some(t) {
@@ -345,14 +419,18 @@ fn window_loop(mut sh: ui.Window, mut s: State, b: Boot, mut script: Script, job
             }
             w.invalidate()
         }
+        for a in move wants.acts {
+            s.act(move a, reach, flags)
+            w.invalidate()
+        }
         if std.mem.take(mut s.say) is .Some(t) {
             s.notice = t.clone()
             notice_until = now + NOTICE_NS
             w.invalidate()
         }
-        for j in move wants.jobs { let _ = jobs.try_send(move j) }
         if !s.notice.is_empty() && now > notice_until {
             s.notice = ""
+            s.quitting = false
             w.invalidate()
         }
 
@@ -364,30 +442,37 @@ fn window_loop(mut sh: ui.Window, mut s: State, b: Boot, mut script: Script, job
             w.invalidate()
         }
 
+        if s.images_stale {
+            s.images_stale = false
+            s.film = .None
+            Shim.video_play(0)
+            for (_, img) in s.images.entries() { sh.release_image(img) }
+            s.images.clear()
+        }
         // Pictures load when they scroll into view.
         let seen = s.visible_media()
         for id in seen {
-            if s.log.media[id].kind == .Picture && !s.images.contains(id) {
-                let (mw, mh) = s.log.media_size(id)
-                s.images.insert(id, load_picture(s.log.media[id].path, mw, mh, mut sh))
+            if s.page.log.media[id].kind == .Picture && !s.images.contains(id) {
+                let (mw, mh) = s.page.log.media_size(id)
+                s.images.insert(id, load_picture(s.page.log.media[id].path, mw, mh, mut sh))
                 w.invalidate()
             }
         }
         if s.images.len() > 40 {
-            for id in 0..s.log.media.len() {
+            for id in 0..s.page.log.media.len() {
                 if !seen.contains(id) && s.images.remove(id) is .Some(img) { sh.release_image(img) }
             }
         }
         s.tend_film(seen, wants.media, mut pixels, mut sh, slot, mut w)
         if s.log_stale {
             s.log_stale = false
-            s.log.lay(0)
+            s.page.log.lay(0)
             s.settle()
             w.invalidate()
         }
 
-        if title != s.title {
-            title = s.title.clone()
+        if title != s.page.title {
+            title = s.page.title.clone()
             let _ = sh.set_title(title)
         }
         let kind = w.step_host_with(s, mut sh, draw)
@@ -395,10 +480,10 @@ fn window_loop(mut sh: ui.Window, mut s: State, b: Boot, mut script: Script, job
         // Typing always reaches the message box: from the first moment, and after clicking a button.
         if w.focused() != ui.key("root") { w.input_with(mut s, .Focus { id: ui.key("root") }, draw, on) }
         // Where an input method puts its list of candidates.
-        let lines = lines_of(s.shown_text(), s.composer.cols)
+        let lines = lines_of(s.shown_text(), s.page.composer.cols)
         let on_line = line_at(lines, s.shown_caret())
         let cx = PAD + text_cols(s.shown_text()[lines[on_line].start..s.shown_caret()]).to_f32() * s.char_w
-        let at = ui.Rect { x: cx, y: TOP + s.box_y() + BOX_PAD + (on_line.to_f32() - s.box_top.to_f32()) * LINE_H, w: 1.0, h: LINE_H }
+        let at = ui.Rect { x: s.side_w() + cx, y: TOP + s.box_y() + BOX_PAD + (on_line.to_f32() - s.page.box_top.to_f32()) * LINE_H, w: 1.0, h: LINE_H }
         if at.x != ime.x || at.y != ime.y {
             ime = at
             let _ = sh.set_ime_cursor(ui.ImeCursor.at(at, 0, 0))
@@ -424,23 +509,23 @@ fn State.tend_film(mut s: State, seen: Vec<u64>, clicked: Option<u64>, mut pixel
     let want = current
     if clicked is .Some(_) { want = clicked } else if current is .None || !(current is .Some(c) && seen.contains(c)) {
         want = .None
-        for id in seen { if want is .None && s.log.media[id].kind == .Video { want = .Some(id) } }
+        for id in seen { if want is .None && s.page.log.media[id].kind == .Video { want = .Some(id) } }
     }
     if want != current {
         s.film = .None
         Shim.video_play(0)
         w.invalidate()
         if want is .Some(id) {
-            let size = Shim.video_open(s.log.media[id].path, 1280, (MEDIA_H * 2.0).to_u32())
+            let size = Shim.video_open(s.page.log.media[id].path, 1280, (MEDIA_H * 2.0).to_u32())
             if size == 0 {
-                s.log.media[id].kind = .Missing
+                s.page.log.media[id].kind = .Missing
                 s.log_stale = true
             } else {
                 let f = Film { media: id, w: size >> 32, h: size & 0xffffffff }
                 pixels = Vec.filled(f.w * f.h * 4, 0)
                 // Now the real shape is known.
-                s.log.media[id].w = f.w.to_f32()
-                s.log.media[id].h = f.h.to_f32()
+                s.page.log.media[id].w = f.w.to_f32()
+                s.page.log.media[id].h = f.h.to_f32()
                 s.film = .Some(f)
                 s.log_stale = true
             }

@@ -1,0 +1,224 @@
+/// The chat list on the left, and the picker over the chat: drawing them, and clicks and keys in them.
+namespace app
+
+pub const SIDE_W: f32 = 240.0
+/// A narrower window hides the chat list.
+priv const SIDE_MIN: f32 = 700.0
+priv const SIDE_LINE: f32 = 24.0
+priv const SIDE_GAP: f32 = 12.0
+pub const PICK_PAD: f32 = 8.0
+
+fn State.side_w(s: State) -> f32 { if s.shelf.choices.side && s.win_w >= SIDE_MIN { SIDE_W } else { 0.0 } }
+fn side_h(r: SideRow) -> f32 { if r.kind == .Gap { SIDE_GAP } else { SIDE_LINE } }
+
+fn State.side_max(s: State) -> f32 {
+    let h: f32 = 12.0
+    for r in s.shelf.rows() { h += side_h(r) }
+    std.num.max(h - (s.view_h - TOP), 0.0)
+}
+
+/// The row at a height below the title strip.
+fn State.side_at(s: State, y: f32) -> Option<u64> {
+    if y < 0.0 { return .None }
+    let at = 0.0 - s.side_scroll
+    let rows = s.shelf.rows()
+    for i in 0..rows.len() {
+        let h = side_h(rows[i])
+        if y >= at && y < at + h { return if rows[i].kind == .Gap { .None } else { .Some(i) } }
+        at += h
+    }
+    .None
+}
+
+/// Text cut to fit, with an ellipsis.
+pub fn cut(text: str, cols: u64) -> str {
+    if text_cols(text) <= cols { return text.clone() }
+    let at: u64 = 0
+    let col: u64 = 0
+    while at < text.len() {
+        let g = glyph_at(text, at)
+        if col + g.cols + 1 > cols { break }
+        col += g.cols
+        at = g.end
+    }
+    "${text[0..at]}…"
+}
+
+/// What a chat is doing: asking, working, or finished without being looked at.
+fn State.mark(s: State, id: str) -> (str, Tone) {
+    if s.page.id == id { return if s.page.asking is .Some(_) { ("?", .Warn) } else if s.page.running { ("●", .Title) } else { ("", .Dim) } }
+    for p in s.away {
+        if p.id == id { return if p.asking is .Some(_) { ("?", .Warn) } else if p.running { ("●", .Title) } else if p.unseen { ("•", .Link) } else { ("", .Dim) } }
+    }
+    ("", .Dim)
+}
+
+fn draw_side(s: State, mut v: ui.View<Msg>) {
+    v.col("side", ui.Box { w: .Fixed(SIDE_W), h: .Fill, style: v.style(ui.Style { bg: .Some(side_bg()), clip_children: true }) }) { mut v =>
+        v.spacer("strip", .Fill, .Fixed(TOP))
+        v.col("list", ui.Box { w: .Fixed(SIDE_W), h: .Fixed(s.view_h - TOP), style: v.style(ui.Style { clip_children: true }) }) { mut v =>
+            let y = 0.0 - s.side_scroll
+            let rows = s.shelf.rows()
+            for i in 0..rows.len() {
+                let r = rows[i]
+                let h = side_h(r)
+                if y + h > 0.0 && y < s.view_h { draw_side_row(s, r, y, s.hover == .Some(i), mut v) }
+                y += h
+            }
+            v.spacer("room", .Fill, .Fixed(1.0))
+        }
+    }
+}
+
+fn draw_side_row(s: State, r: SideRow, y: f32, hover: bool, mut v: ui.View<Msg>) {
+    let put = SideText { y: y + 4.0, char_w: s.char_w * 12.0 / PT }
+    let cols = ((SIDE_W - 58.0) / put.char_w).to_u64()
+    let here = r.kind == .Chat && s.shelf.chats[r.at].id == s.page.id
+    if (here || hover) && r.kind != .ChatsHead {
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: 6.0, y, w: SIDE_W - 12.0, h: SIDE_LINE }, fill: if here { side_pick() } else { side_hover() } })
+    }
+    match r.kind {
+        .NewChat => {
+            put.text(mut v, "+ New chat", 14.0, .Title)
+            put.text(mut v, "⌘N", SIDE_W - 34.0, .Dim)
+        }
+        .AddProject => put.text(mut v, "+ Add project", 14.0, .Dim)
+        .ChatsHead => put.text(mut v, "Chats", 14.0, .Head)
+        .ProjectHead => {
+            let p: view Project = s.shelf.choices.projects[r.at]
+            put.text(mut v, "${if p.closed { "▸" } else { "▾" }} ${cut(p.name, cols)}", 14.0, .Head)
+            put.text(mut v, "+", SIDE_W - 26.0, if hover { .Title } else { .Dim })
+        }
+        .Chat => {
+            let c: view Card = s.shelf.chats[r.at]
+            let (mark, tone) = s.mark(c.id)
+            put.text(mut v, mark, 14.0, tone)
+            put.text(mut v, cut(c.title, cols), 28.0, if here { .Bold } else { .Text })
+            if hover { put.text(mut v, "⋯", SIDE_W - 26.0, .Dim) }
+        }
+        .Gap => {}
+    }
+}
+
+@derive(Copy)
+struct SideText { y: f32, char_w: f32 }
+
+fn SideText.text(p: SideText, mut v: ui.View<Msg>, text: str, x: f32, tone: Tone) {
+    if text.is_empty() { return }
+    let at = ui.Rect { x, y: p.y, w: SIDE_W - x, h: 17.0 }
+    let _ = v.paint_text(text, ui.PaintText { at, color: ink(tone), font: ui.Font.sized(12.0, if tone is .Bold | .Head { MONO_BOLD } else { MONO }) })
+}
+
+fn State.side_press(mut s: State, x: f32, y: f32, menu: bool) {
+    s.picker = .None
+    let .Some(i) = s.side_at(y) else { return }
+    let r = s.shelf.rows()[i]
+    let edge = x >= SIDE_W - 34.0
+    let act: Act = match r.kind {
+        .NewChat => .NewChat("")
+        .AddProject => .AddProject
+        .Chat => {
+            let id = s.shelf.chats[r.at].id.clone()
+            if menu || edge { .ChatMenu(id) } else { .Open(id) }
+        }
+        .ProjectHead => {
+            let id = s.shelf.choices.projects[r.at].id.clone()
+            if menu { .ProjectMenu(id) } else if edge { .NewChat(id) } else { .FoldProject(id) }
+        }
+        _ => return
+    }
+    s.wants.acts.push(move act)
+}
+
+// The picker.
+
+fn State.picker_h(s: State) -> f32 { match s.picker { .Some(p) => p.lines().to_f32() * LINE_H + PICK_PAD * 2.0, .None => 0.0 } }
+
+fn draw_picker(s: State, p: Picker, mut v: ui.View<Msg>) {
+    let h = s.picker_h()
+    v.col("over", ui.Box { h: .Fixed(s.log_h()), justify: .End }) { mut v =>
+        v.col("picker", ui.Box { h: .Fixed(h), style: v.style(ui.Style { bg: .Some(picker_bg()), clip_children: true }) }) { mut v =>
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: 6.0, y: 0.0, w: s.view_w - 12.0, h: 1.0 }, fill: rule_color() })
+            let line = PickText { char_w: s.char_w, w: s.view_w }
+            let typed = "${if p.slash { "/" } else { "" }}${p.text}${p.preedit}"
+            line.text(mut v, 0, 0, "${p.title}: ", .Head)
+            let x = text_cols(p.title) + 2
+            line.text(mut v, 0, x, typed, .Text)
+            let caret = PAD + (x + text_cols(typed)).to_f32() * s.char_w
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: caret, y: PICK_PAD + 1.0, w: 2.0, h: LINE_H - 2.0 }, fill: caret_color() })
+            if !p.naming {
+                let shown = p.shown()
+                if shown.is_empty() { line.text(mut v, 1, 2, "Nothing matches", .Dim) }
+                let wide: u64 = 0
+                for i in shown { wide = std.num.max(wide, text_cols(p.items[i].label)) }
+                let top = p.top()
+                for k in top..std.num.min(top + PICK_LINES, shown.len()) {
+                    let it: view Item = p.items[shown[k]]
+                    let row = k - top + 1
+                    if k == p.at {
+                        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: 6.0, y: PICK_PAD + row.to_f32() * LINE_H, w: s.view_w - 12.0, h: LINE_H }, fill: side_pick() })
+                        line.text(mut v, row, 0, "›", .Title)
+                    }
+                    line.text(mut v, row, 2, it.label, if k == p.at { .Bold } else { .Text })
+                    line.text(mut v, row, std.num.min(wide, 60) + 5, it.detail, .Dim)
+                }
+            }
+            v.spacer("room", .Fill, .Fixed(1.0))
+        }
+    }
+}
+
+@derive(Copy)
+struct PickText { char_w: f32, w: f32 }
+
+fn PickText.text(p: PickText, mut v: ui.View<Msg>, row: u64, col: u64, text: str, tone: Tone) {
+    let at = ui.Rect { x: PAD + col.to_f32() * p.char_w, y: PICK_PAD + row.to_f32() * LINE_H, w: p.w, h: LINE_H }
+    let _ = v.paint_text(text, ui.PaintText { at, color: ink(tone), font: font(tone is .Bold | .Head | .Title) })
+}
+
+fn State.pick_text(mut s: State, text: str) {
+    let .Some(p) = std.mem.take(mut s.picker) else { return }
+    p.typed(text)
+    if p.slash && p.shown().is_empty() {
+        // Not a command after all, such as a path.
+        s.page.composer.insert("/${p.text}")
+        return
+    }
+    s.picker = .Some(move p)
+}
+
+/// Acts on a key while the picker is open. Never quits.
+fn State.pick_key(mut s: State, key: ui.KeyIn, m: ui.Mods) -> bool {
+    let .Some(p) = std.mem.take(mut s.picker) else { return false }
+    match key {
+        .Escape => return false
+        .Enter => {
+            // A command typed in full with nothing to choose is left alone.
+            if p.chosen() is .Some(a) { s.wants.acts.push(a.clone()) } else { s.picker = .Some(move p) }
+            return false
+        }
+        .Up => p.step(false)
+        .Down | .Tab => p.step(true)
+        .Space => p.typed(" ")
+        .Backspace => {
+            if p.slash && p.text.is_empty() { return false }
+            p.erase(m.cmd || m.opt)
+        }
+        .Char { ch } => if m.cmd && letter(ch) == "v" { s.wants.paste = true }
+        _ => {}
+    }
+    s.picker = .Some(move p)
+    false
+}
+
+/// A click on a line of the picker, counted from its heading.
+fn State.pick_line(mut s: State, line: u64) {
+    if s.picker is .Some(p) && line > 0 && !p.naming {
+        let q = p.clone()
+        q.at = p.top() + line - 1
+        if q.chosen() is .Some(a) {
+            s.wants.acts.push(a.clone())
+            s.picker = .None
+        }
+    }
+}

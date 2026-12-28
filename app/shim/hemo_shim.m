@@ -227,3 +227,23 @@ uint32_t hemo_drops_test(const uint8_t *path, size_t len) {
     [f.draggingPasteboard releaseGlobally];
     return ok;
 }
+
+// Moves a file or folder to the Trash, where it can be put back. Returns 1 when it did.
+uint32_t hemo_trash(const uint8_t *path, size_t len) {
+    NSString *p = [[NSString alloc] initWithBytes:path length:len encoding:NSUTF8StringEncoding];
+    return p && [NSFileManager.defaultManager trashItemAtURL:[NSURL fileURLWithPath:p] resultingItemURL:nil error:nil];
+}
+
+// Asks for a folder. Copies its path into out and returns its length, or 0 when cancelled.
+uint32_t hemo_pick_folder(uint8_t *out, size_t cap) {
+    NSOpenPanel *panel = [NSOpenPanel openPanel];
+    panel.canChooseFiles = NO;
+    panel.canChooseDirectories = YES;
+    panel.canCreateDirectories = YES;
+    panel.prompt = @"Add project";
+    if ([panel runModal] != NSModalResponseOK) return 0;
+    NSData *d = [panel.URL.path dataUsingEncoding:NSUTF8StringEncoding];
+    if (!d || d.length > cap) return 0;
+    memcpy(out, d.bytes, d.length);
+    return (uint32_t)d.length;
+}

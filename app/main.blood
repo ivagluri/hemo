@@ -8,12 +8,14 @@ extern service Shim {
     fn drops_install(host: u64) = "hemo_drops_install"
     fn drops_take(mut out: [u8]) -> u32 = "hemo_drops_take"
     fn drops_test(path: [u8]) -> u32 = "hemo_drops_test"
+    fn trash(path: [u8]) -> u32 = "hemo_trash"
+    fn pick_folder(mut out: [u8]) -> u32 = "hemo_pick_folder"
     fn keys_install() = "hemo_keys_install"
     fn keys_post(ch: u32, mods: u32) = "hemo_keys_post"
     fn keys_ran(mut out: [u8]) -> u32 = "hemo_keys_ran"
 }
 
-priv const W: f32 = 940.0
+priv const W: f32 = 1180.0
 priv const H: f32 = 760.0
 priv const MONO: u8 = 16
 priv const MONO_BOLD: u8 = 17
@@ -42,6 +44,11 @@ pub enum Msg {
     SavePrompt
     LeavePrompt
     DefaultPrompt
+    Do(Act)
+    /// A click in the chat list, or in the picker by list position.
+    SidePress { x: f32, y: f32, menu: bool }
+    Hover(Option<u64>)
+    Pick(u64)
     /// Take an attached file off the message.
     Detach(u64)
     Quit
@@ -52,7 +59,7 @@ enum Drag { None, Log, Box }
 
 /// Things only the window loop can do, asked for while handling a message.
 /// Laying out rows is one of them, because it reads pictures from disk.
-struct Wants { copy: Option<str> = .None, paste: bool = false, jobs: Vec<Job> = [], stop: bool = false, answer: Option<bool> = .None, media: Option<u64> = .None, open_prompt: bool = false, save_prompt: Option<str> = .None }
+struct Wants { copy: Option<str> = .None, paste: bool = false, acts: Vec<Act> = [], stop: bool = false, answer: Option<bool> = .None, media: Option<u64> = .None, save_prompt: Option<str> = .None }
 
 @derive(Copy)
 struct Film { media: u64, w: u64, h: u64, playing: bool = false, shown: bool = false }
@@ -61,56 +68,101 @@ pub struct Attached { pub path: str, pub picture: bool }
 
 struct Outgoing { text: str, pictures: Vec<str> }
 
-pub struct State {
-    log: Transcript
-    composer: Composer
+/// One chat's view: what it shows and how it was left.
+pub struct Page {
+    /// Names the page while the app runs. A new chat has no id of its own yet.
+    key: u64
+    id: str = ""
+    log: Transcript = Transcript {}
+    composer: Composer = Composer {}
     scroll: f32 = 0.0
     /// Follow new text while scrolled to the end.
     stick: bool = true
-    view_w: f32 = W
-    view_h: f32 = H
-    char_w: f32
     anchor: Pos = Pos {}
     focus: Pos = Pos {}
-    drag: Drag = .None
     /// First visible line of a message longer than the box.
     box_top: u64 = 0
-    wants: Wants = Wants {}
-    images: Map<u64, ui.ImageId>
-    film: Option<Film> = .None
-    film_image: ui.ImageId
     running: bool = false
+    /// Which flag stops or answers the reply being written.
+    flag: u64 = 0
     asking: Option<u64> = .None
     full: bool = false
     folder: str = ""
-    home: str = ""
+    /// The project's id, or `""`.
+    project: str = ""
     title: str = "New chat"
-    model: str
-    effort: str
-    context: u64
+    /// `provider/model`.
+    model: str = ""
+    effort: str = ""
     prompt: u64 = 0
     completion: u64 = 0
+    chat_dir: str = ""
+    /// A message on its way to the engine.
+    sending: Option<Outgoing> = .None
+    /// Files that go with the next message.
+    attached: Vec<Attached> = []
+    /// Finished while another chat was on screen.
+    unseen: bool = false
+    /// Deleted while running. Goes to the Trash once it has stopped.
+    doomed: bool = false
+}
+
+pub struct State {
+    page: Page
+    /// Other chats that are working, or hold something unsent.
+    away: Vec<Page> = []
+    next_key: u64 = 1
+    shelf: Shelf
+    settings: hemo.Settings = hemo.Settings {}
+    /// Keys that come from the environment, as (provider, key).
+    keys: Vec<(str, str)> = []
+    /// Where new chats without a project work. `""` gives each its own folder.
+    start_folder: str = ""
+    picker: Option<Picker> = .None
+    side_scroll: f32 = 0.0
+    /// The sidebar row under the pointer.
+    hover: Option<u64> = .None
+    win_w: f32 = W
+    view_w: f32 = W
+    view_h: f32 = H
+    char_w: f32
+    drag: Drag = .None
+    wants: Wants = Wants {}
+    images: Map<u64, ui.ImageId>
+    /// The pictures belong to a page that is no longer shown.
+    images_stale: bool = false
+    film: Option<Film> = .None
+    film_image: ui.ImageId
+    home: str = ""
     notice: str = ""
     /// Blocks to open or close; `.None` means all thinking.
     toggles: Vec<Option<u64>> = []
     toggle_output: bool = false
     /// Media changed size, so rows need laying out again.
     log_stale: bool = false
-    chat_dir: str = ""
-    /// A message on its way to the engine.
-    sending: Option<Outgoing> = .None
-    /// Files that go with the next message.
-    attached: Vec<Attached> = []
-    /// Whether the model takes pictures.
-    sees: bool = false
     /// The message box while the system prompt is edited in its place.
     parked: Option<Composer> = .None
     /// The system prompt as last saved.
     saved_prompt: str = ""
     /// The unsaved text that Esc or Cmd-Q last warned about. Pressed again, it is discarded.
     warned: Option<str> = .None
+    /// Cmd-Q was pressed while chats were working. Counts until the notice goes.
+    quitting: bool = false
     /// Shown in place of the notice until it times out.
     say: Option<str> = .None
+}
+
+/// The chosen model's settings, or blanks if it is not in `settings.toml`.
+fn State.model_row(s: State) -> hemo.ModelRow {
+    for p in s.settings.provider { for m in p.model { if s.page.model == "${p.name}/${m.id}" { return m.clone() } } }
+    hemo.ModelRow { id: if s.page.model.is_empty() { "no model" } else { s.page.model.clone() } }
+}
+
+/// How many chats are working.
+fn State.busy(s: State) -> u64 {
+    let n: u64 = if s.page.running { 1 } else { 0 }
+    for p in s.away { if p.running { n += 1 } }
+    n
 }
 
 fn State.editing(s: State) -> bool { s.parked is .Some(_) }
@@ -121,54 +173,54 @@ fn State.box_max(s: State) -> u64 {
     std.num.max((s.view_h - TOP - EDIT_H - STATUS_H - BOX_PAD * 2.0) / LINE_H, 3.0).to_u64()
 }
 
-fn State.box_lines(s: State) -> u64 { if s.editing() { s.box_max() } else { std.num.clamp(lines_of(s.shown_text(), s.composer.cols).len(), 1, BOX_LINES) } }
+fn State.box_lines(s: State) -> u64 { if s.editing() { s.box_max() } else { std.num.clamp(lines_of(s.shown_text(), s.page.composer.cols).len(), 1, BOX_LINES) } }
 fn State.box_h(s: State) -> f32 { s.box_lines().to_f32() * LINE_H + BOX_PAD * 2.0 }
 /// The row of attached files over the message box.
-fn State.files_h(s: State) -> f32 { if s.attached.is_empty() || s.editing() { 0.0 } else { FILES_H } }
+fn State.files_h(s: State) -> f32 { if s.page.attached.is_empty() || s.editing() { 0.0 } else { FILES_H } }
 fn State.log_h(s: State) -> f32 { std.num.max(s.view_h - TOP - s.box_h() - s.files_h() - STATUS_H, 40.0) }
 /// Where the message box starts.
 fn State.box_y(s: State) -> f32 { s.log_h() + s.files_h() }
-fn State.max_scroll(s: State) -> f32 { std.num.max(s.log.height() + 12.0 - s.log_h(), 0.0) }
+fn State.max_scroll(s: State) -> f32 { std.num.max(s.page.log.height() + 12.0 - s.log_h(), 0.0) }
 
 fn State.scroll_to(mut s: State, y: f32) {
-    s.scroll = std.num.clamp(y, 0.0, s.max_scroll())
-    s.stick = s.scroll >= s.max_scroll() - 1.0
+    s.page.scroll = std.num.clamp(y, 0.0, s.max_scroll())
+    s.page.stick = s.page.scroll >= s.max_scroll() - 1.0
 }
 
 /// Keeps the end in view after the chat or the window changed.
-fn State.settle(mut s: State) { if s.stick { s.scroll = s.max_scroll() } else { s.scroll = std.num.min(s.scroll, s.max_scroll()) } }
+fn State.settle(mut s: State) { if s.page.stick { s.page.scroll = s.max_scroll() } else { s.page.scroll = std.num.min(s.page.scroll, s.max_scroll()) } }
 
 /// The message with any text an input method is composing in place.
 fn State.shown_text(s: State) -> str {
-    if s.composer.preedit.is_empty() { return s.composer.text.clone() }
-    let (a, b) = s.composer.selection()
-    let t = s.composer.text[0..a].clone()
-    t.push(s.composer.preedit)
-    t.push(s.composer.text[b..s.composer.text.len()])
+    if s.page.composer.preedit.is_empty() { return s.page.composer.text.clone() }
+    let (a, b) = s.page.composer.selection()
+    let t = s.page.composer.text[0..a].clone()
+    t.push(s.page.composer.preedit)
+    t.push(s.page.composer.text[b..s.page.composer.text.len()])
     t
 }
 
 /// The caret in `shown_text`.
 fn State.shown_caret(s: State) -> u64 {
-    if s.composer.preedit.is_empty() { s.composer.caret } else { s.composer.selection().0 + s.composer.preedit.len() }
+    if s.page.composer.preedit.is_empty() { s.page.composer.caret } else { s.page.composer.selection().0 + s.page.composer.preedit.len() }
 }
 
 fn State.follow_caret(mut s: State) {
-    let lines = lines_of(s.shown_text(), s.composer.cols)
+    let lines = lines_of(s.shown_text(), s.page.composer.cols)
     let at = line_at(lines, s.shown_caret())
-    if at < s.box_top { s.box_top = at }
+    if at < s.page.box_top { s.page.box_top = at }
     let room = s.box_max()
-    if at >= s.box_top + room { s.box_top = at + 1 - room }
-    s.box_top = if lines.len() > s.box_lines() { std.num.min(s.box_top, lines.len() - s.box_lines()) } else { 0 }
+    if at >= s.page.box_top + room { s.page.box_top = at + 1 - room }
+    s.page.box_top = if lines.len() > s.box_lines() { std.num.min(s.page.box_top, lines.len() - s.box_lines()) } else { 0 }
 }
 
 /// Where pictures and videos start.
 fn State.media_x(s: State) -> f32 { PAD + MEDIA_INDENT.to_f32() * s.char_w }
 
-fn State.pos_at(s: State, x: f32, y: f32) -> Pos { s.log.hit((x - PAD) / s.char_w, y + s.scroll) }
+fn State.pos_at(s: State, x: f32, y: f32) -> Pos { s.page.log.hit((x - PAD) / s.char_w, y + s.page.scroll) }
 
 fn State.box_point(s: State, x: f32, y: f32) -> (f32, f32) {
-    ((x - PAD) / s.char_w, (y - s.box_y() - BOX_PAD) / LINE_H + s.box_top.to_f32())
+    ((x - PAD) / s.char_w, (y - s.box_y() - BOX_PAD) / LINE_H + s.page.box_top.to_f32())
 }
 
 // Drawing.
@@ -176,13 +228,13 @@ fn State.box_point(s: State, x: f32, y: f32) -> (f32, f32) {
 fn font(bold: bool) -> ui.Font { ui.Font.sized(PT, if bold { MONO_BOLD } else { MONO }) }
 
 fn draw_row(s: State, i: u64, mut v: ui.View<Msg>) {
-    let row: view Row = s.log.rows[i]
+    let row: view Row = s.page.log.rows[i]
     let left = PAD + row.indent.to_f32() * s.char_w
     if band_color(row.band) is .Some(fill) {
         // One point taller, so no gap shows between rows.
         let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: 6.0, y: 0.0, w: s.view_w - 12.0, h: row.h + 1.0 }, fill })
     }
-    let (from, to) = if s.focus.before(s.anchor) { (s.focus, s.anchor) } else { (s.anchor, s.focus) }
+    let (from, to) = if s.page.focus.before(s.page.anchor) { (s.page.focus, s.page.anchor) } else { (s.page.anchor, s.page.focus) }
     if from != to && i >= from.row && i <= to.row && !(row.text.is_empty() && row.join is .Nothing) {
         let n = row.text.len()
         let a = if i == from.row { std.num.min(from.byte, n) } else { 0 }
@@ -203,12 +255,12 @@ fn draw_row(s: State, i: u64, mut v: ui.View<Msg>) {
 }
 
 fn draw_media(s: State, id: u64, mut v: ui.View<Msg>) {
-    let (w, h) = s.log.media_size(id)
+    let (w, h) = s.page.log.media_size(id)
     let size = ui.Size { w, h }
     v.spacer("above", .Fill, .Fixed(4.0))
     v.row("media", ui.Box { pad: ui.Insets.xy(s.media_x(), 0.0) }) { mut v =>
         let round = v.style(ui.Style { radius: 6.0, bg: .Some(ui.Color.from_rgb(0x000000u32, 1.0)) })
-        if s.log.media[id].kind == .Picture {
+        if s.page.log.media[id].kind == .Picture {
             if s.images.lookup(id) is .Some(img) { v.image_styled("pic", size, img, round) } else { v.rect("wait", ui.Box { w: .Fixed(w), h: .Fixed(h), style: round }) }
             return
         }
@@ -235,22 +287,49 @@ fn button(mut v: ui.View<Msg>, key: str, label: str, color: ui.Color, move msg: 
 }
 
 fn draw(s: State, mut v: ui.View<Msg>) {
+    let side = s.side_w()
+    v.row("root", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(window_bg()) }) }) { mut v =>
+        if side > 0.0 { draw_side(s, mut v) }
+        draw_main(s, mut v)
+    }
+    v.on_input { move ev =>
+        let in_side = ev.x < side && s.drag == .None
+        let x = ev.x - side
+        match ev.kind {
+            .Down { button, .. } if in_side && (button == ui.Button.Left || button == ui.Button.Right) => .Send(.SidePress { x: ev.x, y: ev.y - TOP, menu: button == ui.Button.Right })
+            .Down { button, clicks } if button == ui.Button.Left => .Send(.Press { x, y: ev.y - TOP, clicks, shift: ev.mods.shift })
+            .Move if s.drag != .None => .Send(.Drag { x, y: ev.y - TOP })
+            .Move => {
+                let over = if in_side { s.side_at(ev.y - TOP) } else { Option<u64>.None }
+                if over == s.hover { .Pass } else { .Send(.Hover(over)) }
+            }
+            .Up { .. } => .Send(.Release { x, y: ev.y - TOP })
+            .Wheel { dy, .. } => .Send(.Wheel { x, y: ev.y - TOP, dy })
+            .Key { key, .. } => if handles(key, ev.mods) { .Send(.Key { key, mods: ev.mods }) } else { .Pass }
+            .Text { text } => .Send(.Text(text.clone()))
+            .Composing { text, .. } => .Send(.Composing(text.clone()))
+            _ => .Pass
+        }
+    }
+}
+
+fn draw_main(s: State, mut v: ui.View<Msg>) {
     let log_h = s.log_h()
-    v.col("root", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(window_bg()) }) }) { mut v =>
+    v.col("main", ui.Box { w: .Fixed(s.view_w), h: .Fill }) { mut v =>
         v.row("top", ui.Box { h: .Fixed(TOP), align: .Center, justify: .Center }) { mut v =>
-            v.text("title", if s.editing() { "System prompt" } else { s.title.clone() }, v.style(small(.Dim)))
+            v.text("title", if s.editing() { "System prompt" } else { s.page.title.clone() }, v.style(small(.Dim)))
         }
         if s.editing() { draw_prompt_bar(s, log_h, mut v) } else { v.stack("log", ui.Box { h: .Fixed(log_h), style: v.style(ui.Style { clip_children: true }) }) { mut v =>
-            let count = s.log.rows.len()
+            let count = s.page.log.rows.len()
             if count > 0 {
-                let first = s.log.row_at(s.scroll)
-                let end = std.num.min(s.log.row_at(s.scroll + log_h) + 1, count)
-                let at = ui.ListAt { first, end, anchor: first, top: s.log.tops[first] - s.scroll + 6.0, sticky: .None, count }
+                let first = s.page.log.row_at(s.page.scroll)
+                let end = std.num.min(s.page.log.row_at(s.page.scroll + log_h) + 1, count)
+                let at = ui.ListAt { first, end, anchor: first, top: s.page.log.tops[first] - s.page.scroll + 6.0, sticky: .None, count }
                 v.list("rows", ui.Box { h: .Fill }, at) { mut v =>
                     for i in first..end {
-                        v.col_ix(i, ui.Box { h: .Fixed(s.log.rows[i].h) }) { mut v =>
+                        v.col_ix(i, ui.Box { h: .Fixed(s.page.log.rows[i].h) }) { mut v =>
                             draw_row(s, i, mut v)
-                            match s.log.rows[i].action {
+                            match s.page.log.rows[i].action {
                                 .Media(id) => draw_media(s, id, mut v)
                                 .Answer => v.row("answer", ui.Box { h: .Fixed(40.0), gap: 12.0, align: .Center, pad: ui.Insets.xy(PAD, 0.0) }) { mut v =>
                                     button(mut v, "allow", "Allow once  ⌘Y", ink(.Added), .Answer(true))
@@ -262,7 +341,7 @@ fn draw(s: State, mut v: ui.View<Msg>) {
                     }
                 }
             }
-            if !s.stick && s.max_scroll() > 0.0 {
+            if s.picker is .Some(p) { draw_picker(s, p, mut v) } else if !s.page.stick && s.max_scroll() > 0.0 {
                 v.col("pill", ui.Box { h: .Fixed(log_h), align: .Center, justify: .End, pad: ui.Insets.xy(0.0, 8.0) }) { mut v =>
                     let st = v.style(ui.Style {
                         font: ui.Font.sized(12.0, MONO), color: .Some(ink(.User)), bg: .Some(ui.Color.from_rgb(0x16254fu32, 1.0))
@@ -275,18 +354,6 @@ fn draw(s: State, mut v: ui.View<Msg>) {
         if s.files_h() > 0.0 { draw_files(s, mut v) }
         draw_box(s, mut v)
         draw_status(s, mut v)
-    }
-    v.on_input { move ev =>
-        match ev.kind {
-            .Down { button, clicks } if button == ui.Button.Left => .Send(.Press { x: ev.x, y: ev.y - TOP, clicks, shift: ev.mods.shift })
-            .Move if s.drag != .None => .Send(.Drag { x: ev.x, y: ev.y - TOP })
-            .Up { .. } => .Send(.Release { x: ev.x, y: ev.y - TOP })
-            .Wheel { dy, .. } => .Send(.Wheel { x: ev.x, y: ev.y - TOP, dy })
-            .Key { key, .. } => if handles(key, ev.mods) { .Send(.Key { key, mods: ev.mods }) } else { .Pass }
-            .Text { text } => .Send(.Text(text.clone()))
-            .Composing { text, .. } => .Send(.Composing(text.clone()))
-            _ => .Pass
-        }
     }
 }
 
@@ -304,8 +371,8 @@ fn draw_prompt_bar(s: State, h: f32, mut v: ui.View<Msg>) {
 
 fn draw_files(s: State, mut v: ui.View<Msg>) {
     v.row("files", ui.Box { h: .Fixed(FILES_H), gap: 8.0, align: .Center, pad: ui.Insets.xy(PAD, 0.0) }) { mut v =>
-        for i in 0..s.attached.len() {
-            let f: view Attached = s.attached[i]
+        for i in 0..s.page.attached.len() {
+            let f: view Attached = s.page.attached[i]
             button(mut v, "file$i", "${if f.picture { "Picture" } else { "File" }}: ${file_name(f.path)}  ×", ink(if f.picture { .Title } else { .Text }), .Detach(i))
         }
     }
@@ -318,34 +385,34 @@ fn draw_box(s: State, mut v: ui.View<Msg>) {
             let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: 6.0, y, w: s.view_w - 12.0, h: 1.0 }, fill: rule_color() })
         }
         let text = s.shown_text()
-        let lines = lines_of(text, s.composer.cols)
+        let lines = lines_of(text, s.page.composer.cols)
         let caret = s.shown_caret()
         let on = line_at(lines, caret)
-        let (a, b) = if s.composer.preedit.is_empty() { s.composer.selection() } else { (caret - s.composer.preedit.len(), caret) }
-        for k in s.box_top..std.num.min(s.box_top + s.box_lines(), lines.len()) {
+        let (a, b) = if s.page.composer.preedit.is_empty() { s.page.composer.selection() } else { (caret - s.page.composer.preedit.len(), caret) }
+        for k in s.page.box_top..std.num.min(s.page.box_top + s.box_lines(), lines.len()) {
             let l = lines[k]
-            let y = BOX_PAD + (k - s.box_top).to_f32() * LINE_H
+            let y = BOX_PAD + (k - s.page.box_top).to_f32() * LINE_H
             let from = std.num.max(a, l.start)
             let to = std.num.min(b, l.end)
             if from < to || (a < b && a <= l.start && b > l.end) {
                 let x = PAD + text_cols(text[l.start..std.num.max(from, l.start)]).to_f32() * s.char_w
                 let w = std.num.max(text_cols(text[from..std.num.max(from, to)]).to_f32(), 0.5) * s.char_w
                 // Text still being composed is underlined, not selected.
-                let at = if s.composer.preedit.is_empty() { ui.Rect { x, y, w, h: LINE_H } } else { ui.Rect { x, y: y + LINE_H - 2.0, w, h: 1.0 } }
-                let _ = v.paint_rect(ui.PaintRect { at, fill: if s.composer.preedit.is_empty() { selection_color() } else { ink(.Text) } })
+                let at = if s.page.composer.preedit.is_empty() { ui.Rect { x, y, w, h: LINE_H } } else { ui.Rect { x, y: y + LINE_H - 2.0, w, h: 1.0 } }
+                let _ = v.paint_rect(ui.PaintRect { at, fill: if s.page.composer.preedit.is_empty() { selection_color() } else { ink(.Text) } })
             }
             if k == on {
                 let x = PAD + text_cols(text[l.start..caret]).to_f32() * s.char_w
                 let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: x - 1.0, y: y + 1.0, w: 2.0, h: LINE_H - 2.0 }, fill: caret_color() })
             }
         }
-        for k in s.box_top..std.num.min(s.box_top + s.box_lines(), lines.len()) {
-            let y = BOX_PAD + (k - s.box_top).to_f32() * LINE_H
+        for k in s.page.box_top..std.num.min(s.page.box_top + s.box_lines(), lines.len()) {
+            let y = BOX_PAD + (k - s.page.box_top).to_f32() * LINE_H
             let at = ui.Rect { x: PAD, y, w: s.view_w, h: LINE_H }
             let _ = v.paint_text(text[lines[k].start..lines[k].end], ui.PaintText { at, color: ink(.Text), font: font(false) })
         }
         if text.is_empty() {
-            let hint = if s.running { "The model is working. Esc stops it." } else { "Message" }
+            let hint = if s.page.running { "The model is working. Esc stops it." } else { "Message" }
             let _ = v.paint_text(hint, ui.PaintText { at: ui.Rect { x: PAD + 4.0, y: BOX_PAD, w: s.view_w, h: LINE_H }, color: ink(.Dim), font: font(false) })
         }
         v.spacer("room", .Fill, .Fixed(1.0))
@@ -359,12 +426,13 @@ pub fn short_count(n: u64) -> str {
 fn small(t: Tone) -> ui.Style { ui.Style { font: ui.Font.sized(11.5, MONO), color: .Some(ink(t)) } }
 
 fn draw_status(s: State, mut v: ui.View<Msg>) {
+    let row = s.model_row()
     let dim = v.style(small(.Dim))
     let bright = v.style(small(.Title))
     let warn = v.style(small(.Warn))
     v.col("status", ui.Box { h: .Fixed(STATUS_H), gap: 2.0, pad: ui.Insets.xy(PAD, 5.0) }) { mut v =>
         v.row("one", ui.Box { gap: 12.0 }) { mut v =>
-            let place = if s.editing() { "~/Hemo/System prompt.md" } else if s.folder.is_empty() { "A new folder in ~/Hemo" } else if !s.home.is_empty() && s.folder.starts_with("${s.home}/") { "~${s.folder[s.home.len()..s.folder.len()]}" } else { s.folder.clone() }
+            let place = if s.editing() { "~/Hemo/System prompt.md" } else if s.page.folder.is_empty() { "A new folder in ~/Hemo" } else if !s.home.is_empty() && s.page.folder.starts_with("${s.home}/") { "~${s.page.folder[s.home.len()..s.page.folder.len()]}" } else { s.page.folder.clone() }
             v.text("folder", place, dim)
             v.space()
             if !s.notice.is_empty() {
@@ -372,19 +440,21 @@ fn draw_status(s: State, mut v: ui.View<Msg>) {
                 v.describe_live_polite()
             }
         }
-        v.row("two", ui.Box { gap: 14.0 }) { mut v =>
-            v.text("access", if s.full { "full access" } else { "sandboxed" }, if s.full { warn } else { dim })
-            if s.prompt > 0 {
-                v.text("tokens", "↑${short_count(s.prompt)} ↓${short_count(s.completion)}", bright)
-                if s.context > 0 {
-                    let mille = std.num.min((s.prompt + s.completion) * 1000 / s.context, 1000)
+        v.row("two", ui.Box { gap: 14.0, align: .Center }) { mut v =>
+            v.text("access", if s.page.full { "full access" } else { "sandboxed" }, if s.page.full { warn } else { dim })
+            if s.page.prompt > 0 {
+                v.text("tokens", "↑${short_count(s.page.prompt)} ↓${short_count(s.page.completion)}", bright)
+                if row.context > 0 {
+                    let mille = std.num.min((s.page.prompt + s.page.completion) * 1000 / row.context, 1000)
                     let bar = ""
                     for k in 0..10u64 { bar.push(if k * 100 < mille { "█" } else { "░" }) }
-                    v.text("bar", "$bar ${mille / 10}.${mille % 10}%/${short_count(s.context)}", if mille > 850 { warn } else { bright })
+                    v.text("bar", "$bar ${mille / 10}.${mille % 10}%/${short_count(row.context)}", if mille > 850 { warn } else { bright })
                 }
             }
             v.space()
-            v.text("model", if s.effort.is_empty() { s.model.clone() } else { "${s.model} · thinking ${s.effort}" }, dim)
+            let link = v.style(ui.Style { font: ui.Font.sized(11.5, MONO), color: .Some(ink(.Dim)), hover_bg: .Some(ui.Color.from_rgb(0x24262au32, 1.0)), radius: 3.0, pad: ui.Insets.xy(2.0, 0.0) })
+            v.button_styled("model", row.id, link, .Do(.PickModel))
+            v.button_styled("effort", "thinking ${if s.page.effort.is_empty() { "default" } else { s.page.effort }}", link, .Do(.PickEffort))
         }
     }
 }
@@ -394,7 +464,7 @@ fn draw_status(s: State, mut v: ui.View<Msg>) {
 /// Whether the window acts on a key. Others go on to the system, such as Cmd-H.
 fn handles(key: ui.KeyIn, m: ui.Mods) -> bool {
     match key {
-        .Char { ch } => if m.cmd { "acvxzyqts,".contains(letter(ch)) } else { m.ctrl && "aekuwotc".contains(letter(ch)) }
+        .Char { ch } => if m.cmd { "acvxzyqts,nb".contains(letter(ch)) } else { m.ctrl && "aekuwotc".contains(letter(ch)) }
         .F { .. } | .Hotkey { .. } | .Insert => false
         _ => true
     }
@@ -409,31 +479,46 @@ fn letter(ch: u32) -> str {
 
 fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
     let edits = msg is .Key { .. } | .Text(_) | .Composing(_) | .Press { .. }
-    match move msg {
+    match msg {
         .Press { x, y, clicks, shift } => s.press(x, y, clicks, shift)
         .Drag { x, y } => s.dragged(x, y)
         .Release { x, y } => s.released(x, y)
-        .Wheel { y, dy, .. } => {
-            if y < s.log_h() && !s.editing() { s.scroll_to(s.scroll + dy) } else {
-                let lines = lines_of(s.shown_text(), s.composer.cols).len()
-                if dy > 0.0 && s.box_top + s.box_lines() < lines { s.box_top += 1 } else if dy < 0.0 && s.box_top > 0 { s.box_top -= 1 }
+        .Wheel { x, y, dy } => {
+            if x < 0.0 { s.side_scroll = std.num.clamp(s.side_scroll + dy, 0.0, s.side_max()) } else if s.picker is .Some(p) {
+                let q = p.clone()
+                if dy != 0.0 && q.shown().len() > 1 { q.at = if dy > 0.0 { std.num.min(q.at + 1, q.shown().len() - 1) } else if q.at > 0 { q.at - 1 } else { 0 } }
+                s.picker = .Some(q)
+            } else if y < s.log_h() && !s.editing() { s.scroll_to(s.page.scroll + dy) } else {
+                let lines = lines_of(s.shown_text(), s.page.composer.cols).len()
+                if dy > 0.0 && s.page.box_top + s.box_lines() < lines { s.page.box_top += 1 } else if dy < 0.0 && s.page.box_top > 0 { s.page.box_top -= 1 }
             }
         }
+        .Text(t) if s.picker is .Some(_) => s.pick_text(t)
+        .Composing(t) => if std.mem.take(mut s.picker) is .Some(p) {
+            let q = p.clone()
+            q.preedit = t.clone()
+            s.picker = .Some(q)
+        } else { s.page.composer.preedit = t.clone() }
+        // A slash in an empty box lists the commands.
+        .Text(t) if t == "/" && s.page.composer.text.is_empty() && !s.editing() => s.picker = .Some(commands())
+        .Do(a) => s.wants.acts.push(a.clone())
+        .SidePress { x, y, menu } => s.side_press(x, y, menu)
+        .Hover(at) => s.hover = at
+        .Pick(n) => s.pick_line(n)
         .Text(t) => {
-            s.composer.preedit = ""
-            s.composer.insert(t)
+            s.page.composer.preedit = ""
+            s.page.composer.insert(t)
         }
-        .Composing(t) => s.composer.preedit = move t
         .Key { key, mods } => if s.key(key, mods) { cmds.quit() }
         .Answer(yes) => s.answer(yes)
         .Latest => s.scroll_to(1.0e9)
-        .Detach(i) => if i < s.attached.len() { let _ = s.attached.remove(i) catch { NotFound { .. } => Attached { path: "", picture: false } } }
-        .SavePrompt => s.wants.save_prompt = .Some(s.composer.text.clone())
+        .Detach(i) => if i < s.page.attached.len() { let _ = s.page.attached.remove(i) catch { NotFound { .. } => Attached { path: "", picture: false } } }
+        .SavePrompt => s.wants.save_prompt = .Some(s.page.composer.text.clone())
         .LeavePrompt => s.leave_prompt()
         .DefaultPrompt => {
             // Through the editor, so it can be undone.
-            s.composer.select_all()
-            s.composer.insert(hemo.default_prompt())
+            s.page.composer.select_all()
+            s.page.composer.insert(hemo.default_prompt())
         }
         .Quit => cmds.quit()
     }
@@ -444,11 +529,16 @@ fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
 
 fn State.press(mut s: State, x: f32, y: f32, clicks: u32, shift: bool) {
     let log_h = s.log_h()
+    if s.picker is .Some(p) {
+        let top = log_h - s.picker_h()
+        if y >= top + PICK_PAD && y < log_h { s.pick_line(((y - top - PICK_PAD) / LINE_H).to_u64()) } else { s.picker = .None }
+        return
+    }
     if y >= log_h {
         let top = s.box_y()
         if y >= top && y < top + s.box_h() {
             let (cx, cy) = s.box_point(x, y)
-            s.composer.press(cx, cy, clicks, shift)
+            s.page.composer.press(cx, cy, clicks, shift)
             s.drag = .Box
         }
         return
@@ -457,77 +547,83 @@ fn State.press(mut s: State, x: f32, y: f32, clicks: u32, shift: bool) {
     if y < 0.0 || s.editing() { return }
     let p = s.pos_at(x, y - 6.0)
     s.drag = .Log
-    if s.log.rows.is_empty() { return }
-    let text: view str = s.log.rows[p.row].text
+    if s.page.log.rows.is_empty() { return }
+    let text: view str = s.page.log.rows[p.row].text
     if clicks == 2 {
         let a = p.byte
         let b = p.byte
         while a > 0 && text.byte(a - 1) != 32 { a -= 1 }
         while b < text.len() && text.byte(b) != 32 { b += 1 }
-        s.anchor = Pos { row: p.row, byte: a }
-        s.focus = Pos { row: p.row, byte: b }
+        s.page.anchor = Pos { row: p.row, byte: a }
+        s.page.focus = Pos { row: p.row, byte: b }
     } else if clicks >= 3 {
-        s.anchor = Pos { row: p.row, byte: 0 }
-        s.focus = Pos { row: p.row, byte: text.len() }
+        s.page.anchor = Pos { row: p.row, byte: 0 }
+        s.page.focus = Pos { row: p.row, byte: text.len() }
     } else {
-        if !shift { s.anchor = p }
-        s.focus = p
+        if !shift { s.page.anchor = p }
+        s.page.focus = p
     }
 }
 
 fn State.dragged(mut s: State, x: f32, y: f32) {
     if s.drag == .Box {
         let (cx, cy) = s.box_point(x, y)
-        s.composer.drag(cx, cy)
+        s.page.composer.drag(cx, cy)
         s.follow_caret()
     } else if s.drag == .Log {
         let h = s.log_h()
         // Dragging past an edge scrolls.
-        if y < 0.0 { s.scroll_to(s.scroll + y) } else if y > h { s.scroll_to(s.scroll + y - h) }
-        s.focus = s.pos_at(x, y - 6.0)
+        if y < 0.0 { s.scroll_to(s.page.scroll + y) } else if y > h { s.scroll_to(s.page.scroll + y - h) }
+        s.page.focus = s.pos_at(x, y - 6.0)
     }
 }
 
 fn State.released(mut s: State, x: f32, y: f32) {
     let was = s.drag
     s.drag = .None
-    if was != .Log || s.log.rows.is_empty() { return }
-    if s.anchor != s.focus {
+    if was != .Log || s.page.log.rows.is_empty() { return }
+    if s.page.anchor != s.page.focus {
         s.copy_log()
         return
     }
-    if y < 0.0 || y - 6.0 + s.scroll >= s.log.height() { return }
-    match s.log.rows[s.log.row_at(y - 6.0 + s.scroll)].action {
+    if y < 0.0 || y - 6.0 + s.page.scroll >= s.page.log.height() { return }
+    match s.page.log.rows[s.page.log.row_at(y - 6.0 + s.page.scroll)].action {
         .Toggle(i) => s.toggles.push(.Some(i))
         .Media(id) => {
-            let (w, _) = s.log.media_size(id)
-            if s.log.media[id].kind == .Video && x >= s.media_x() && x <= s.media_x() + w { s.wants.media = .Some(id) }
+            let (w, _) = s.page.log.media_size(id)
+            if s.page.log.media[id].kind == .Video && x >= s.media_x() && x <= s.media_x() + w { s.wants.media = .Some(id) }
         }
         _ => {}
     }
 }
 
 fn State.copy_log(mut s: State) {
-    let t = s.log.text_between(s.anchor, s.focus)
+    let t = s.page.log.text_between(s.page.anchor, s.page.focus)
     if !t.is_empty() { s.wants.copy = .Some(move t) }
 }
 
-fn State.answer(mut s: State, yes: bool) { if s.asking is .Some(_) { s.wants.answer = .Some(yes) } }
+fn State.answer(mut s: State, yes: bool) { if s.page.asking is .Some(_) { s.wants.answer = .Some(yes) } }
 
 /// Acts on a key. True means quit.
 fn State.key(mut s: State, key: ui.KeyIn, m: ui.Mods) -> bool {
+    if s.picker is .Some(_) && !(m.cmd && key is .Char { ch } && letter(ch) == "q") { return s.pick_key(key, m) }
     let by_word = m.opt
     let ch = match key { .Char { ch } => letter(ch), _ => "" }
     if !ch.is_empty() && m.cmd {
         match ch {
-            "q" => return s.may_drop_edits()
-            "s" => if s.editing() { s.wants.save_prompt = .Some(s.composer.text.clone()) }
-            "," => s.wants.open_prompt = !s.editing()
-            "a" => s.composer.select_all()
-            "c" => { let t = s.composer.selected(); if t.is_empty() { s.copy_log() } else { s.wants.copy = .Some(move t) } }
-            "x" => { let t = s.composer.selected(); if !t.is_empty() { s.wants.copy = .Some(move t); s.composer.delete(.Left) } }
+            "q" => return s.may_drop_edits() && s.may_quit()
+            "n" => {
+                // In the project being looked at, if there is one.
+                s.wants.acts.push(.NewChat(s.page.project.clone()))
+            }
+            "b" => s.wants.acts.push(.ToggleSide)
+            "s" => if s.editing() { s.wants.save_prompt = .Some(s.page.composer.text.clone()) }
+            "," => if !s.editing() { s.wants.acts.push(.Prompt) }
+            "a" => s.page.composer.select_all()
+            "c" => { let t = s.page.composer.selected(); if t.is_empty() { s.copy_log() } else { s.wants.copy = .Some(move t) } }
+            "x" => { let t = s.page.composer.selected(); if !t.is_empty() { s.wants.copy = .Some(move t); s.page.composer.delete(.Left) } }
             "v" => s.wants.paste = true
-            "z" => if m.shift { s.composer.redo_step() } else { s.composer.undo_step() }
+            "z" => if m.shift { s.page.composer.redo_step() } else { s.page.composer.undo_step() }
             "y" => s.answer(true)
             "t" => s.toggles.push(.None)
             _ => {}
@@ -536,57 +632,74 @@ fn State.key(mut s: State, key: ui.KeyIn, m: ui.Mods) -> bool {
     }
     if !ch.is_empty() && m.ctrl {
         match ch {
-            "a" => s.composer.move_to(.LineStart, m.shift)
-            "e" => s.composer.move_to(.LineEnd, m.shift)
-            "k" => s.composer.delete(.LineEnd)
-            "u" => s.composer.delete(.LineStart)
-            "w" => s.composer.delete(.WordLeft)
+            "a" => s.page.composer.move_to(.LineStart, m.shift)
+            "e" => s.page.composer.move_to(.LineEnd, m.shift)
+            "k" => s.page.composer.delete(.LineEnd)
+            "u" => s.page.composer.delete(.LineStart)
+            "w" => s.page.composer.delete(.WordLeft)
             "t" => s.toggles.push(.None)
             "o" => s.toggle_output = true
-            "c" => s.wants.stop = s.running
+            "c" => s.wants.stop = s.page.running
             _ => {}
         }
+        return false
+    }
+    if m.cmd && m.opt && (key is .Up | .Down) {
+        s.wants.acts.push(.Step(key is .Down))
+        return false
+    }
+    if m.cmd && m.shift && key is .Backspace {
+        s.wants.acts.push(.Delete(""))
         return false
     }
     if s.editing() {
         match key {
             .PageUp | .PageDown => {
-                for _ in 1..s.box_max() { s.composer.move_to(if key is .PageUp { .Up } else { .Down }, m.shift) }
+                for _ in 1..s.box_max() { s.page.composer.move_to(if key is .PageUp { .Up } else { .Down }, m.shift) }
                 return false
             }
-            .Home => { s.composer.move_to(.Start, m.shift); return false }
-            .End => { s.composer.move_to(.End, m.shift); return false }
+            .Home => { s.page.composer.move_to(.Start, m.shift); return false }
+            .End => { s.page.composer.move_to(.End, m.shift); return false }
             _ => {}
         }
     }
     match key {
-        .Enter => if m.shift || m.opt || s.editing() { s.composer.insert("\n") } else { s.send() }
-        .Escape => if s.editing() { s.leave_prompt() } else if s.asking is .Some(_) { s.answer(false) } else if s.running { s.wants.stop = true } else { s.composer.anchor = s.composer.caret }
-        .Backspace => s.composer.delete(if m.cmd { .LineStart } else if by_word { .WordLeft } else { .Left })
-        .Delete => s.composer.delete(if m.cmd { .LineEnd } else if by_word { .WordRight } else { .Right })
-        .Left => s.composer.move_to(if m.cmd { .LineStart } else if by_word { .WordLeft } else { .Left }, m.shift)
-        .Right => s.composer.move_to(if m.cmd { .LineEnd } else if by_word { .WordRight } else { .Right }, m.shift)
+        .Enter => if m.shift || m.opt || s.editing() { s.page.composer.insert("\n") } else { s.send() }
+        .Escape => if s.editing() { s.leave_prompt() } else if s.page.asking is .Some(_) { s.answer(false) } else if s.page.running { s.wants.stop = true } else { s.page.composer.anchor = s.page.composer.caret }
+        .Backspace => s.page.composer.delete(if m.cmd { .LineStart } else if by_word { .WordLeft } else { .Left })
+        .Delete => s.page.composer.delete(if m.cmd { .LineEnd } else if by_word { .WordRight } else { .Right })
+        .Left => s.page.composer.move_to(if m.cmd { .LineStart } else if by_word { .WordLeft } else { .Left }, m.shift)
+        .Right => s.page.composer.move_to(if m.cmd { .LineEnd } else if by_word { .WordRight } else { .Right }, m.shift)
         .Up => {
-            if m.cmd && s.composer.text.is_empty() { s.scroll_to(0.0) } else if m.cmd { s.composer.move_to(.Start, m.shift) } else if m.shift || !s.composer.recall_step(true) { s.composer.move_to(.Up, m.shift) }
+            if m.cmd && s.page.composer.text.is_empty() { s.scroll_to(0.0) } else if m.cmd { s.page.composer.move_to(.Start, m.shift) } else if m.shift || !s.page.composer.recall_step(true) { s.page.composer.move_to(.Up, m.shift) }
         }
         .Down => {
-            if m.cmd && s.composer.text.is_empty() { s.scroll_to(1.0e9) } else if m.cmd { s.composer.move_to(.End, m.shift) } else if m.shift || !s.composer.recall_step(false) { s.composer.move_to(.Down, m.shift) }
+            if m.cmd && s.page.composer.text.is_empty() { s.scroll_to(1.0e9) } else if m.cmd { s.page.composer.move_to(.End, m.shift) } else if m.shift || !s.page.composer.recall_step(false) { s.page.composer.move_to(.Down, m.shift) }
         }
-        .PageUp => s.scroll_to(s.scroll - s.log_h() * 0.9)
-        .PageDown => s.scroll_to(s.scroll + s.log_h() * 0.9)
+        .PageUp => s.scroll_to(s.page.scroll - s.log_h() * 0.9)
+        .PageDown => s.scroll_to(s.page.scroll + s.log_h() * 0.9)
         .Home => s.scroll_to(0.0)
         .End => s.scroll_to(1.0e9)
-        .Space => s.composer.insert(" ")
+        .Space => s.page.composer.insert(" ")
         _ => {}
     }
     false
 }
 
+/// Whether to quit now. With chats still working it says so the first time.
+fn State.may_quit(mut s: State) -> bool {
+    let n = s.busy()
+    if n == 0 || s.quitting { return true }
+    s.quitting = true
+    s.say = .Some("${if n == 1 { "A chat is" } else { "$n chats are" }} still working. ⌘Q again stops ${if n == 1 { "it" } else { "them" }} and quits.")
+    false
+}
+
 /// Whether nothing would be lost. With unsaved edits it says so the first time, and agrees the second.
 fn State.may_drop_edits(mut s: State) -> bool {
-    if !s.editing() || s.composer.text == s.saved_prompt { return true }
-    if s.warned is .Some(t) && t == s.composer.text { return true }
-    s.warned = .Some(s.composer.text.clone())
+    if !s.editing() || s.page.composer.text == s.saved_prompt { return true }
+    if s.warned is .Some(t) && t == s.page.composer.text { return true }
+    s.warned = .Some(s.page.composer.text.clone())
     s.say = .Some("Not saved. ⌘S saves, the same key again discards.")
     false
 }
@@ -597,31 +710,32 @@ fn State.leave_prompt(mut s: State) { if s.may_drop_edits() { s.close_prompt() }
 fn State.close_prompt(mut s: State) {
     let back = std.mem.take(mut s.parked)
     if move back is .Some(c) {
-        c.cols = s.composer.cols
-        s.composer = move c
+        c.cols = s.page.composer.cols
+        s.page.composer = move c
     }
-    s.box_top = 0
+    s.page.box_top = 0
     s.follow_caret()
     s.settle()
 }
 
 fn State.open_prompt(mut s: State, move text: str) {
     if s.editing() { return }
-    let cols = s.composer.cols
+    let cols = s.page.composer.cols
     let editor = Composer { text: text.clone(), cols }
-    s.parked = .Some(std.mem.replace(mut s.composer, move editor))
+    s.parked = .Some(std.mem.replace(mut s.page.composer, move editor))
     s.saved_prompt = move text
     s.warned = .None
-    s.box_top = 0
+    s.page.box_top = 0
     s.settle()
 }
 
 /// Adds a dropped file to the next message.
 fn State.attach(mut s: State, path: str) needs { std.sys.Fs } {
-    for f in s.attached { if f.path == path { return } }
+    for f in s.page.attached { if f.path == path { return } }
     let picture = is_picture(path)
-    if picture && !s.sees { s.say = .Some("${s.model} can't see pictures, so it gets the file's path") }
-    s.attached.push(Attached { path: path.clone(), picture: picture && s.sees })
+    let sees = s.model_row().images
+    if picture && !sees { s.say = .Some("${s.model_row().id} can't see pictures, so it gets the file's path") }
+    s.page.attached.push(Attached { path: path.clone(), picture: picture && sees })
     s.settle()
 }
 
@@ -636,23 +750,21 @@ fn is_picture(path: str) -> bool needs { std.sys.Fs } {
 }
 
 fn State.send(mut s: State) {
-    if s.running { return }
-    let typed = s.composer.take()
-    if typed is .None && s.attached.is_empty() { return }
+    if s.page.running { return }
+    let typed = s.page.composer.take()
+    if typed is .None && s.page.attached.is_empty() { return }
     let text = typed ?? ""
-    s.box_top = 0
-    if text == "/prompt" {
-        s.wants.open_prompt = true
-        return
+    s.page.box_top = 0
+    for c in commands().items {
+        if c.label == text {
+            s.wants.acts.push(c.act.clone())
+            return
+        }
     }
-    if text == "/permission" {
-        s.wants.jobs.push(.Full(!s.full))
-        return
-    }
-    s.stick = true
+    s.page.stick = true
     let pictures: Vec<str> = []
     let files = ""
-    for f in std.mem.take(mut s.attached) { if f.picture { pictures.push(f.path.clone()) } else { files.push("\n- ${f.path}") } }
+    for f in std.mem.take(mut s.page.attached) { if f.picture { pictures.push(f.path.clone()) } else { files.push("\n- ${f.path}") } }
     if !files.is_empty() { text.push("${if text.is_empty() { "" } else { "\n\n" }}Attached files:$files") }
-    s.sending = .Some(Outgoing { text, pictures })
+    s.page.sending = .Some(Outgoing { text, pictures })
 }

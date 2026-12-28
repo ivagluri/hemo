@@ -1,0 +1,414 @@
+/// What the commands, the chat list and the picker do.
+namespace app
+
+// Pages.
+
+/// A blank chat, with the last model used.
+fn State.fresh(mut s: State, project: str) -> Page {
+    let key = s.next_key
+    s.next_key += 1
+    let folder = match s.shelf.project(project) { .Some(i) => s.shelf.choices.projects[i].folder.clone(), .None => s.start_folder.clone() }
+    Page { key, project: project.clone(), folder, model: s.shelf.choices.model.clone(), effort: s.shelf.choices.effort.clone() }
+}
+
+/// Whether anything would be lost by forgetting the page. The rest is in the chat's log.
+fn Page.holds(p: Page) -> bool { p.running || !p.composer.text.is_empty() || !p.attached.is_empty() }
+
+/// Puts a page on screen and sets the current one aside.
+fn State.show(mut s: State, move p: Page) needs { std.sys.Fs } {
+    let old = std.mem.replace(mut s.page, move p)
+    if old.holds() { s.away.push(move old) }
+    s.page.unseen = false
+    s.images_stale = true
+    s.hover = .None
+    s.anchor_reset()
+    // Text that came while it was away has not been laid out.
+    s.resize(s.win_w, s.view_h)
+    s.page.log.lay(0)
+    s.settle()
+}
+
+fn State.anchor_reset(mut s: State) {
+    s.page.anchor = Pos {}
+    s.page.focus = Pos {}
+    s.drag = .None
+}
+
+fn State.take_away(mut s: State, at: u64) -> Option<Page> {
+    let p: Option<Page> = try s.away.remove(at)
+    move p
+}
+
+/// Reads a saved chat into a page.
+fn State.load_page(mut s: State, root: str, id: str) -> Option<Page> needs { std.sys.Fs } {
+    let read: Option<hemo.Chat> = try hemo.Chat.open_quiet(root, id)
+    let .Some(c) = read else { return .None }
+    if c.events.is_empty() { return .None }
+    let p = s.fresh("")
+    p.id = id.clone()
+    p.chat_dir = c.dir.clone()
+    p.folder = c.folder()
+    p.log.folder = c.folder()
+    p.full = c.is_full_access()
+    p.title = "New chat"
+    if s.shelf.find(id) is .Some(i) {
+        let card: view Card = s.shelf.chats[i]
+        p.title = card.title.clone()
+        p.project = card.project.clone()
+        if !card.model.is_empty() {
+            p.model = card.model.clone()
+            p.effort = card.effort.clone()
+        }
+    }
+    for e in c.events {
+        if e.prompt_tokens > 0 {
+            p.prompt = e.prompt_tokens
+            p.completion = e.completion_tokens
+        }
+    }
+    p.log.blocks = blocks_of(c)
+    for b in mut p.log.blocks {
+        // Nothing is running in a chat that has only been opened.
+        if b.running {
+            b.running = false
+            b.failed = true
+            b.text = "Interrupted: the app stopped before this finished."
+        }
+    }
+    .Some(move p)
+}
+
+fn State.open_chat(mut s: State, root: str, id: str) needs { std.sys.Fs } {
+    if s.page.id == id || !s.may_drop_edits() { return }
+    if s.editing() { s.close_prompt() }
+    for i in 0..s.away.len() {
+        if s.away[i].id == id {
+            if s.take_away(i) is .Some(p) { s.show(p) }
+            return
+        }
+    }
+    match s.load_page(root, id) { .Some(p) => s.show(p), .None => s.say = .Some("Could not read that chat") }
+}
+
+fn State.new_chat(mut s: State, project: str) needs { std.sys.Fs } {
+    if !s.may_drop_edits() { return }
+    if s.editing() { s.close_prompt() }
+    let blank = s.fresh(project)
+    if s.page.id.is_empty() && !s.page.running {
+        // Already a new chat. Keep what was typed, and only change where it goes.
+        s.page.project = project.clone()
+        s.page.folder = blank.folder.clone()
+        return
+    }
+    for i in 0..s.away.len() {
+        if s.away[i].id.is_empty() && !s.away[i].running && s.away[i].project == project {
+            if s.take_away(i) is .Some(p) { s.show(p) }
+            return
+        }
+    }
+    s.show(move blank)
+}
+
+// Keeping records.
+
+fn State.keep_card(mut s: State, card: Card) needs { std.sys.Fs } {
+    let saved = try s.shelf.save(card)
+    if saved is .Err(e) { s.say = .Some("Could not save the chat list: ${e.kind}") }
+}
+
+fn State.keep_choices(mut s: State) needs { std.sys.Fs } {
+    let saved = try s.shelf.save_choices()
+    if saved is .Err(e) { s.say = .Some("Could not save that: ${e.kind}") }
+}
+
+fn State.card(s: State, id: str) -> Option<Card> { match s.shelf.find(id) { .Some(i) => .Some(s.shelf.chats[i].clone()), .None => .None } }
+
+/// Runs `change` on the page of a chat, on screen or not.
+fn State.each_page(mut s: State, id: str, change: (mut Page) -> ()) {
+    if s.page.id == id { change(mut s.page) }
+    for p in mut s.away { if p.id == id { change(mut p) } }
+}
+
+// Acts.
+
+/// What acts need besides the window's state.
+struct Reach { root: str, scripted: bool, pick: str }
+
+fn State.act(mut s: State, move a: Act, reach: Reach, flags: Vec<std.sync.Atomic<u64>>) needs { std.sys.Fs, std.sys.Clock, Shim } {
+    // Without an id, an act is about the chat on screen.
+    let here = s.page.id.clone()
+    match move a {
+        .NewChat(project) => s.new_chat(project)
+        .Open(id) => s.open_chat(reach.root, id)
+        .Step(down) => {
+            let ids: Vec<str> = []
+            for r in s.shelf.rows() { if r.kind == .Chat { ids.push(s.shelf.chats[r.at].id.clone()) } }
+            if ids.is_empty() { return }
+            let to: u64 = if down { 0 } else { ids.len() - 1 }
+            for i in 0..ids.len() { if ids[i] == here { to = if down { (i + 1) % ids.len() } else { (i + ids.len() - 1) % ids.len() } } }
+            s.open_chat(reach.root, ids[to])
+        }
+        .PickModel => {
+            let p = Picker { title: "Model" }
+            for row in s.settings.provider {
+                for m in row.model {
+                    let name = "${row.name}/${m.id}"
+                    if name == s.page.model { p.at = p.items.len() }
+                    p.items.push(Item { label: m.id.clone(), detail: "${row.name}${if m.context > 0 { ", ${short_count(m.context)} context" } else { "" }}${if m.images { ", sees pictures" } else { "" }}", act: .SetModel(name) })
+                }
+            }
+            s.picker = .Some(move p)
+        }
+        .SetModel(name) => {
+            s.page.model = name.clone()
+            s.shelf.choices.model = move name
+            s.model_changed()
+        }
+        .PickEffort => {
+            let p = Picker { title: "Thinking" }
+            for (label, detail, value) in [("default", "Whatever the server does by itself", ""), ("low", "", "low"), ("medium", "", "medium"), ("high", "", "high")] {
+                if value == s.page.effort { p.at = p.items.len() }
+                p.items.push(Item { label: label.clone(), detail: detail.clone(), act: .SetEffort(value.clone()) })
+            }
+            s.picker = .Some(move p)
+        }
+        .SetEffort(level) => {
+            s.page.effort = level.clone()
+            s.shelf.choices.effort = move level
+            s.model_changed()
+        }
+        .ChatMenu(id) => {
+            let .Some(c) = s.card(id) else { return }
+            let p = Picker { title: cut(c.title, 50) }
+            p.items.push(Item { label: "Open", act: .Open(id.clone()) })
+            p.items.push(Item { label: "Rename", act: .AskChatName(id.clone()) })
+            p.items.push(Item { label: "Move to a project", act: .PickProject(id.clone()) })
+            p.items.push(Item { label: "Move to the Trash", detail: if c.own_folder.is_empty() { "Its folder stays" } else { "With its folder in ~/Hemo" }, act: .Delete(id.clone()) })
+            s.picker = .Some(move p)
+        }
+        .AskChatName(id) => {
+            let at = if id.is_empty() { here } else { id }
+            match s.card(at) {
+                .Some(c) => s.picker = .Some(Picker { title: "Rename chat", naming: true, text: c.title.clone(), items: [Item { label: "", act: .NameChat { id: at, name: "" } }] })
+                .None => s.say = .Some("Send a message first, then name the chat")
+            }
+        }
+        .NameChat { id, name } => {
+            let .Some(c) = s.card(id) else { return }
+            c.title = name.clone()
+            c.named = true
+            s.keep_card(c)
+            s.each_page(id) { mut p => p.title = name.clone() }
+        }
+        .PickProject(id) => {
+            let at = if id.is_empty() { here } else { id }
+            if s.shelf.choices.projects.is_empty() {
+                s.say = .Some("There are no projects yet. /project adds one.")
+                return
+            }
+            let p = Picker { title: "Move to" }
+            for x in s.shelf.choices.projects { p.items.push(Item { label: x.name.clone(), detail: s.short_path(x.folder), act: .MoveChat { id: at.clone(), project: x.id.clone() } }) }
+            p.items.push(Item { label: "No project", act: .MoveChat { id: at, project: "" } })
+            s.picker = .Some(move p)
+        }
+        .MoveChat { id, project } => s.move_chat(reach.root, id, project)
+        .Delete(id) => {
+            let at = if id.is_empty() { here } else { id }
+            s.delete(at, reach, flags)
+        }
+        .AddProject => {
+            let folder = if reach.scripted { reach.pick.clone() } else { pick_folder() }
+            if !folder.is_empty() { s.add_project(folder) }
+        }
+        .ProjectMenu(id) => {
+            let .Some(i) = s.shelf.project(id) else { return }
+            let p = Picker { title: cut(s.shelf.choices.projects[i].name, 50) }
+            p.items.push(Item { label: "New chat", act: .NewChat(id.clone()) })
+            p.items.push(Item { label: "Rename", act: .AskProjectName(id.clone()) })
+            if i > 0 { p.items.push(Item { label: "Move up", act: .ShiftProject { id: id.clone(), up: true } }) }
+            if i + 1 < s.shelf.choices.projects.len() { p.items.push(Item { label: "Move down", act: .ShiftProject { id: id.clone(), up: false } }) }
+            p.items.push(Item { label: "Remove from Hemo", detail: "Keeps the folder and its chats", act: .RemoveProject(id.clone()) })
+            s.picker = .Some(move p)
+        }
+        .AskProjectName(id) => {
+            let .Some(i) = s.shelf.project(id) else { return }
+            s.picker = .Some(Picker { title: "Rename project", naming: true, text: s.shelf.choices.projects[i].name.clone(), items: [Item { label: "", act: .NameProject { id: id.clone(), name: "" } }] })
+        }
+        .NameProject { id, name } => if s.shelf.project(id) is .Some(i) {
+            s.shelf.choices.projects[i].name = name.clone()
+            s.keep_choices()
+        }
+        .ShiftProject { id, up } => if s.shelf.project(id) is .Some(i) {
+            let j = if up && i > 0 { i - 1 } else if !up && i + 1 < s.shelf.choices.projects.len() { i + 1 } else { i }
+            let a1 = s.shelf.choices.projects[i].clone()
+            let b1 = s.shelf.choices.projects[j].clone()
+            s.shelf.choices.projects[i] = b1
+            s.shelf.choices.projects[j] = a1
+            s.keep_choices()
+        }
+        .FoldProject(id) => if s.shelf.project(id) is .Some(i) {
+            s.shelf.choices.projects[i].closed = !s.shelf.choices.projects[i].closed
+            s.keep_choices()
+        }
+        .RemoveProject(id) => if s.shelf.project(id) is .Some(i) {
+            let gone: Option<Project> = try s.shelf.choices.projects.remove(i)
+            if gone is .Some(p) { s.say = .Some("Removed ${p.name}. Its folder and chats are untouched.") }
+            s.keep_choices()
+        }
+        .ToggleSide => {
+            s.shelf.choices.side = !s.shelf.choices.side
+            s.keep_choices()
+            s.resize(s.win_w, s.view_h)
+        }
+        .Permission => s.switch_access(reach.root)
+        .Prompt => {
+            if s.page.running { s.say = .Some("Wait for the reply, or stop it, to edit the prompt") } else {
+                match try read_prompt(s.home) { .Ok(t) => s.open_prompt(move t), .Err(e) => s.say = .Some(e.why) }
+            }
+        }
+    }
+}
+
+fn State.model_changed(mut s: State) needs { std.sys.Fs } {
+    s.keep_choices()
+    if s.card(s.page.id) is .Some(c) {
+        c.model = s.page.model.clone()
+        c.effort = s.page.effort.clone()
+        s.keep_card(c)
+    }
+}
+
+/// `path` with the home folder shortened.
+fn State.short_path(s: State, path: str) -> str {
+    if !s.home.is_empty() && path.starts_with("${s.home}/") { "~${path[s.home.len()..path.len()]}" } else { path.clone() }
+}
+
+fn State.switch_access(mut s: State, root: str) needs { std.sys.Fs, std.sys.Clock } {
+    if s.page.running {
+        s.say = .Some("Wait for the reply, or stop it, to change that")
+        return
+    }
+    let on = !s.page.full
+    if !s.page.id.is_empty() && !log_event(root, s.page.id, hemo.Event { kind: "mode", text: if on { "full" } else { "sandboxed" } }) {
+        s.say = .Some("Could not save the change")
+        return
+    }
+    s.page.full = on
+}
+
+/// Adds one event to a chat that is not running.
+fn log_event(root: str, id: str, move e: hemo.Event) -> bool needs { std.sys.Fs, std.sys.Clock } {
+    let read: Option<hemo.Chat> = try hemo.Chat.open(root, id)
+    let .Some(c) = read else { return false }
+    let saved = try c.append(move e)
+    saved is .Ok(_)
+}
+
+/// Moves a chat into a project, where it then works, or out of one, back to its own folder.
+fn State.move_chat(mut s: State, root: str, id: str, project: str) needs { std.sys.Fs, std.sys.Clock } {
+    let to = match s.shelf.project(project) { .Some(i) => s.shelf.choices.projects[i].folder.clone(), .None => "" }
+    if id.is_empty() {
+        s.page.project = project.clone()
+        s.page.folder = if to.is_empty() { s.start_folder.clone() } else { to }
+        return
+    }
+    let busy = s.page.id == id && s.page.running
+    for p in s.away { if p.id == id && p.running { busy = true } }
+    if busy {
+        s.say = .Some("Wait for the reply, or stop it, to move the chat")
+        return
+    }
+    let .Some(c) = s.card(id) else { return }
+    let folder = if !to.is_empty() { to } else if !c.own_folder.is_empty() { c.own_folder.clone() } else { c.folder.clone() }
+    if folder != c.folder && !log_event(root, id, hemo.Event { kind: "folder", folder: folder.clone() }) {
+        s.say = .Some("Could not move the chat")
+        return
+    }
+    c.folder = folder.clone()
+    c.project = project.clone()
+    s.keep_card(c)
+    s.each_page(id) { mut p =>
+        p.folder = folder.clone()
+        p.log.folder = folder.clone()
+        p.project = project.clone()
+    }
+}
+
+fn State.add_project(mut s: State, folder: str) needs { std.sys.Fs, std.sys.Clock } {
+    for p in s.shelf.choices.projects.clone() {
+        if p.folder == folder {
+            s.new_chat(p.id)
+            return
+        }
+    }
+    let id = "p${std.sys.Clock.wall().ns}"
+    s.shelf.choices.projects.push(Project { id: id.clone(), name: file_name(folder), folder: folder.clone() })
+    s.keep_choices()
+    s.new_chat(id)
+}
+
+fn pick_folder() -> str needs { Shim } {
+    let buf: Vec<u8> = Vec.filled(4096, 0)
+    let n = Shim.pick_folder(mut buf.items.slice_mut(0, 4096)).to_u64()
+    std.text.from_utf8(buf.slice(0, n)) catch { std.Malformed { .. } => "" }
+}
+
+/// Moves a chat to the Trash. One that is working is stopped first, and goes when it has ended.
+fn State.delete(mut s: State, id: str, reach: Reach, flags: Vec<std.sync.Atomic<u64>>) needs { std.sys.Fs, Shim } {
+    if id.is_empty() {
+        if s.page.running { s.say = .Some("Stop the reply first") } else {
+            let blank = s.fresh(s.page.project)
+            s.page = move blank
+            s.resize(s.win_w, s.view_h)
+        }
+        return
+    }
+    let running = false
+    for p in mut s.away {
+        if p.id == id && p.running {
+            p.doomed = true
+            running = true
+            let _ = flags[p.flag].fetch_or(STOP, .AcqRel)
+        }
+    }
+    if s.page.id == id && s.page.running {
+        s.page.doomed = true
+        running = true
+        let _ = flags[s.page.flag].fetch_or(STOP, .AcqRel)
+        let blank = s.fresh("")
+        s.show(move blank)
+    }
+    if running { s.say = .Some("Stopping it, then moving it to the Trash") } else { s.trash(id, reach) }
+}
+
+fn State.trash(mut s: State, id: str, reach: Reach) needs { std.sys.Fs, Shim } {
+    for path in s.shelf.belongings(id) {
+        let there = std.sys.Fs.exists(path) catch { std.sys.IoError { .. } => true }
+        if there && !to_trash(path, s.shelf.data, reach.scripted) {
+            s.say = .Some("Could not move ${s.short_path(path)} to the Trash")
+            return
+        }
+    }
+    if s.shelf.find(id) is .Some(i) { let _: Option<Card> = try s.shelf.chats.remove(i) }
+    for i in 0..s.away.len() {
+        if s.away[i].id == id {
+            let _ = s.take_away(i)
+            break
+        }
+    }
+    if s.page.id == id {
+        s.page.composer.text = ""
+        s.page.attached.clear()
+        let blank = s.fresh("")
+        s.show(move blank)
+    }
+    s.say = .Some("Moved to the Trash")
+}
+
+/// A scripted run must not fill the person's own Trash.
+fn to_trash(path: str, data: str, scripted: bool) -> bool needs { std.sys.Fs, Shim } {
+    if !scripted { return Shim.trash(path) == 1 }
+    let made = try std.sys.Fs.make_dir_all("$data/trash")
+    let moved = try std.sys.Fs.rename(path, "$data/trash/${file_name(path)}")
+    made is .Ok(_) && moved is .Ok(_)
+}

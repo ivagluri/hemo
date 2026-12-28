@@ -53,7 +53,13 @@ class H(BaseHTTPRequestHandler):
         self.send_header("Transfer-Encoding", "chunked")
         self.end_headers()
         try:
-            if ask == "wait":
+            if ask.startswith("Write a title"):
+                first = ask.split("Message:\n")[1].split("\n")[0]
+                self.event({"content": f'"**About {first[:20]}.**"'}, "stop")
+            elif ask.startswith("say "):
+                time.sleep(3)
+                self.event({"content": f"said {ask[4:]}"}, "stop")
+            elif ask == "wait":
                 time.sleep(20)
             elif ask == "slow":
                 for i in range(200):

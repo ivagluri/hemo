@@ -109,10 +109,19 @@ fn is_circling(recent: Vec<str>) -> bool {
 /// Asks the model for a short title. `asked` and `answered` are the chat's first message and reply.
 pub fn make_title(s: Setup, asked: str, answered: str) -> str needs { http.Client, Front } fails { ModelError } {
     let task = "Write a title of 2 to 6 words for this chat, in the language of the message. Answer with the title only.\n\nMessage:\n${start_of(asked)}\n\nReply:\n${start_of(answered)}"
-    let body = "{\"model\":${q(s.model.id)},\"stream\":true${if s.effort.is_empty() { "" } else { ",\"reasoning_effort\":${q(s.effort)}" }},\"messages\":[{\"role\":\"user\",\"content\":${q(task)}}]}"
+    // Thinking can take a thousand words to name a chat, so ask for none. A server that refuses a setting
+    // it doesn't know is asked again with only the standard ones.
     let r = Reply {}
-    stream(s, body, mut r)?
+    let first = try stream(s, title_body(s.model.id, task, ",\"reasoning_effort\":\"low\",\"chat_template_kwargs\":{\"enable_thinking\":false}"), mut r)
+    if first is .Err(_) {
+        r = Reply {}
+        stream(s, title_body(s.model.id, task, ""), mut r)?
+    }
     clean_title(r.text)
+}
+
+fn title_body(model: str, task: str, extra: str) -> str {
+    "{\"model\":${q(model)},\"stream\":true,\"max_tokens\":400$extra,\"messages\":[{\"role\":\"user\",\"content\":${q(task)}}]}"
 }
 
 fn start_of(text: str) -> str { text[0..text.floor_char_boundary(std.num.min(text.len(), 1500))].clone() }
