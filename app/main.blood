@@ -524,7 +524,7 @@ fn draw_status(s: State, mut v: ui.View<Msg>) {
     let warn = v.style(small(.Warn))
     v.col("status", ui.Box { h: .Fixed(STATUS_H), gap: 2.0, pad: ui.Insets.xy(PAD, 5.0) }) { mut v =>
         v.row("one", ui.Box { gap: 12.0 }) { mut v =>
-            let place = if s.editing() { s.short_path(hemo.prompt_path(s.shelf.data)) } else if s.page.folder.is_empty() { if s.page.private { "A temporary folder" } else { "A new folder in ${s.short_path(s.shelf.data)}" } } else if !s.home.is_empty() && s.page.folder.starts_with("${s.home}/") { "~${s.page.folder[s.home.len()..s.page.folder.len()]}" } else { s.page.folder.clone() }
+            let place = if s.editing() { s.short_path(hemo.prompt_path(s.shelf.data)) } else if s.page.folder.is_empty() { if s.page.private { "A temporary folder" } else { "A new folder in ${s.short_path(hemo.chats_dir(s.shelf.data))}" } } else if !s.home.is_empty() && s.page.folder.starts_with("${s.home}/") { "~${s.page.folder[s.home.len()..s.page.folder.len()]}" } else { s.page.folder.clone() }
             // On one line, or it would push the row below out of sight. A notice comes first.
             let cols = ((s.view_w - PAD * 2.0) / (s.char_w * 11.5 / PT)).to_u64()
             let taken = if s.notice.is_empty() { 3 } else { text_cols(s.notice) + 5 }

@@ -21,7 +21,7 @@ try:
     rows = d["end"][1]
     assert "None|── Compacted: 2 earlier messages summarized, " in rows and "User|run seq 1 5000" in rows and "Tool|5000" in rows and "SUMMARY of" not in rows.split("reply to")[0], rows
     assert "Thinking|SUMMARY of 1 messages" in d["open"][1] and "What mattered" not in d["open"][1], d["open"][1]
-    chat = [x for x in os.listdir(T + "/data") if "seq-1-5000" in x][0]
+    chat = [x for x in os.listdir(T + "/data/chats") if "seq-1-5000" in x][0]
     e = play([dump("again")], "--resume", chat)
     assert e["again"][1].strip() == rows.strip(), e["again"][1]
 
@@ -41,7 +41,7 @@ try:
     d = play(["type ponder", "key enter", "wait", "type hello", "key enter", "wait", dump("left"), f"shot {SHOTS}/k6-left-out.png", "type more", "key enter", "wait", dump("more"), "find thinking left out", "sleep 50", dump("why")], *WORK)
     assert "of earlier thinking left out ──" in d["left"][1] and d["left"][1].index("left out") < d["left"][1].index("User|hello") and d["more"][1].count("left out") == 1, d["more"][1]
     assert "no longer gets its own thinking" in d["why"][1] and "Hmm." not in str(asked()[-1]), d["why"][1]
-    chat = max((x for x in os.listdir(T + "/data") if os.path.exists(f"{T}/data/{x}/chat.jsonl")), key=lambda x: os.path.getmtime(f"{T}/data/{x}/chat.jsonl"))
+    chat = max((x for x in os.listdir(T + "/data/chats") if os.path.exists(f"{T}/data/chats/{x}/chat.jsonl")), key=lambda x: os.path.getmtime(f"{T}/data/chats/{x}/chat.jsonl"))
     e = play([dump("again")], "--resume", chat)
     assert e["again"][1].strip() == d["more"][1].strip(), e["again"][1]
 

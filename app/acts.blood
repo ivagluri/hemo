@@ -41,7 +41,7 @@ fn State.take_away(mut s: State, at: u64) -> Option<Page> {
 
 /// Reads a saved chat into a page.
 fn State.load_page(mut s: State, root: str, id: str) -> Option<Page> needs { std.sys.Fs } {
-    let read: Option<hemo.Chat> = try hemo.Chat.open_quiet(root, id)
+    let read: Option<hemo.Chat> = try hemo.Chat.open_quiet(hemo.chats_dir(root), id)
     let .Some(c) = read else { return .None }
     if c.events.is_empty() { return .None }
     let p = s.fresh("")
@@ -443,7 +443,7 @@ fn State.log_event(mut s: State, root: str, id: str, move e: hemo.Event) -> bool
         for p in mut s.away { if p.id == id { return p.keep(move e) } }
         return false
     }
-    let read: Option<hemo.Chat> = try hemo.Chat.open(root, id, hemo.load_prompts(root) catch { hemo.BadSettings { .. } => hemo.Prompts {} })
+    let read: Option<hemo.Chat> = try hemo.Chat.open(hemo.chats_dir(root), id, hemo.load_prompts(root) catch { hemo.BadSettings { .. } => hemo.Prompts {} })
     let .Some(c) = read else { return false }
     let saved = try c.append(move e)
     saved is .Ok(_)

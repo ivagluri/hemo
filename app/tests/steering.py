@@ -31,7 +31,7 @@ try:
     live = bands(d["end"][1], "User", "Tool", "Failed")
     assert [r for r in live if r.startswith("User")] == ["User|run sleep 2; echo first", "User|hello", "User|queued one", "User|queued two"], live
     assert live.index("Tool|first") < live.index("User|hello"), live
-    chat = [x for x in os.listdir(T + "/data") if "sleep-2" in x][0]
+    chat = [x for x in os.listdir(T + "/data/chats") if "sleep-2" in x][0]
     e = play([dump("again")], "--resume", chat)
     assert bands(e["again"][1], "User", "Tool", "Failed") == live, e["again"][1]
 

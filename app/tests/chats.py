@@ -12,9 +12,9 @@ def rows(d, name):
 
 def cards():
     out = {}
-    for id in os.listdir(T + "/data"):
-        if os.path.exists(f"{T}/data/{id}/chat.jsonl"):
-            with open(f"{T}/data/{id}/card.json") as f:
+    for id in os.listdir(T + "/data/chats"):
+        if os.path.exists(f"{T}/data/chats/{id}/chat.jsonl"):
+            with open(f"{T}/data/chats/{id}/card.json") as f:
                 out[json.load(f)["title"]] = id
     return out
 
@@ -83,7 +83,7 @@ try:
     assert d["made"][0]["folder"] == code and rows(d, "made")[1] == "work" and d["made"][0]["model"] == "fake/m"
     assert f"Tool|{code}" in d["in"][1] and rows(d, "in")[1:3] == ["work", ">About run pwd"], rows(d, "in")
     assert "work" in d["where"][0]["picker"] and f"Tool|{code}" in d["moved"][1] and rows(d, "moved")[2] == ">About say hi 4", rows(d, "moved")
-    assert "/data/20" in d["out"][0]["folder"] and "say-hi-4" in d["out"][1].split("run pwd")[-2], d["out"][1]
+    assert "/data/chats/20" in d["out"][0]["folder"] and "say-hi-4" in d["out"][1].split("run pwd")[-2], d["out"][1]
     # The menu macOS would show: submenus in brackets, the current choice starred.
     assert not MAC or d["menu"][0]["mac"] == "Open|Rename|Move to[work][-][No Project*]|Show in Finder|-|Move to Trash|", d["menu"][0]["mac"]
     assert not MAC or d["pmenu"][0]["mac"] == "New Chat|Rename|Move Up~|Move Down~|Show in Finder|-|Remove from Hemo|", d["pmenu"][0]["mac"]
@@ -99,9 +99,9 @@ try:
 
     # What a chat makes is beside its record. One in a project has only the record.
     ids = cards()
-    assert sorted(os.listdir(f"{T}/data/{ids['Renamed']}")) == ["card.json", "chat.jsonl", "made"]
-    assert sorted(os.listdir(f"{T}/data/{ids['About run pwd']}")) == ["card.json", "chat.jsonl"] and not os.path.exists(T + "/home/Hemo")
-    d = play(["sidemenu About run pwd", "sleep 50", dump("m"), f"pick {T}/data/{ids['Renamed']}", "side Add project", "sleep 100", "side Renamed", "sleep 50", "key backspace cmd shift", "sleep 100", dump("held"),
+    assert sorted(os.listdir(f"{T}/data/chats/{ids['Renamed']}")) == ["card.json", "chat.jsonl", "made"]
+    assert sorted(os.listdir(f"{T}/data/chats/{ids['About run pwd']}")) == ["card.json", "chat.jsonl"] and not os.path.exists(T + "/home/Hemo")
+    d = play(["sidemenu About run pwd", "sleep 50", dump("m"), f"pick {T}/data/chats/{ids['Renamed']}", "side Add project", "sleep 100", "side Renamed", "sleep 50", "key backspace cmd shift", "sleep 100", dump("held"),
               f"sidemenu {ids['Renamed']}", "sleep 50", "choose Remove from Hemo", "sleep 50"])
     assert f".Show in {FINDER} / 0.Show Project in {FINDER} / " in d["m"][0]["popup"] and "Remove the project first" in d["held"][0]["notice"] and "Renamed" in "".join(rows(d, "held")), d["held"][0]
 
@@ -116,7 +116,7 @@ try:
     assert not any("hi 5" in r for r in rows(d, "running")), rows(d, "running")
     assert len(os.listdir(T + "/data/trash")) == 3, os.listdir(T + "/data/trash")
     for name in ("Renamed", "About run pwd", "About say hi 5"):
-        assert not os.path.exists(f"{T}/data/{ids[name]}") and os.path.exists(f"{T}/data/trash/{ids[name]}/chat.jsonl")
+        assert not os.path.exists(f"{T}/data/chats/{ids[name]}") and os.path.exists(f"{T}/data/trash/{ids[name]}/chat.jsonl")
 
     # The button in the title strip hides the chat list and brings it back, and typing goes on. Clicks count from the chat's left edge.
     button = 90 if MAC else 24
@@ -129,7 +129,7 @@ try:
     # Quitting with a chat at work asks once.
     d = play(["type slow", "key enter", "sleep 300", "key q cmd", "sleep 50", dump("asked"), "key b cmd", "sleep 50", f"shot {SHOTS}/f-noside.png", "key q cmd"])
     assert "still working" in d["asked"][0]["notice"], d["asked"][0]
-    logs = [open(f"{T}/data/{x}/chat.jsonl").read() for x in cards().values()]
+    logs = [open(f"{T}/data/chats/{x}/chat.jsonl").read() for x in cards().values()]
     assert sum('"finish":"stopped"' in x for x in logs) == 1, "quitting must stop the reply and keep what came"
     print("ok: chats")
 finally:

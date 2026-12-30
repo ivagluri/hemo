@@ -78,10 +78,10 @@ try:
     l = log()
     assert len({p for p, _ in l}) == 1 and [x for _, x in l if x.startswith("start")] == [f"start {T}/work secret="] and l[-1][1] == "end" and not alive(), l
     assert any("answer" in x and "-32601" in x for _, x in l), l
-    chat = max((x for x in os.listdir(T + "/data") if os.path.exists(f"{T}/data/{x}/chat.jsonl")), key=lambda x: os.path.getmtime(f"{T}/data/{x}/chat.jsonl"))
+    chat = max((x for x in os.listdir(T + "/data/chats") if os.path.exists(f"{T}/data/chats/{x}/chat.jsonl")), key=lambda x: os.path.getmtime(f"{T}/data/chats/{x}/chat.jsonl"))
     e = play([dump("again")], "--resume", chat)
     assert e["again"][1].strip() == d["two"][1].strip(), e["again"][1]
-    assert not os.path.exists(f"{T}/data/{chat}/command-output"), os.listdir(f"{T}/data/{chat}")
+    assert not os.path.exists(f"{T}/data/chats/{chat}/command-output"), os.listdir(f"{T}/data/chats/{chat}")
 
     # A crash is reported once and the next call starts the server again. A new permission also does.
     os.remove(LOG)

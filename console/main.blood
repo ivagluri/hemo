@@ -169,7 +169,7 @@ fn go(args: Vec<str>) -> u8
     let o = parse(args)?
     let home = std.sys.Env.var("HOME") ?? "/"
     let data = hemo.data_dir(home)
-    let root = data.clone()
+    let root = hemo.chats_dir(data)
     std.sys.Fs.make_dir_all(root)?
 
     if o.chats {

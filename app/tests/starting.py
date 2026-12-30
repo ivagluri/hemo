@@ -43,7 +43,7 @@ try:
     start_with(f"echo x >> {T}/runs; echo the card is busy; exit 3")
     d = play(["type hello", "key enter", "wait", dump("failed"), f"shot {SHOTS}/b2-failed.png"], *WORK)
     assert runs() == 1 and "the card is busy" in d["failed"][1] and "start command failed" in d["failed"][1] and d["failed"][0]["running"] == "false", d["failed"]
-    chat = [x for x in os.listdir(T + "/data") if "hello" in x][0]
+    chat = [x for x in os.listdir(T + "/data/chats") if "hello" in x][0]
     e = play([dump("again")], "--resume", chat)
     assert bands(e["again"][1]) == bands(d["failed"][1]), (e["again"][1], d["failed"][1])
 
@@ -67,7 +67,7 @@ try:
 
     # Compacting by hand starts it too.
     end_late()
-    chat = [x for x in os.listdir(T + "/data") if "say-one" in x][0]
+    chat = [x for x in os.listdir(T + "/data/chats") if "say-one" in x][0]
     play(["type say four", "key enter", "wait"], "--resume", chat)
     assert runs() == 2, runs()
     end_late()

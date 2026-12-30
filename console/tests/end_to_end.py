@@ -24,7 +24,7 @@ def run(*args, text=""):
 
 
 def last_log():
-    d = T + "/home/"
+    d = T + "/home/chats/"
     logs = [d + x + "/chat.jsonl" for x in os.listdir(d) if os.path.exists(d + x + "/chat.jsonl")]
     with open(max(logs, key=os.path.getmtime)) as f:
         return [json.loads(x) for x in f]

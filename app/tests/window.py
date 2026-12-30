@@ -13,7 +13,7 @@ try:
     f, rows = d["a"]
     assert "User|show " in rows and "None|Thinking…" in rows and "how everything looks" not in rows, rows
     assert "None|Folder overview" in rows and "Code|def total(sizes):" in rows and "```" not in rows, rows
-    assert f["stick"] == "true" and f["folder"].startswith(T + "/data/20") and sorted(os.listdir(f["folder"])) == ["card.json", "chat.jsonl"], f
+    assert f["stick"] == "true" and f["folder"].startswith(T + "/data/chats/20") and sorted(os.listdir(f["folder"])) == ["card.json", "chat.jsonl"], f
     f, rows = d["b"]
     assert "Thinking|how everything looks." in rows and f["stick"] == "false", (f, rows)
 
@@ -45,7 +45,7 @@ try:
     assert "gave no PATH" in e["none"][0]["notice"] and "Tool|still works" in e["path"][1], e["none"][0]
 
     # The same chat, opened again, looks the same.
-    chat = [x for x in os.listdir(T + "/data") if "run-seq" in x][0]
+    chat = [x for x in os.listdir(T + "/data/chats") if "run-seq" in x][0]
     d2 = play([dump("again")], "--resume", chat)
     want = [r for r in d["stopped"][1].split("\n") if r.startswith(("User", "Tool", "Failed"))]
     got = [r for r in d2["again"][1].split("\n") if r.startswith(("User", "Tool", "Failed"))]
@@ -139,7 +139,7 @@ try:
     # Opened, it holds exactly what was sent, and the switches for thinking and output leave it alone.
     for x in (d["open"][1], d["still"][1]):
         assert "Thinking|Root rules." in x and "Thinking|Package rules." in x and "Thinking|Date: " in x, x
-    chat = [x for x in os.listdir(T + "/data") if os.path.exists(f"{T}/data/{x}/chat.jsonl") and "Root rules." in open(f"{T}/data/{x}/chat.jsonl").read()][0]
+    chat = [x for x in os.listdir(T + "/data/chats") if os.path.exists(f"{T}/data/chats/{x}/chat.jsonl") and "Root rules." in open(f"{T}/data/chats/{x}/chat.jsonl").read()][0]
     open(repo + "/pkg/CLAUDE.md", "w").write("New package rules.")
     e = play([dump("opened"), "type more", "key enter", "wait", dump("changed")], "--resume", chat)
     assert e["opened"][1].strip() == rows.strip(), e["opened"][1]

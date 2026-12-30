@@ -40,7 +40,7 @@ try:
     assert "link it on a line of its own" in asked()[-1][0]["content"]
 
     # Reopened after the file has gone, it is a plain link again.
-    chat = [x for x in os.listdir(T + "/data") if os.path.exists(f"{T}/data/{x}/chat.jsonl") and "Report 2026" in open(f"{T}/data/{x}/chat.jsonl").read()][0]
+    chat = [x for x in os.listdir(T + "/data/chats") if os.path.exists(f"{T}/data/chats/{x}/chat.jsonl") and "Report 2026" in open(f"{T}/data/chats/{x}/chat.jsonl").read()][0]
     os.remove(WORK + "/Report 2026.pdf")
     e = play([dump("gone")], "--resume", chat)
     assert "Sales by month, with a chart (" in e["gone"][1] and "None|run me.command  9 bytes" in e["gone"][1], e["gone"][1]

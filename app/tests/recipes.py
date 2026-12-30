@@ -42,7 +42,7 @@ try:
     assert [x for x in system.split("\n") if x.startswith("Skills are files")][0] == texts()["skills_intro"]
 
     # Reopened, it looks the same.
-    chat = [x for x in os.listdir(T + "/data") if os.path.exists(f"{T}/data/{x}/chat.jsonl")][0]
+    chat = [x for x in os.listdir(T + "/data/chats") if os.path.exists(f"{T}/data/chats/{x}/chat.jsonl")][0]
     e = play([dump("again")], "--resume", chat)
     assert e["again"][1].strip() == d["path"][1].strip(), e["again"][1]
 

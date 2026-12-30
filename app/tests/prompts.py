@@ -49,7 +49,7 @@ try:
     settings({"id": "m", "context": 131072})
     mine = "facts = '''\nFolder {folder}, on {date}.\n{record}'''\ntool_bash = 'Runs it.'\nbash_exit = '<ended with {code}>'\nmax_output = 1000\n"
     play(["type hello", "key enter", "wait", "sleep 700"], *WORK)
-    chat = [x for x in os.listdir(T + "/data") if "hello" in x][0]
+    chat = [x for x in os.listdir(T + "/data/chats") if "hello" in x][0]
     open(FILE, "w").write(was + mine)
     d = play(["type run seq 1 3000", "key enter", "wait", dump("changed"), f"shot {SHOTS}/x1-changed.png"], "--resume", chat)
     b = body()
@@ -66,7 +66,7 @@ try:
     assert [t["function"]["name"] for t in b["tools"]] == ["Shell", "read", "edit", "Create"] and b["messages"][2]["tool_calls"][0]["function"] == {"name": "Shell", "arguments": '{"cmd": "echo renamed"}'}, b["messages"][2]
     assert told[0] == "renamed\n[Exit status 0]" and "for Shell are not valid: field `cmd`" in told[1] and open(T + "/work/made").read() == "new" and "old name" in told[3], told
     assert "Tool|$ echo renamed\n" in c["renamed"][1] and "Tool|write made\n" in c["renamed"][1] and "Tool|+ new\n" in c["renamed"][1], c["renamed"][1]
-    other = [x for x in os.listdir(T + "/data") if "mcp" in x][0]
+    other = [x for x in os.listdir(T + "/data/chats") if "mcp" in x][0]
     assert play([dump("again")], "--resume", other)["again"][1].strip() == c["renamed"][1].strip()
     open(FILE, "w").write(was + mine)
     # The file is the person's now, and the chat looks the same when it is opened again.

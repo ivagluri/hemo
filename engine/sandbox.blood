@@ -29,10 +29,10 @@ pub fn bubblewrap(script: str, roots: [str], hemo: str, session: bool, screen: b
     let cmd = std.sys.command("/usr/bin/bwrap")
     let args: Vec<str> = ["--ro-bind", "/", "/"]
     // Later mounts lie over earlier ones, so a folder that holds Hemo's comes before it, and a chat's own after.
-    // Hemo's own folder stays closed even as a root, because every chat's record is in it.
+    // Hemo's own folder and the one for chats stay closed even as roots, because every chat's record is in them.
     let inner: Vec<str> = []
     for r in roots {
-        if !hemo.is_empty() && r == hemo { continue }
+        if !hemo.is_empty() && (r == hemo || r == chats_dir(hemo)) { continue }
         if !hemo.is_empty() && is_inside(r, [hemo.clone()]) { inner.push(r.clone()) } else { mount(mut args, "--bind-try", r) }
     }
     if !hemo.is_empty() { mount(mut args, "--ro-bind-try", hemo) }
@@ -85,8 +85,8 @@ pub fn seatbelt_profile(roots: [str], hemo: str) -> str {
     if !hemo.is_empty() {
         // Later rules win. Links and moved folders would be ways round the first one.
         let at = sbpl_regex(hemo)
-        let records = "(regex #\"^$at/(Settings[.]json|Choices[.]json|System prompt[.]md|Prompts[.]toml|[^/]+/(chat[.]jsonl|card[.]json))$$\")"
-        p.push("(deny file-write* $records)(deny file-link $records)(deny file-write-unlink (regex #\"^$at(/[^/]+)?$$\"))")
+        let records = "(regex #\"^$at/(Settings[.]json|Choices[.]json|System prompt[.]md|Prompts[.]toml|chats/[^/]+/(chat[.]jsonl|card[.]json))$$\")"
+        p.push("(deny file-write* $records)(deny file-link $records)(deny file-write-unlink (regex #\"^$at(/[^/]+|/chats/[^/]+)?$$\"))")
     }
     p.push("(deny appleevent-send)(deny lsopen)(deny job-creation)")
     p.push("(deny process-exec (literal \"/usr/bin/open\") (literal \"/usr/bin/osascript\") (literal \"/bin/launchctl\") (literal \"/usr/bin/crontab\") (literal \"/usr/bin/at\"))")
@@ -117,7 +117,7 @@ pub fn is_record(path: str, hemo: str) -> bool {
     if hemo.is_empty() || !p.starts_with(base) { return false }
     let parts = p[base.len()..p.len()].clone().split("/")
     if parts.len() == 1 { return parts[0] == "settings.json" || parts[0] == "choices.json" || parts[0] == "system prompt.md" || parts[0] == "prompts.toml" }
-    parts.len() == 2 && (parts[1] == "chat.jsonl" || parts[1] == "card.json")
+    parts.len() == 3 && parts[0] == "chats" && (parts[2] == "chat.jsonl" || parts[2] == "card.json")
 }
 
 /// Whether `path` is one of `roots` or inside one. Both must be resolved.

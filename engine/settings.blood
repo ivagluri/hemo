@@ -201,11 +201,14 @@ pub fn tool_env(s: Settings) -> Vec<str> needs { std.sys.Env } {
     out
 }
 
-/// Hemo's folder, in plain sight: the settings, the system prompt and a folder for each chat.
+/// Hemo's folder, in plain sight: the settings, the system prompt, commands, skills and the chats.
 pub fn data_dir(home: str) -> str needs { std.sys.Env } {
     if std.sys.Env.var_non_empty("HEMO_HOME") is .Some(d) { return d }
     "$home/Hemo"
 }
+
+/// Where the saved chats are, with a folder for each.
+pub fn chats_dir(data: str) -> str { "$data/chats" }
 
 /// The working folder and the system's temporary folders, resolved: where tools may write.
 pub fn writable_roots(folder: str) -> Vec<str> needs { std.sys.Fs, std.sys.Env } {

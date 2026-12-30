@@ -118,7 +118,7 @@ priv const SHELL_MS: u64 = 15000
 
 /// What stays the same for as long as the app runs.
 pub struct Boot {
-    /// Hemo's folder, with one in it for each chat.
+    /// Hemo's folder.
     pub root: str
     pub home: str
     pub temp: str
@@ -267,7 +267,7 @@ fn one_turn(boot: Boot, job: Job, news: std.sync.Channel<News>, flag: std.sync.A
     } else if job.id.is_empty() {
         begin(boot, job, words) catch { std.sys.IoError { kind, path } => fail TurnError { why: "Could not start a chat: $path: $kind" } }
     } else {
-        hemo.Chat.open(boot.root, job.id, words) catch { _ => fail TurnError { why: "Could not open the saved chat ${job.id}." } }
+        hemo.Chat.open(hemo.chats_dir(boot.root), job.id, words) catch { _ => fail TurnError { why: "Could not open the saved chat ${job.id}." } }
     }
     tell(news, host, job.page, .Chat { id: c.id.clone(), folder: c.folder(), dir: c.dir.clone() })
     if job.private { tell(news, host, job.page, .Kept(c.clone())) }
@@ -341,7 +341,7 @@ fn one_turn(boot: Boot, job: Job, news: std.sync.Channel<News>, flag: std.sync.A
 /// Starts a chat, named after its first words.
 fn begin(boot: Boot, job: Job, w: hemo.Prompts) -> hemo.Chat needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
     let words = if job.text.is_empty() && !job.pictures.is_empty() { file_name(job.pictures[0]) } else { job.text.clone() }
-    let c = new_chat(boot.root, words, job.folder, "${job.provider.name}/${job.model.id}", w)?
+    let c = new_chat(hemo.chats_dir(boot.root), words, job.folder, "${job.provider.name}/${job.model.id}", w)?
     if job.full { c.append(hemo.Event { kind: "mode", text: "full" })? }
     c
 }
