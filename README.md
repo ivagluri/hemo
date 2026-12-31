@@ -34,6 +34,10 @@ Everything is in `~/Hemo` (`$HEMO_HOME` overrides it): `Settings.json`, `System 
 
 A model server can have a start command, on its page in the settings or with `/start-command`, such as `ssh -o BatchMode=yes my-server ./start-llm.sh`. It runs when a message, or `/compact`, can't connect to the server: once for each message, one at a time, and never just because Hemo was opened. The chat shows the command and what it printed, and then your message is sent. The model gets none of that. It runs as you, outside the sandbox and without a time limit; Esc stops it. It should end once the server is ready, because Hemo tries for only about 17 seconds after that. If it leaves a server running on this computer, send that server's output to a file or `/dev/null`.
 
+## Plugins
+
+A plugin is a small Blood package that is built into Hemo. It can show panels over the chat and a few words at the bottom, react to what the chat does, and add `/` commands. It gets no files, network or programs, and nothing it does reaches the model. Put its folder in `plugins/`, which git ignores, run `./make-app.sh` and start Hemo again; to remove it, take the folder away and do the same. `/name` switches one on and off. [plugins.md](plugins.md) says how to write one, for people and for models.
+
 ## Tests
 
 These are the Mac's paths. On Linux the app is `build/Hemo`.
@@ -54,6 +58,7 @@ python3 app/tests/settings.py build/Hemo.app/Contents/MacOS/Hemo DIR # the setti
 python3 app/tests/starting.py build/Hemo.app/Contents/MacOS/Hemo DIR # the command that starts a model server; the same way
 python3 app/tests/prompts.py build/Hemo.app/Contents/MacOS/Hemo DIR  # changing Hemo's own texts; the same way
 python3 app/tests/private.py build/Hemo.app/Contents/MacOS/Hemo DIR  # chats that are not saved; the same way
+./make-app.sh Square examples/square && python3 app/tests/plugins.py build/Square.app/Contents/MacOS/Hemo DIR   # plugins, with the example built in
 python3 app/tests/on_screen.py build/Hemo.app/Contents/MacOS/Hemo   # shows a panel for a few seconds, on a Mac only; needs ffmpeg
 ```
 
