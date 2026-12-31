@@ -27,9 +27,9 @@ try:
     assert "No model is set up yet" in d["empty"][1] and "No model is set up yet" in d["unset"][1].split("User|hi")[1], d["unset"]
     assert ">+ Add a server" in P["first"] and P["blank"].endswith("typing: "), (P["first"], P["blank"])
     assert "must use https" in P["refused"] and P["again"].endswith("typing: http://example.com/v1"), (P["refused"], P["again"])
-    assert "404" in P["lost"] and "/v1" in P["lost"].split("404")[1], P["lost"]
+    assert "answered 404" in P["lost"] and "/v1" in P["lost"].split("answered 404")[1], P["lost"]  # the port can have a 404 in it
     # What the server says about a model is there without typing: org/eyes has a size and sees pictures.
-    assert "m  not set  [ ]" in P["models"] and "org/eyes  65536  [x]" in P["models"] and "404" not in P["models"], P["models"]
+    assert "m  not set  [ ]" in P["models"] and "org/eyes  65536  [x]" in P["models"] and "answered 404" not in P["models"], P["models"]
     assert "don't have" in P["badkey"] and "sesame" not in P["typing"] and d["copy"][0]["clip"] == "", (P["badkey"], P["typing"])
     assert "Kept safe" in P["kept"] and "131072" in P["set"], (P["kept"], P["set"])
     assert P["list"].count("2 models") == 1 and P["closed"] == "", P["list"]
