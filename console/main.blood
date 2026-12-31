@@ -35,7 +35,8 @@ layer Terminal(stop: std.sync.Shared<std.sync.Atomic<bool>>, color: bool): hemo.
             .Reasoning(t) => note(t, color)
             .ReasoningEnd => put("\n\n")
             .ToolStart { call, line } => note("\n> ${call.known().name}  $line\n", color)
-            .Usage { .. } => {}
+            .Usage { .. } | .Writing { .. } => {}
+            .Cut { name, .. } => note("\nThe call to $name was never finished, so it did not run.\n", color)
             .ToolEnd { text, failed, .. } => {
                 let lines = text.lines()
                 let shown = std.num.min(lines.len(), 6)

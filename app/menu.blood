@@ -152,11 +152,12 @@ fn State.place_menu(s: State, x: f32, y: f32) -> Menu {
         .Thinking => ("Copy Thinking", b.text.clone())
         .Context => ("Copy Context", b.text.clone())
         .Tool => ("Copy Output", b.text.clone())
+        .Writing => ("Copy Call", b.text.clone())
         _ => ("", "")
     }
     if !text.is_empty() { m.add(what, .CopyText(text)) }
     if b.kind == .Tool { m.add("Copy Command", .CopyText(b.title.clone())) }
-    if b.kind is .Tool | .Thinking | .Context {
+    if b.kind is .Tool | .Thinking | .Context | .Writing {
         m.gap(0)
         m.add(if s.page.log.is_open(i) { "Collapse" } else { "Expand" }, .ToggleBlock(i))
     }

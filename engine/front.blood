@@ -6,6 +6,10 @@ pub enum Show {
     /// The model has finished thinking and starts to answer.
     ReasoningEnd
     Text(str)
+    /// The model writes a tool call: which one of this reply, counted from 0, the tool's name, and what was added to its arguments.
+    Writing { at: u64, name: str, more: str }
+    /// A call that was never finished, and so not run: all there is of it, and why, as in a `cut` event.
+    Cut { name: str, text: str, why: str }
     /// A tool is about to run. `line` is a one-line description.
     ToolStart { call: Call, line: str }
     ToolEnd { name: str, text: str, failed: bool, took_ms: u64, pictures: Vec<Picture> }

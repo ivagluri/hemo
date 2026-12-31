@@ -53,7 +53,7 @@ pub enum Event {
     Do(str)
 }
 
-/// What the chat on screen is doing.
+/// What the chat on screen is doing. `Tool` is also while the model writes a call to one.
 @derive(Copy, Eq, Show)
 pub enum Doing { Nothing, Waiting, Thinking, Tool, Answering, Asking }
 

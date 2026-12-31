@@ -13,7 +13,10 @@ pub struct Model {
 pub struct ModelError { pub text: str, pub retry: bool = false, pub away: bool = false }
 
 /// What one streamed piece adds to the reply.
-pub struct Delta { pub text: str = "", pub reasoning: str = "" }
+pub struct Delta { pub text: str = "", pub reasoning: str = "", pub calls: Vec<Piece> = [] }
+
+/// More of a call's arguments: which call of the reply, its tool's name so far, and the text.
+pub struct Piece { pub at: u64, pub name: str, pub more: str }
 
 /// A reply put together from its stream.
 pub struct Reply {
@@ -66,11 +69,26 @@ fn take_json(mut r: Reply, data: str) -> Delta fails { ModelError, std.json.Bad 
             if !id.is_empty() { r.calls[at].id = move id }
             if c.get_view("function") is .Some(f) {
                 r.calls[at].name.push(text_at(f, "name"))
-                r.calls[at].args.push(text_at(f, "arguments"))
+                let more = text_at(f, "arguments")
+                r.calls[at].args.push(more)
+                d.calls.push(Piece { at, name: r.calls[at].name.clone(), more })
             }
         }
     }
     d
+}
+
+/// Takes out the last call when the reply hit the model's length limit in the middle of it. What it took is no longer counted.
+pub fn Reply.drop_cut(mut r: Reply) -> Option<Call> {
+    let n = r.calls.len()
+    if r.finish != "length" || n == 0 { return .None }
+    let whole = try std.json.Value.parse(r.calls[n - 1].args)
+    if whole is .Ok(_) { return .None }
+    let gone = r.calls.pop() catch { NotFound { .. } => return .None }
+    let left = r.text.len() + r.reasoning.len()
+    for c in r.calls { left += c.name.len() + c.args.len() }
+    r.completion_tokens = r.completion_tokens * left / std.num.max(left + gone.name.len() + gone.args.len(), 1)
+    .Some(move gone)
 }
 
 /// The models in a server's reply to `GET /models`. The standard gives only names, and servers add the rest in

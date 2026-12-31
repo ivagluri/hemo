@@ -95,7 +95,7 @@ fn Page.doing(p: Page, waiting: bool) -> hook.Doing {
     if !p.running { return .Nothing }
     let n = p.log.blocks.len()
     if n > 0 && p.log.blocks[n - 1].running {
-        if p.log.blocks[n - 1].kind is .Tool { return .Tool }
+        if p.log.blocks[n - 1].kind is .Tool | .Writing { return .Tool }
         if p.log.blocks[n - 1].kind is .Thinking { return .Thinking }
     }
     if waiting { .Waiting } else { .Answering }

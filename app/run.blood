@@ -86,9 +86,35 @@ fn Page.hear(mut s: Page, move n: Said) -> Option<u64> {
                     s.log.blocks[count - 1].finish("start", text, failed, took_ms)
                     return .Some(count - 1)
                 }
+                .Writing { at, name, more } => {
+                    let from = s.finish_last() ?? count
+                    let k = at
+                    for i in 0..count {
+                        if s.log.blocks[i].kind != .Writing || !s.log.blocks[i].running { continue }
+                        if k == 0 {
+                            s.log.blocks[i].title = move name
+                            s.log.blocks[i].text.push(more)
+                            return .Some(std.num.min(from, i))
+                        }
+                        k -= 1
+                    }
+                    s.log.blocks.push(Block { kind: .Writing, title: move name, text: move more, running: true })
+                    return .Some(from)
+                }
+                .Cut { name, text, why } => {
+                    let from = s.finish_last() ?? count
+                    let (at, open) = s.drop_writing()
+                    let b = cut_block(name, text, why)
+                    b.open = open
+                    s.log.blocks.push(move b)
+                    return .Some(std.num.min(from, at))
+                }
                 .Usage { prompt, completion } => {
                     s.prompt = prompt
                     s.completion = completion
+                    // The reply is whole, so its calls come next, each as what it does.
+                    let (at, _) = s.drop_writing()
+                    if at < count { return .Some(at) }
                 }
                 .ToolStart { call, line } => {
                     let from = s.finish_last() ?? count
@@ -110,6 +136,17 @@ fn Page.hear(mut s: Page, move n: Said) -> Option<u64> {
         }
     }
     .None
+}
+
+/// Takes away the calls being written. Gives where the first one was, or the end, and whether the person had opened it.
+fn Page.drop_writing(mut s: Page) -> (u64, Option<bool>) {
+    for i in 0..s.log.blocks.len() {
+        if s.log.blocks[i].kind != .Writing || !s.log.blocks[i].running { continue }
+        let open = s.log.blocks[i].open
+        s.log.blocks.retain { b => b.kind != .Writing || !b.running }
+        return (i, open)
+    }
+    (s.log.blocks.len(), .None)
 }
 
 /// Puts a block before the last message, where it also is in the log.
@@ -138,7 +175,7 @@ fn Page.grow(mut s: Page, kind: Kind, text: str) -> u64 {
 
 fn Page.finish_last(mut s: Page) -> Option<u64> {
     let n = s.log.blocks.len()
-    if n == 0 || !s.log.blocks[n - 1].running || s.log.blocks[n - 1].kind == .Tool { return .None }
+    if n == 0 || !s.log.blocks[n - 1].running || s.log.blocks[n - 1].kind is .Tool | .Writing { return .None }
     s.log.blocks[n - 1].running = false
     .Some(n - 1)
 }

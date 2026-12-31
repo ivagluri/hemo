@@ -75,7 +75,9 @@ pub fn run_turn(move c: Chat, move s: Setup, text: str) -> Turn
                 continue
             }
             let stopped = Front.stopped()
+            let why = if stopped { "stopped" } else { "error" }
             if !stopped && e.retry && r.text.is_empty() && r.reasoning.is_empty() && tries < s.retry_ms.len() {
+                for call in r.calls { c.unfinished(call, why)? }
                 Front.show(.Notice("${e.text} Trying again."))
                 pause(s.retry_ms[tries])
                 tries += 1
@@ -85,13 +87,15 @@ pub fn run_turn(move c: Chat, move s: Setup, text: str) -> Turn
             if !r.text.is_empty() || !r.reasoning.is_empty() {
                 c.append(Event {
                     kind: "assistant", text: r.text.clone(), reasoning: r.reasoning.clone(), model: s.model.id.clone()
-                    finish: if stopped { "stopped" } else { "error" }
+                    finish: why.clone()
                 })?
             }
+            for call in r.calls { c.unfinished(call, why)? }
             return Turn { chat: move c, end: if stopped { .Stopped } else { .Failed(e.text.clone()) } }
         }
         tries = 0
         steps += 1
+        let cut = r.drop_cut()
         for i in 0..r.calls.len() { if r.calls[i].id.is_empty() { r.calls[i].id = "call_${c.events.len()}_$i" } }
         for i in 0..r.calls.len() { r.calls[i] = w.meant(r.calls[i]) }
         let calls = r.calls.clone()
@@ -101,8 +105,10 @@ pub fn run_turn(move c: Chat, move s: Setup, text: str) -> Turn
             prompt_tokens: r.prompt_tokens, completion_tokens: r.completion_tokens
         })?
         Front.show(.Usage { prompt: r.prompt_tokens, completion: r.completion_tokens })
-        if r.finish == "length" { Front.show(.Notice("The reply was cut off at the model's length limit.")) }
+        // An unfinished call says so itself.
+        if r.finish == "length" && cut is .None { Front.show(.Notice("The reply was cut off at the model's length limit.")) }
         if calls.is_empty() {
+            if cut is .Some(x) { c.unfinished(x, "length")? }
             answered = true
             continue
         }
@@ -139,6 +145,7 @@ pub fn run_turn(move c: Chat, move s: Setup, text: str) -> Turn
             skip = skip || Front.waiting()
         }
         // After the whole batch, because nothing may come between a call and its result.
+        if cut is .Some(x) { c.unfinished(x, "length")? }
         if !fresh.is_empty() {
             for name in fresh { have.push(name.clone()) }
             let before = move tools
@@ -151,6 +158,13 @@ pub fn run_turn(move c: Chat, move s: Setup, text: str) -> Turn
         }
     }
     Turn { chat: move c, end: .Failed("Stopped after $most steps in one turn. Send a message to go on.") }
+}
+
+/// Notes a call that the model did not finish, for the person.
+fn Chat.unfinished(mut c: Chat, call: Call, why: str) needs { std.sys.Fs, std.sys.Clock, Front } fails { std.sys.IoError } {
+    if call.name.is_empty() && call.args.is_empty() { return }
+    Front.show(.Cut { name: call.name.clone(), text: call.args.clone(), why: why.clone() })
+    c.append(Event { kind: "cut", name: call.name.clone(), text: call.args.clone(), finish: why.clone() })?
 }
 
 /// Runs one call: loading tools, a server's tool, or one of Hemo's own.
@@ -279,6 +293,7 @@ fn stream(s: Setup, body: str, mut r: Reply, show: bool) needs { http.Client, Fr
                 if r.text.len() == d.text.len() && !r.reasoning.is_empty() { Front.show(.ReasoningEnd) }
                 Front.show(.Text(d.text.clone()))
             }
+            for x in d.calls { Front.show(.Writing { at: x.at, name: x.name.clone(), more: x.more.clone() }) }
         }
         if chunk.done { break }
     }

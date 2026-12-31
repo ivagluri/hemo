@@ -115,6 +115,15 @@ class H(BaseHTTPRequestHandler):
                 # `mcp [[NAME, ARGS], ...]` makes these calls, one after the other.
                 call = {"index": 0, "id": f"m{len(msgs)}", "function": {"name": steps[n][0], "arguments": json.dumps(steps[n][1])}}
                 self.event({"tool_calls": [call]}, "tool_calls")
+            elif ask == "runaway":
+                # A call that never ends.
+                self.event({"tool_calls": [{"index": 0, "id": "c1", "function": {"name": "bash", "arguments": '{"command":"'}}]})
+                for i in range(200):
+                    self.event({"tool_calls": [{"index": 0, "function": {"arguments": f"sleep {i} && "}}]})
+                    time.sleep(0.05)
+            elif ask == "toolong":
+                self.event({"tool_calls": [{"index": 0, "id": "c1", "function": {"name": "bash", "arguments": '{"command":"touch cutoff && ' + "é " * 1000}}]})
+                self.event({}, "length")
             elif ask.startswith("run ") and not answered:
                 call = {"index": 0, "id": "c1", "function": {"name": "bash", "arguments": json.dumps({"command": ask[4:]})}}
                 self.event({"reasoning_content": "Let me run that."})

@@ -56,6 +56,7 @@ python3 app/tests/present.py build/Hemo.app/Contents/MacOS/Hemo DIR  # files giv
 python3 app/tests/recipes.py build/Hemo.app/Contents/MacOS/Hemo DIR  # commands and skills; the same way
 python3 app/tests/settings.py build/Hemo.app/Contents/MacOS/Hemo DIR # the settings screen; the same way
 python3 app/tests/starting.py build/Hemo.app/Contents/MacOS/Hemo DIR # the command that starts a model server; the same way
+python3 app/tests/writing.py build/Hemo.app/Contents/MacOS/Hemo DIR  # tool calls while the model writes them; the same way
 python3 app/tests/prompts.py build/Hemo.app/Contents/MacOS/Hemo DIR  # changing Hemo's own texts; the same way
 python3 app/tests/private.py build/Hemo.app/Contents/MacOS/Hemo DIR  # chats that are not saved; the same way
 ./make-app.sh Square examples/square && python3 app/tests/plugins.py build/Square.app/Contents/MacOS/Hemo DIR   # plugins, with the example built in

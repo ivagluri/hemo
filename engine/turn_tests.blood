@@ -76,6 +76,34 @@ test "a tool call runs and its result goes back to the model" {
     }
 }
 
+test "a call cut off at the length limit does not run and is not sent back" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Process.Test, hemo.Sandbox.Seatbelt, hemo.servers_tests.Off, Quiet, http.Client.Stub(http.ClientStubConfig.empty()) } {
+        let part = calls("write", "{\"path\":\"a.txt\",\"content\":\"ma").replace("\"tool_calls\"}", "\"length\"}").replace("data: [DONE]", "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":100,\"completion_tokens\":5000}}\n\ndata: [DONE]")
+        http.ClientStubCtrl.on_post(URL, 200, part)
+        let t = hemo.run_turn(chat()?, setup(), "make a file")?
+        assert t.end is .Done && !std.sys.Fs.exists("/work/a.txt")?
+        let n = t.chat.events.len()
+        assert t.chat.events[n - 1].kind == "cut" && t.chat.events[n - 1].name == "write" && t.chat.events[n - 1].finish == "length" && t.chat.events[n - 1].text.ends_with("ma")
+        // Nor does it count as context.
+        assert t.chat.events[n - 2].calls.is_empty() && t.chat.size() < 200
+        http.ClientStubCtrl.clear_routes()
+        http.ClientStubCtrl.on_post(URL, 200, says("done"))
+        let u = hemo.run_turn(move t.chat, setup(), "go on")?
+        assert u.end is .Done
+        let sent = http.ClientStubCtrl.requests()
+        let last = match sent[sent.len() - 1].body { .Json { data } => data.clone(), _ => "" }
+        assert !last.contains("a.txt") && last.contains("go on")
+    }
+}
+
+test "only a last call that is not whole is dropped, and only at the limit" {
+    let r = hemo.Reply { text: "ab", finish: "length", completion_tokens: 100, calls: [hemo.Call { id: "1", name: "x", args: "{}" }, hemo.Call { id: "2", name: "y", args: "{\"a\":" }] }
+    let q = hemo.Reply { finish: "tool_calls", calls: r.calls.clone() }
+    assert q.drop_cut() is .None && q.calls.len() == 2
+    assert r.drop_cut() is .Some(c) && c.id == "2"
+    assert r.calls.len() == 1 && r.completion_tokens == 45 && r.drop_cut() is .None
+}
+
 test "server trouble is retried, then reported; a bad key is not retried" {
     provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Process.Test, hemo.Sandbox.Seatbelt, hemo.servers_tests.Off, Quiet, http.Client.Stub(http.ClientStubConfig.empty()) } {
         http.ClientStubCtrl.on_post(URL, 503, "{\"error\":{\"message\":\"busy\"}}")

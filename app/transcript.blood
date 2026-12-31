@@ -31,14 +31,14 @@ pub struct Pos { pub row: u64 = 0, pub byte: u64 = 0 }
 pub fn Pos.before(a: Pos, b: Pos) -> bool { a.row < b.row || (a.row == b.row && a.byte < b.byte) }
 
 @derive(Copy, Eq, Show)
-pub enum Kind { User, Context, Thinking, Answer, Tool, Note, Ask }
+pub enum Kind { User, Context, Thinking, Answer, Writing, Tool, Note, Ask }
 
 pub struct Block {
     pub kind: Kind
     pub text: str = ""
-    /// Tools: the command or path. Context: what it is. Asks: what is being asked for.
+    /// Tools: the command or path. Calls being written: the tool's name. Context: what it is. Asks: what is being asked for.
     pub title: str = ""
-    /// Tools: lines shown above the output, such as an edit's changes.
+    /// Tools: lines shown above the output, such as an edit's changes. Calls never finished: why, as in the log.
     pub detail: str = ""
     pub failed: bool = false
     pub running: bool = false
@@ -80,6 +80,8 @@ pub const QUOTE_COLS: u64 = 2
 /// Output lines a closed tool shows.
 const CLOSED_LINES: u64 = 5
 const OPEN_LINES: u64 = 2000
+/// How much of a call shows while the model still writes it, in bytes.
+const WRITING_END: u64 = 4000
 
 pub fn Transcript.height(t: Transcript) -> f32 { t.tops[t.rows.len()] }
 
@@ -195,6 +197,18 @@ fn Transcript.lay_block(mut t: Transcript, i: u64) needs { std.sys.Fs } {
                 t.space(.Thinking, 6.0)
             } else { t.lay_plain("Thinking…", .Dim, .None, .Toggle(i), 1) }
         }
+        .Writing => {
+            let tone: Tone = if b.running { .Dim } else { .Warn }
+            if open {
+                t.space(.Thinking, 6.0)
+                t.lay_plain(writing_line(b), tone, .Thinking, .Toggle(i), 1)
+                t.space(.Thinking, 6.0)
+                // It is laid out again with every word, so until it is done only the end shows.
+                let from = if b.running && b.text.len() > WRITING_END { b.text.floor_char_boundary(b.text.len() - WRITING_END) } else { 0 }
+                t.lay_plain("${if from > 0 { "… " } else { "" }}${b.text[from..b.text.len()]}", .Dim, .Thinking, .None, OPEN_LINES)
+                t.space(.Thinking, 6.0)
+            } else { t.lay_plain(writing_line(b), tone, .None, .Toggle(i), 1) }
+        }
         .Tool => {
             let band: Band = if b.failed { .Failed } else { .Tool }
             t.space(band, 8.0)
@@ -231,6 +245,17 @@ fn Transcript.lay_block(mut t: Transcript, i: u64) needs { std.sys.Fs } {
             t.space(.Ask, 8.0)
         }
     }
+}
+
+/// The line for a call that the model writes, or never finished.
+pub fn writing_line(b: Block) -> str {
+    let n: u64 = 0
+    for i in 0..b.text.len() { if b.text.byte(i) & 0xc0 != 0x80 { n += 1 } }
+    let name = if b.title.is_empty() { "a tool" } else { hemo.shown_name(b.title) }
+    let size = "${short_count(n)} characters"
+    if b.running { return "Writing a call to $name… $size" }
+    let why = match b.detail { "length" => "It was cut off at the model's length limit", "error" => "The connection to the model was lost", _ => "It was stopped" }
+    "Unfinished call to $name, $size. $why, so it did not run."
 }
 
 pub fn seconds(ms: u64) -> str {
@@ -613,6 +638,9 @@ pub fn tool_block(asked: hemo.Call, line: str) -> Block {
     Block { kind: .Tool, title, detail, running: true, tucked: hemo.is_server_tool(call.name) }
 }
 
+/// A call that the model never finished, as a block.
+pub fn cut_block(name: str, text: str, why: str) -> Block { Block { kind: .Writing, title: name.clone(), text: text.clone(), detail: why.clone(), failed: why != "stopped" } }
+
 /// The person's command that starts a model server, as a block.
 pub fn start_block(command: str) -> Block { Block { kind: .Tool, title: "Starting the server: $$ $command", running: true } }
 
@@ -687,6 +715,7 @@ pub fn blocks_of(c: hemo.Chat) -> Vec<Block> {
                     }
                 }
             }
+            "cut" => out.push(cut_block(e.name, e.text, e.finish))
             "start" => {
                 let b = start_block(e.name)
                 b.finish("start", e.text, e.failed, e.took_ms)
