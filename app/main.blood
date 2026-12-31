@@ -20,6 +20,7 @@ extern service Shim {
     fn pick_folder(mut out: [u8]) -> u32 = "hemo_pick_folder"
     fn size_hold() = "hemo_size_hold"
     fn size_keep() = "hemo_size_keep"
+    fn window_seen() -> u32 = "hemo_window_seen"
     fn keys_install() = "hemo_keys_install"
     fn keys_post(ch: u32, mods: u32) = "hemo_keys_post"
     fn keys_ran(mut out: [u8]) -> u32 = "hemo_keys_ran"
@@ -59,6 +60,9 @@ pub enum Msg {
     Do(Act)
     /// A click in the chat list, or in the picker by list position.
     SidePress { x: f32, y: f32, clicks: u32, menu: bool }
+    /// The pointer takes hold of a plugin's pane, or has moved so far that plugins hear of it.
+    GrabPane { x: f32, y: f32 }
+    Pointer { x: f32, y: f32 }
     /// A right click in the chat or the message box.
     MenuAt { x: f32, y: f32 }
     Hover(Option<u64>)
@@ -71,7 +75,7 @@ pub enum Msg {
 }
 
 @derive(Copy, Eq)
-enum Drag { None, Log, Box }
+enum Drag { None, Log, Box, Pane }
 
 /// Things only the window loop can do, asked for while handling a message.
 /// Laying out rows is one of them, because it reads pictures from disk.
@@ -166,6 +170,13 @@ pub struct State {
     /// The size the window is drawn at now, in percent.
     zoom: u64 = 100
     drag: Drag = .None
+    /// The plugins Hemo was built with, the one whose pane the pointer holds, and where they last heard it was.
+    plugins: Vec<Plugged> = []
+    held: u64 = 0
+    pointer: ui.canvas.Pt = ui.canvas.Pt { x: 0.0, y: 0.0 }
+    /// What they last heard of the chat, and how large it was.
+    told: hook.Chat = hook.Chat {}
+    told_size: ui.canvas.Pt = ui.canvas.Pt { x: 0.0, y: 0.0 }
     wants: Wants = Wants {}
     images: Map<u64, ui.ImageId>
     /// Emoji as pictures, on Linux. None for one that no font has.
@@ -361,12 +372,13 @@ fn draw(s: State, mut v: ui.View<Msg>) {
             .Down { button, .. } if button == ui.Button.Left && s.on_fold(ev.x, ev.y) => .Send(.Do(.ToggleSide))
             .Down { button, .. } if button == ui.Button.Left && s.on_gear(ev.x, ev.y) => .Send(.Do(.Settings))
             .Down { button, clicks } if in_side && (button == ui.Button.Left || button == ui.Button.Right) => .Send(.SidePress { x: ev.x, y: ev.y - TOP, clicks, menu: button == ui.Button.Right })
+            .Down { button, .. } if button == ui.Button.Left && s.pane_at(x, ev.y - TOP) is .Some(_) => .Send(.GrabPane { x, y: ev.y - TOP })
             .Down { button, clicks } if button == ui.Button.Left => .Send(.Press { x, y: ev.y - TOP, clicks, shift: ev.mods.shift })
             .Down { button, .. } if button == ui.Button.Right => .Send(.MenuAt { x, y: ev.y - TOP })
             .Move if s.drag != .None => .Send(.Drag { x, y: ev.y - TOP })
             .Move => {
                 let over = if in_side { s.side_at(ev.y - TOP) } else { Option<u64>.None }
-                if over == s.hover { .Pass } else { .Send(.Hover(over)) }
+                if over != s.hover { .Send(.Hover(over)) } else if s.pointer_far(x, ev.y - TOP) { .Send(.Pointer { x, y: ev.y - TOP }) } else { .Pass }
             }
             .Up { .. } => .Send(.Release { x, y: ev.y - TOP })
             .Wheel { dy, .. } => .Send(.Wheel { x, y: ev.y - TOP, dy })
@@ -431,6 +443,7 @@ fn draw_main(s: State, mut v: ui.View<Msg>) {
                     v.spacer("room", .Fill, .Fixed(1.0))
                 }
             }
+            draw_panes(s, mut v)
             if s.picker is .Some(p) { draw_picker(s, p, mut v) } else if !s.page.stick && s.max_scroll() > 0.0 {
                 v.col("pill", ui.Box { h: .Fixed(log_h), align: .Center, justify: .End, pad: ui.Insets.xy(0.0, 8.0) }) { mut v =>
                     let st = v.style(ui.Style {
@@ -547,6 +560,7 @@ fn draw_status(s: State, mut v: ui.View<Msg>) {
                     v.text("bar", "$bar ${mille / 10}.${mille % 10}%/${short_count(row.size())}", if mille > 850 { warn } else { bright })
                 }
             }
+            for i in 0..s.plugins.len() { if !s.plugins[i].look.status.is_empty() { s.label(mut v, "plugin$i", s.plugins[i].look.status.replace("\n", " "), 11.5, .Title) } }
             v.space()
             let link = v.style(ui.Style { font: ui.Font.sized(11.5, MONO), color: .Some(ink(.Dim)), hover_bg: .Some(ui.Color.from_rgb(0x24262au32, 1.0)), radius: 3.0, pad: ui.Insets.xy(2.0, 0.0) })
             v.button_styled("model", row.id, link, .Do(.PopModel))
@@ -587,15 +601,29 @@ fn letter(ch: u32) -> str {
 
 fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
     let edits = msg is .Key { .. } | .Text(_) | .Composing(_) | .Press { .. }
+    if edits { s.tell(.Active) }
     match msg {
         .Press { x, y, clicks, shift } if s.prefs is .Some(_) => {
             s.end_rename(true)
             s.pref_press(x, y, clicks, shift)
         }
-        .Drag { .. } | .Release { .. } if s.prefs is .Some(_) => s.drag = .None
+        .Drag { .. } | .Release { .. } if s.prefs is .Some(_) => {
+            if s.drag == .Pane { s.tell_one(s.held, .Release { x: s.pointer.x, y: s.pointer.y }) }
+            s.drag = .None
+        }
         .Wheel { x, dy, .. } if x >= 0.0 && s.prefs is .Some(_) => s.pref_scroll(dy)
         .Text(t) if s.prefs is .Some(_) && s.renaming is .None => s.pref_text(t)
         .Composing(t) if s.prefs is .Some(_) && s.renaming is .None => s.pref_compose(t)
+        .GrabPane { x, y } => if s.pane_at(x, y) is .Some((at, _)) {
+            s.drag = .Pane
+            s.held = at
+            s.pointer = ui.canvas.Pt { x, y }
+            s.tell_one(at, .Press { x, y })
+        }
+        .Pointer { x, y } => {
+            s.pointer = ui.canvas.Pt { x, y }
+            s.tell(.Pointer { x, y })
+        }
         .Press { x, y, clicks, shift } => s.press(x, y, clicks, shift)
         .Drag { x, y } => s.dragged(x, y)
         .Release { x, y } => s.released(x, y)
@@ -703,7 +731,7 @@ fn State.press(mut s: State, x: f32, y: f32, clicks: u32, shift: bool) {
 }
 
 fn State.dragged(mut s: State, x: f32, y: f32) {
-    if s.drag == .Box {
+    if s.drag == .Pane { s.tell_one(s.held, .Drag { x, y }) } else if s.drag == .Box {
         let (cx, cy) = s.box_point(x, y)
         s.page.composer.drag(cx, cy)
         s.follow_caret()
@@ -718,6 +746,7 @@ fn State.dragged(mut s: State, x: f32, y: f32) {
 fn State.released(mut s: State, x: f32, y: f32) {
     let was = s.drag
     s.drag = .None
+    if was == .Pane { s.tell_one(s.held, .Release { x, y }) }
     if was != .Log || s.page.log.rows.is_empty() { return }
     if s.page.anchor != s.page.focus {
         s.copy_log()
@@ -950,7 +979,7 @@ fn State.send(mut s: State, queue: bool) {
     if typed is .None && s.page.attached.is_empty() { return }
     let text = typed ?? ""
     s.page.box_top = 0
-    for c in commands().items {
+    for c in s.own_commands().items {
         if c.label == text {
             s.wants.acts.push(c.act.clone())
             return

@@ -1,0 +1,92 @@
+/// A square over the chat that counts how often it was clicked. It can be dragged, and remembers the count.
+namespace square
+
+const SIDE: f32 = 72.0
+
+pub struct Plugin {
+    count: u64 = 0
+    x: f32 = 20.0
+    y: f32 = 20.0
+    /// Where on the square the pointer holds it, and whether it has moved since.
+    held: Option<(f32, f32)> = .None
+    moved: bool = false
+    ticks: u64 = 0
+    chat: hook.Chat = hook.Chat {}
+    ended: str = ""
+}
+
+pub fn start() -> Plugin { Plugin {} }
+
+impl hook.Plugin for Plugin {
+    fn about(p: Plugin) -> str { "Show or hide a square that counts clicks" }
+
+    fn commands(p: Plugin) -> Vec<hook.Command> {
+        [
+            hook.Command { id: "square-type", about: "Put the square's count in the message box" }
+            hook.Command { id: "square-new", about: "Start a chat, by way of the square" }
+        ]
+    }
+
+    fn hear(mut p: Plugin, what: hook.Event, now: hook.Now) -> Vec<hook.Ask> {
+        match what {
+            .Start { kept } => p.count = std.num.parse_u64(kept) ?? 0
+            .Tick => p.ticks += 1
+            .Chat(c) => p.chat = c
+            .Ended { failed } => p.ended = if failed { " failed" } else { " done" }
+            .Press { x, y } => {
+                p.held = .Some((x - p.x, y - p.y))
+                p.moved = false
+            }
+            .Drag { x, y } => if p.held is .Some((dx, dy)) {
+                p.x = x - dx
+                p.y = y - dy
+                p.moved = true
+            }
+            .Release { .. } => {
+                p.held = .None
+                if !p.moved {
+                    p.count += 1
+                    return [.Keep("${p.count}")]
+                }
+            }
+            .Do(id) => match id {
+                "square-type" => return [.Type("${p.count} clicks")]
+                "square-new" => return [.Run("/new")]
+                "zero" => {
+                    p.count = 0
+                    return [.Keep("0"), .Notice("The square counts from 0 again")]
+                }
+                _ => {}
+            }
+            _ => {}
+        }
+        []
+    }
+
+    fn look(p: Plugin, now: hook.Now) -> hook.Look {
+        let white = ui.Color.from_rgb(0xffffffu32, 1.0)
+        // A corner folded over, to have a triangle.
+        let fold = ui.engine.tri_inst(SIDE - 18.0, 0.0, SIDE, 0.0, SIDE, 18.0, white, white, white, 0.6, ui.engine.NO_CLIP, 0)
+        let pane = hook.Pane {
+            x: p.x, y: p.y, w: SIDE, h: SIDE, radius: 8.0, shadow: 0.4
+            fill: .Some(ui.Color.from_rgb(0x2c5d8fu32, 1.0)), border: .Some(ui.Color.from_rgb(0x7ab0ffu32, 1.0))
+            tris: [fold], words: [hook.Words { x: 12.0, y: 22.0, text: "${p.count}", size: 22.0, color: white }]
+            menu: [hook.Choice { id: "zero", label: "Count From 0" }], about: "count ${p.count}"
+        }
+        hook.Look { panes: [pane], status: "square ${p.count} ${std.text.show(p.chat.doing).replace("Doing.", "")}${p.ended}", wake: if p.ticks < 3 { 100 } else { 0 } }
+    }
+}
+
+test "a click counts and is remembered, a drag does not" {
+    let p = start()
+    let now = hook.Now { ns: 0, w: 800.0, h: 600.0 }
+    assert p.hear(.Start { kept: "4" }, now).is_empty()
+    let _ = p.hear(.Press { x: 30.0, y: 30.0 }, now)
+    let asks = p.hear(.Release { x: 30.0, y: 30.0 }, now)
+    assert asks.len() == 1 && asks[0] is .Keep(t) && t == "5"
+    let _ = p.hear(.Press { x: 30.0, y: 30.0 }, now)
+    let _ = p.hear(.Drag { x: 130.0, y: 40.0 }, now)
+    assert p.hear(.Release { x: 130.0, y: 40.0 }, now).is_empty()
+    let l = p.look(now)
+    assert l.panes[0].x == 120.0 && l.panes[0].words[0].text == "5"
+}

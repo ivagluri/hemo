@@ -1,0 +1,224 @@
+/// Plugins, as the window has them: when each is called, and what of it is on screen. `hook` has what one can do.
+/// They are called only by the window's loop. Drawing and clicks use the last look each one gave.
+namespace app
+
+struct Plugged {
+    name: str
+    about: str
+    commands: Vec<hook.Command> = []
+    on: bool = true
+    look: hook.Look = hook.Look {}
+    /// What it has yet to hear, and when that happened.
+    mail: Vec<(u64, hook.Event)> = []
+    /// When its last tick was.
+    last: u64 = 0
+}
+
+/// Gets to know the plugins, and starts those that are on. One that is new is.
+fn State.plug_in<P: hook.Set>(mut s: State, p: P) {
+    for i in 0..p.count() {
+        s.plugins.push(Plugged { name: p.name(i), about: p.about(i), commands: p.commands(i) })
+        let c = s.plugin_choice(i)
+        s.plugins[i].on = c.on
+        if c.on { s.tell_one(i, .Start { kept: c.kept.clone() }) }
+    }
+}
+
+fn State.plugin_choice(s: State, i: u64) -> PluginChoice {
+    for c in s.shelf.choices.plugins { if c.name == s.plugins[i].name { return c.clone() } }
+    PluginChoice { name: s.plugins[i].name.clone() }
+}
+
+fn State.keep_plugin(mut s: State, c: PluginChoice) needs { std.sys.Fs } {
+    let at = s.shelf.choices.plugins.find_index({ x => x.name == c.name })
+    match at { .Some(k) => s.shelf.choices.plugins[k] = c.clone(), .None => s.shelf.choices.plugins.push(c.clone()) }
+    s.keep_choices()
+}
+
+/// Switches a plugin on or off. Off, it hears and shows nothing.
+fn State.switch_plugin(mut s: State, i: u64) needs { std.sys.Fs } {
+    if i >= s.plugins.len() { return }
+    let c = s.plugin_choice(i)
+    c.on = !s.plugins[i].on
+    if c.on {
+        s.plugins[i].on = true
+        s.tell_one(i, .Start { kept: c.kept.clone() })
+        // It heard nothing while it was off.
+        s.tell_one(i, .Chat(s.told))
+    } else {
+        s.tell_one(i, .Stop)
+        s.plugins[i].on = false
+        s.plugins[i].look = hook.Look {}
+    }
+    s.keep_plugin(c)
+}
+
+fn State.tell_one(mut s: State, i: u64, move e: hook.Event) { if i < s.plugins.len() && s.plugins[i].on { s.plugins[i].mail.push((std.perf.now_ns(), move e)) } }
+fn State.tell(mut s: State, e: hook.Event) { for i in 0..s.plugins.len() { s.tell_one(i, e.clone()) } }
+
+/// Whether there is a chat for plugins to lie over.
+fn State.layer_shows(s: State) -> bool { s.prefs is .None && !s.editing() }
+
+/// The pane at a point in the chat, the topmost first: whose it is, and which.
+fn State.pane_at(s: State, x: f32, y: f32) -> Option<(u64, u64)> {
+    if !s.layer_shows() || s.picker is .Some(_) || y < 0.0 || y >= s.log_h() { return .None }
+    let i = s.plugins.len()
+    while i > 0 {
+        i -= 1
+        let j = s.plugins[i].look.panes.len()
+        while j > 0 {
+            j -= 1
+            let p: view hook.Pane = s.plugins[i].look.panes[j]
+            if x >= p.x && x < p.x + p.w && y >= p.y && y < p.y + p.h { return .Some((i, j)) }
+        }
+    }
+    .None
+}
+
+/// Whether the pointer has moved far enough for plugins to hear of it.
+fn State.pointer_far(s: State, x: f32, y: f32) -> bool {
+    std.f32.abs(x - s.pointer.x) + std.f32.abs(y - s.pointer.y) > 20.0 && s.layer_shows() && s.plugins.any({ p => p.on })
+}
+
+/// The menu of a pane.
+fn State.pane_menu(s: State, i: u64, j: u64) -> Menu {
+    let m = Menu {}
+    for c in s.plugins[i].look.panes[j].menu { if c.label.is_empty() { m.gap(0) } else { m.choice(0, c.label, c.ticked, .PluginDo { at: i, id: c.id.clone() }) } }
+    if !m.items.is_empty() { m.gap(0) }
+    m.add("Hide", .Plugin(i))
+    m
+}
+
+/// What the chat on screen is doing.
+fn Page.doing(p: Page, waiting: bool) -> hook.Doing {
+    if p.asking is .Some(_) { return .Asking }
+    if !p.running { return .Nothing }
+    let n = p.log.blocks.len()
+    if n > 0 && p.log.blocks[n - 1].running {
+        if p.log.blocks[n - 1].kind is .Tool { return .Tool }
+        if p.log.blocks[n - 1].kind is .Thinking { return .Thinking }
+    }
+    if waiting { .Waiting } else { .Answering }
+}
+
+/// Tells the plugins what is new about the chat.
+fn State.tell_chat(mut s: State) {
+    let size = ui.canvas.Pt { x: s.view_w, y: s.log_h() }
+    if size.x != s.told_size.x || size.y != s.told_size.y {
+        s.told_size = size
+        s.tell(.Size)
+    }
+    let c = hook.Chat { key: s.page.key, doing: s.page.doing(s.waiting()), prompt: s.page.prompt, completion: s.page.completion }
+    let was = s.told
+    if c == was { return }
+    s.told = c
+    s.tell(.Chat(c))
+    if c.key == was.key && c.doing is .Nothing && !(was.doing is .Nothing) {
+        let n = s.page.log.blocks.len()
+        s.tell(.Ended { failed: n > 0 && s.page.log.blocks[n - 1].failed })
+    }
+}
+
+/// How long the loop may wait before one of them has something to hear, in milliseconds. No time comes while nobody sees.
+fn State.plugin_wait(s: State, now: u64, seen: bool) -> u64 {
+    let least: u64 = 2000
+    for p in s.plugins {
+        if !p.mail.is_empty() { return 0 }
+        if !seen || !p.on || p.look.wake == 0 { continue }
+        let due = p.last + p.look.wake * 1000000
+        least = std.num.min(least, if due > now { (due - now + 999999) / 1000000 } else { 0 })
+    }
+    least
+}
+
+/// Lets each plugin hear what happened, and does what it asks for. True when there may be something new to draw.
+fn State.tend_plugins<P: hook.Set>(mut s: State, mut p: P, now: u64, seen: bool) -> bool needs { std.sys.Fs } {
+    if s.plugins.is_empty() { return false }
+    s.tell_chat()
+    let any = false
+    for i in 0..s.plugins.len() {
+        let mail = std.mem.take(mut s.plugins[i].mail)
+        let wake = s.plugins[i].look.wake * 1000000
+        // A little early is better than waiting for another turn of the loop.
+        if seen && s.plugins[i].on && wake > 0 && now >= s.plugins[i].last + wake / 10 * 9 {
+            s.plugins[i].last = now
+            mail.push((now, .Tick))
+        }
+        if mail.is_empty() { continue }
+        any = true
+        for (at, e) in mail {
+            let asks = p.hear(i, e, hook.Now { ns: at, w: s.view_w, h: s.log_h() })
+            for a in asks { s.grant(i, a) }
+        }
+        s.plugins[i].look = if s.plugins[i].on { p.look(i, hook.Now { ns: now, w: s.view_w, h: s.log_h() }) } else { hook.Look {} }
+    }
+    any
+}
+
+/// Does what a plugin asks for.
+fn State.grant(mut s: State, i: u64, a: hook.Ask) needs { std.sys.Fs } {
+    match a {
+        .Keep(t) => {
+            let c = s.plugin_choice(i)
+            if c.kept == t { return }
+            c.kept = t.clone()
+            c.on = s.plugins[i].on
+            s.keep_plugin(c)
+        }
+        .Notice(t) => s.say = .Some(t.clone())
+        .Type(t) => {
+            // While the system prompt is edited, the message box is set aside.
+            if std.mem.take(mut s.parked) is .Some(c) {
+                let box = c.clone()
+                box.insert(t)
+                s.parked = .Some(move box)
+                return
+            }
+            s.page.composer.insert(t)
+            s.follow_caret()
+            s.settle()
+        }
+        .Run(name) => {
+            // These are only the person's to give.
+            if name == "/permission" || name == "/delete" { return }
+            for c in commands().items { if c.label == name { s.wants.acts.push(c.act.clone()) } }
+        }
+    }
+}
+
+fn draw_panes(s: State, mut v: ui.View<Msg>) {
+    if !s.layer_shows() { return }
+    // The list for typing lies over them.
+    let floor = if s.picker is .Some(_) { s.log_h() - s.picker_h() } else { s.log_h() }
+    for i in 0..s.plugins.len() { for j in 0..s.plugins[i].look.panes.len() { if s.picker is .None || s.plugins[i].look.panes[j].y + s.plugins[i].look.panes[j].h <= floor { draw_pane(s, "pane$i-$j", s.plugins[i].look.panes[j], mut v) } } }
+}
+
+fn draw_pane(s: State, key: str, p: hook.Pane, mut v: ui.View<Msg>) {
+    v.col(key, ui.Box { h: .Fixed(s.log_h()), pad: ui.Insets { left: std.num.max(p.x, 0.0), top: std.num.max(p.y, 0.0) } }) { mut v =>
+        let look = v.style(ui.Style {
+            bg: p.fill, radius: p.radius, border_w: if p.border is .Some(_) { 1.0 } else { 0.0 }, border: p.border, clip_children: true
+            shadow_blur: if p.shadow > 0.0 { 24.0 } else { 0.0 }, shadow_dy: if p.shadow > 0.0 { 8.0 } else { 0.0 }, shadow_alpha: p.shadow, overlay: true, blocks_input: false
+        })
+        v.stack("pane", ui.Box { w: .Fixed(p.w), h: .Fixed(p.h), style: look }) { mut v =>
+            v.tris(p.tris)
+            if p.words.is_empty() { return }
+            // Paint shows only on a box of its own.
+            v.col("words", ui.Box { w: .Fixed(p.w), h: .Fixed(p.h) }) { mut v =>
+                for t in p.words { let _ = v.paint_text(t.text, ui.PaintText { at: ui.Rect { x: t.x, y: t.y, w: p.w, h: t.size * 1.5 }, color: t.color, font: ui.Font.sized(t.size, face_for(t.text, false)) }) }
+                v.spacer("room", .Fill, .Fixed(1.0))
+            }
+        }
+    }
+}
+
+/// The plugins that are on, for tests: name, status, and for each pane its place and what it shows.
+fn State.plugins_said(s: State) -> str {
+    let out = ""
+    for p in s.plugins {
+        if !p.on { continue }
+        out.push("${p.name}|${p.look.status}")
+        for x in p.look.panes { out.push("|${x.x.to_i64()} ${x.y.to_i64()} ${x.w.to_i64()} ${x.h.to_i64()} ${x.about}") }
+        out.push(" / ")
+    }
+    out
+}

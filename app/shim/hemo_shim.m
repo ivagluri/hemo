@@ -107,6 +107,12 @@ static bool run_system_key(NSEvent *e) {
 void hemo_size_hold(void) {}
 void hemo_size_keep(void) {}
 
+// 0 while no part of the window can be seen, such as behind another or in the Dock.
+uint32_t hemo_window_seen(void) {
+    for (NSWindow *w in NSApp.windows) if (w.isVisible && (w.occlusionState & NSWindowOcclusionStateVisible)) return 1;
+    return 0;
+}
+
 void hemo_keys_install(void) {
     static bool done;
     if (done) return;

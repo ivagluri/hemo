@@ -122,6 +122,7 @@ fn State.place_menu(s: State, x: f32, y: f32) -> Menu {
         return m
     }
     if y < 0.0 || y >= s.log_h() || s.editing() { return m }
+    if s.pane_at(x, y) is .Some((i, j)) { return s.pane_menu(i, j) }
     let picked = s.page.log.text_between(s.page.anchor, s.page.focus)
     m.add_if(!picked.is_empty(), "Copy", .CopyText(picked))
     let at = y - 6.0 + s.page.scroll

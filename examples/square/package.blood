@@ -1,0 +1,9 @@
+/// A plugin to copy from: a square that counts clicks.
+Package {
+    name: "square"
+    caps: []
+    deps: [
+        Dep { name: "hook" }
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+    ]
+}

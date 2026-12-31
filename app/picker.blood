@@ -25,6 +25,9 @@ pub enum Act {
     FoldProject(str)
     RemoveProject(str)
     ToggleSide
+    /// Switches a plugin on or off, and one of its own commands or choices.
+    Plugin(u64)
+    PluginDo { at: u64, id: str }
     Permission
     Prompt
     /// Opens the settings, or closes them.
@@ -175,9 +178,21 @@ pub fn commands() -> Picker {
     p
 }
 
-/// Hemo's commands, then the person's own and the skills. A file can't take the name of one of Hemo's.
-fn State.commands(s: State) -> Picker {
+/// Hemo's commands, then those of the plugins, which can't take the name of one of Hemo's.
+fn State.own_commands(s: State) -> Picker {
     let p = commands()
+    for i in 0..s.plugins.len() {
+        let x: view Plugged = s.plugins[i]
+        let more: Vec<Item> = [Item { label: "/${x.name}", detail: x.about.clone(), act: .Plugin(i) }]
+        if x.on { for c in x.commands { more.push(Item { label: "/${c.id}", detail: c.about.clone(), act: .PluginDo { at: i, id: c.id.clone() } }) } }
+        for it in move more { if !p.items.any({ y => y.label == it.label }) { p.items.push(it) } }
+    }
+    p
+}
+
+/// Those, then the person's own and the skills. A file can't take the name of one of Hemo's.
+fn State.commands(s: State) -> Picker {
+    let p = s.own_commands()
     for r in s.recipes {
         let label = "/${r.name}"
         if !r.for_person || p.items.any({ x => x.label == label }) { continue }

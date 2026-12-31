@@ -1,0 +1,136 @@
+/// All that a plugin can do. `plugins.md` says how to make one, and `examples/square` uses every part.
+///
+/// The window calls a plugin between two pictures, so what it does has to be quick. Places are in points from the top
+/// left of the chat, times in nanoseconds.
+namespace hook
+
+/// What a plugin has to have. Its package has one of these called `Plugin`, and `start()`, which makes one.
+pub trait Plugin {
+    /// One line in plain words for the list of commands, where `/name` switches the plugin on and off.
+    fn about(p: Self) -> str
+    /// Its own commands, besides `/name`. `id` is what is typed after the slash. Hemo's own win over them.
+    fn commands(p: Self) -> Vec<Command>
+    /// Something happened. It answers with what it wants from Hemo, often nothing: `[]`.
+    fn hear(mut p: Self, what: Event, now: Now) -> Vec<Ask>
+    /// What it shows from now on. Asked for after everything it hears.
+    fn look(p: Self, now: Now) -> Look
+}
+
+@derive(Eq)
+pub struct Command { pub id: str, pub about: str }
+
+@derive(Copy)
+pub struct Now {
+    /// Only the time between two of these means something.
+    pub ns: u64
+    /// How large the chat is.
+    pub w: f32
+    pub h: f32
+}
+
+pub enum Event {
+    /// It was switched on, or Hemo started. `kept` is what it last asked to `Keep`, or `""`. Its fields are as they were.
+    Start { kept: str }
+    /// It was switched off. It hears nothing more until the next `Start`.
+    Stop
+    /// The time it asked for with `Look.wake` has passed. This waits while nobody can see the chat.
+    Tick
+    /// The chat has another size.
+    Size
+    /// The chat on screen is another one, or does something else than before.
+    Chat(Chat)
+    /// The reply in the chat on screen has ended.
+    Ended { failed: bool }
+    /// The person typed or clicked somewhere.
+    Active
+    /// The pointer has moved a good way.
+    Pointer { x: f32, y: f32 }
+    /// The person pressed the left button on one of its panes, and then moved or let go, wherever that is.
+    Press { x: f32, y: f32 }
+    Drag { x: f32, y: f32 }
+    Release { x: f32, y: f32 }
+    /// One of its commands, or of the choices in a pane's menu.
+    Do(str)
+}
+
+/// What the chat on screen is doing.
+@derive(Copy, Eq, Show)
+pub enum Doing { Nothing, Waiting, Thinking, Tool, Answering, Asking }
+
+@derive(Copy, Eq)
+pub struct Chat {
+    /// The same for as long as this chat is open.
+    pub key: u64 = 0
+    pub doing: Doing = .Nothing
+    /// Tokens of the last request and its answer.
+    pub prompt: u64 = 0
+    pub completion: u64 = 0
+}
+
+pub enum Ask {
+    /// Remembers this text for the next `Start`. It replaces the last one.
+    Keep(str)
+    /// Shows a line at the bottom of the window for a moment.
+    Notice(str)
+    /// Puts text in the message box, at the caret. Only the person can send it.
+    Type(str)
+    /// Runs one of Hemo's own commands, such as `/new`. Not `/permission` or `/delete`, which are for the person.
+    Run(str)
+}
+
+pub struct Look {
+    /// What lies over the chat, from the back to the front.
+    pub panes: Vec<Pane> = []
+    /// A few words for the line at the bottom of the window.
+    pub status: str = ""
+    /// Milliseconds until the next `Tick`, counted from the last one. 0 asks for none.
+    pub wake: u64 = 0
+}
+
+/// A rounded panel over the chat. Clicks on it are the plugin's.
+pub struct Pane {
+    pub x: f32
+    pub y: f32
+    pub w: f32
+    pub h: f32
+    pub radius: f32 = 0.0
+    pub fill: Option<ui.Color> = .None
+    pub border: Option<ui.Color> = .None
+    /// How dark its shadow is, 0 to 1.
+    pub shadow: f32 = 0.0
+    /// Triangles and then words, placed from the pane's own top left. Nothing shows outside it.
+    pub tris: Vec<ui.engine.TriInst> = []
+    pub words: Vec<Words> = []
+    /// What a right click offers. Hemo adds Hide, which switches the plugin off.
+    pub menu: Vec<Choice> = []
+    /// What it shows, in words, for tests.
+    pub about: str = ""
+}
+
+/// One line of text.
+pub struct Words { pub x: f32, pub y: f32, pub text: str, pub size: f32 = 13.0, pub color: ui.Color }
+
+/// `id` comes back in `Event.Do`. Without a label it is a line between groups.
+pub struct Choice { pub id: str = "", pub label: str = "", pub ticked: bool = false }
+
+/// The plugins that Hemo was built with. `make-app.sh` writes one of these; nobody else needs to.
+pub trait Set {
+    fn count(p: Self) -> u64
+    fn name(p: Self, i: u64) -> str
+    fn about(p: Self, i: u64) -> str
+    fn commands(p: Self, i: u64) -> Vec<Command>
+    fn hear(mut p: Self, i: u64, what: Event, now: Now) -> Vec<Ask>
+    fn look(p: Self, i: u64, now: Now) -> Look
+}
+
+@derive(Copy)
+pub struct Nothing {}
+
+impl Set for Nothing {
+    fn count(p: Nothing) -> u64 { 0 }
+    fn name(p: Nothing, i: u64) -> str { "" }
+    fn about(p: Nothing, i: u64) -> str { "" }
+    fn commands(p: Nothing, i: u64) -> Vec<Command> { [] }
+    fn hear(mut p: Nothing, i: u64, what: Event, now: Now) -> Vec<Ask> { [] }
+    fn look(p: Nothing, i: u64, now: Now) -> Look { Look {} }
+}

@@ -270,6 +270,8 @@ fn State.act(mut s: State, move a: Act, reach: Reach, flags: Vec<std.sync.Atomic
             s.keep_choices()
             s.resize(s.win_w, s.view_h)
         }
+        .Plugin(i) => s.switch_plugin(i)
+        .PluginDo { at, id } => s.tell_one(at, .Do(id))
         .Permission => s.switch_access(reach.root)
         .RenameHere { chat, id } => s.start_rename(chat, id)
         .PopModel => s.menu = .Some(s.model_menu())

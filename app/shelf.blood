@@ -23,9 +23,13 @@ pub struct Card {
 @derive(std.Json)
 pub struct Project { pub id: str, pub name: str, pub folder: str, pub closed: bool = false }
 
+/// What is remembered of a plugin, also while Hemo is built without it: whether it is on, and what it keeps.
+@derive(std.Json)
+pub struct PluginChoice { pub name: str, pub on: bool = true, pub kept: str = "" }
+
 /// The last choices, used for new chats.
 @derive(std.Json)
-pub struct Choices { pub model: str = "", pub effort: str = "", pub side: bool = true, pub projects: Vec<Project> = [] }
+pub struct Choices { pub model: str = "", pub effort: str = "", pub side: bool = true, pub projects: Vec<Project> = [], pub plugins: Vec<PluginChoice> = [] }
 
 /// `data` is Hemo's folder, and `private` the temporary one for chats that are not saved.
 pub struct Shelf { pub data: str, pub private: str = "", pub chats: Vec<Card> = [], pub choices: Choices = Choices {} }

@@ -170,26 +170,32 @@ fn fit(bytes: [u8], w: u32, h: u32) -> image.Image fails { image.Error } {
 
 struct Options { folder: str = "", resume: str = "", model: str = "", script: str = "", panel: bool = false }
 
+/// Hemo without plugins. `with-plugins.sh` writes another `main` like this one, which starts it with some.
 pub fn main() -> u8 {
-    let net = http.ClientReactorConfig { allow_http: true, allow_private_ips: true }
-    provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup, http.Client.Reactor(net), hemo.Sandbox.Native, ui.WindowHost, Shim, Wake } {
-        let o = Options {}
-        let args = std.os.args()
-        let i: u64 = 0
-        while i + 1 < args.len() {
-            match args[i] {
-                "--folder" => o.folder = args[i + 1].clone()
-                "--resume" => o.resume = args[i + 1].clone()
-                "--model" => o.model = args[i + 1].clone()
-                "--panel" => o.panel = args[i + 1] == "yes"
-                "--script" => o.script = args[i + 1].clone()
-                _ => {}
-            }
-            i += 2
-        }
+    provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup, http.Client.Reactor(network()), hemo.Sandbox.Native, ui.WindowHost, Shim, Wake } {
+        let o = options(std.os.args())
         // A scripted run must not touch the person's own keys.
-        if o.script.is_empty() { provide { hemo.Keyring.Native } { start(o) } } else { provide { hemo.Keyring.Folder("${o.script}.keys") } { start(o) } }
+        if o.script.is_empty() { provide { hemo.Keyring.Native } { start(o, hook.Nothing {}) } } else { provide { hemo.Keyring.Folder("${o.script}.keys") } { start(o, hook.Nothing {}) } }
     }
+}
+
+pub fn network() -> http.ClientReactorConfig { http.ClientReactorConfig { allow_http: true, allow_private_ips: true } }
+
+pub fn options(args: [str]) -> Options {
+    let o = Options {}
+    let i: u64 = 0
+    while i + 1 < args.len() {
+        match args[i] {
+            "--folder" => o.folder = args[i + 1].clone()
+            "--resume" => o.resume = args[i + 1].clone()
+            "--model" => o.model = args[i + 1].clone()
+            "--panel" => o.panel = args[i + 1] == "yes"
+            "--script" => o.script = args[i + 1].clone()
+            _ => {}
+        }
+        i += 2
+    }
+    o
 }
 
 /// What starting up found: what stays fixed, the settings, keys from the environment, and any problem.
@@ -234,7 +240,7 @@ fn look(o: Options) -> Found needs { std.sys.Fs, std.sys.Env, std.sys.Process } 
     move f
 }
 
-fn start(o: Options) -> u8
+pub fn start<P: hook.Set>(o: Options, move plugins: P) -> u8
     needs { http.Client, hemo.Sandbox, std.tasks.Tasks, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Stdio, ui.WindowHost, Shim, Wake, hemo.Keyring } {
     // A scripted run draws off screen, so it never takes the keyboard from the person at the computer.
     // Video frames don't draw off screen, so `--panel yes` uses a panel that can't take focus or the mouse.
@@ -272,6 +278,7 @@ fn start(o: Options) -> u8
     if !found.problem.is_empty() { s.page.log.push(Block { kind: .Note, text: found.problem.clone(), failed: true }) }
     s.read_all()
     s.read_recipes()
+    s.plug_in(plugins)
     let script = if o.script.is_empty() { Script {} } else { Script.load(o.script) }
     let jobs = std.sync.Channel.new<Work>(0)
     defer std.sync.Channel.release(move jobs)
@@ -294,7 +301,7 @@ fn start(o: Options) -> u8
         defer ticks.close()
         // Closing the window stops every model and command before the app leaves.
         defer stop_all(flags)
-        window_loop(mut sh, mut s, b, mut script, jobs, ticks, news, flags, mail, slot)
+        window_loop(mut sh, mut s, b, mut script, jobs, ticks, news, flags, mail, slot, mut plugins)
     }
 }
 
@@ -468,7 +475,7 @@ fn State.resize(mut s: State, w: f32, h: f32) needs { std.sys.Fs } {
     s.settle()
 }
 
-fn window_loop(mut sh: ui.Window, mut s: State, b: Boot, mut script: Script, jobs: std.sync.Channel<Work>, ticks: std.sync.Channel<u64>, news: std.sync.Channel<News>, flags: Vec<std.sync.Atomic<u64>>, mail: std.sync.Mutex<Vec<Steer>>, slot: Option<ui.ExternalSlot>) -> u8
+fn window_loop<P: hook.Set>(mut sh: ui.Window, mut s: State, b: Boot, mut script: Script, jobs: std.sync.Channel<Work>, ticks: std.sync.Channel<u64>, news: std.sync.Channel<News>, flags: Vec<std.sync.Atomic<u64>>, mail: std.sync.Mutex<Vec<Steer>>, slot: Option<ui.ExternalSlot>, mut plugins: P) -> u8
     needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, ui.WindowHost, Shim, hemo.Keyring } {
     let w = ui.Scene.open<Msg>(512, W, H)
     let no_event = ui.engine.HostEvent { kind: 0, mods: 0, a: 0, b: 0, t_ns: 0 }
@@ -483,6 +490,9 @@ fn window_loop(mut sh: ui.Window, mut s: State, b: Boot, mut script: Script, job
     loop {
         let playing = match s.film { .Some(f) => f.playing || !f.shown, .None => false }
         let wait: u64 = if s.wants.waiting() || s.menu is .Some(_) || !s.toggles.is_empty() { 0 } else if playing { 6 } else if scripted { 15 } else if s.waiting() { 60 } else if s.notice.is_empty() { 2000 } else { 200 }
+        // Plugins only move where somebody can see them.
+        let seen = s.layer_shows() && s.plugins.any({ x => x.on }) && (scripted || Shim.window_seen() == 1)
+        wait = std.num.min(wait, s.plugin_wait(std.perf.now_ns(), seen))
         let open = {
             let into: [ui.engine.HostEvent] = std.buf.slice_mut<ui.engine.HostEvent>(mut ev, 0, 64)
             sh.poll_inputs_with(wait, mut into, mut w, mut s, text, draw, on)
@@ -504,6 +514,7 @@ fn window_loop(mut sh: ui.Window, mut s: State, b: Boot, mut script: Script, job
             w.invalidate()
         }
 
+        if s.tend_plugins(mut plugins, now, seen) { w.invalidate() }
         let turn = now / SPIN_NS
         if s.waiting() && turn != s.spin {
             s.spin = turn

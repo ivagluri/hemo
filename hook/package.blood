@@ -1,0 +1,6 @@
+/// What a plugin and Hemo's window say to each other. Plain data both ways, and no access to files, the network or programs.
+Package {
+    name: "hook"
+    caps: []
+    deps: [Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }]
+}

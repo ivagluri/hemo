@@ -500,6 +500,9 @@ void hemo_size_keep(void) {
     xcb_flush(g_link.c);
 }
 
+// Whether the window can be seen is not known here.
+uint32_t hemo_window_seen(void) { return 1; }
+
 // Takes files or a picture off the clipboard, to be collected like drops. Returns 0 when it holds text or nothing.
 uint32_t hemo_paste(void) {
     static Link l;
