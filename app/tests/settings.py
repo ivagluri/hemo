@@ -18,7 +18,7 @@ try:
         "key , cmd", "sleep 50", dump("first"), "key enter", "sleep 50", dump("blank"),
         "type http://example.com/v1", "key tab", "sleep 50", dump("refused"), "key tab shift", dump("again"),
         "key a cmd", f"type {URL[:-3]}", "key tab", "sleep 400", dump("lost"), "key tab shift", f"type {URL[7:]}/", "key tab", "sleep 400", dump("models"), f"shot {SHOTS}/s1-server.png",
-        "type two words", "key tab", "sleep 50", dump("badkey"), "key tab shift", "key a cmd", "type sk-sesame", dump("typing"), f"shot {SHOTS}/s2-key.png", "key c cmd", "sleep 50", dump("copy"), "key tab", "sleep 500", dump("kept"), "type start-it --now", "key tab",
+        "type two words", "key tab", "sleep 50", dump("badkey"), "key tab shift", "key a cmd", "type sk-sesame", dump("typing"), f"shot {SHOTS}/s2-key.png", "key c cmd", "sleep 50", dump("copy"), "key tab", "sleep 500", dump("kept"), "type start-it --now", "key tab", "sleep 50", "key tab",
         "type 128k", "key tab", "sleep 50", "key space", "sleep 50", dump("set"), "key down", "sleep 50", "key space", "sleep 50", dump("sees"),
         "key escape", "sleep 50", dump("list"), f"shot {SHOTS}/s3-list.png", "key escape", "sleep 50", dump("closed"),
         "type say hello", "key enter", "sleep 600", dump("sent"), f"shot {SHOTS}/s4-waiting.png", "wait", dump("answered"),
@@ -48,9 +48,24 @@ try:
     # The mouse, typing that is not finished when the app quits, and showing a chat instead.
     row = lambda n: 30 + 26 * n + 13
     d = play(["key , cmd", "sleep 50", f"click 60 {row(1)}", "sleep 400", dump("open"), f"click 200 {row(3)}", "sleep 50", dump("key"), "key escape", "key n cmd", "sleep 100", dump("chat"),
-              "key , cmd", "sleep 50", "key enter", "sleep 400", "key tab", "key tab", "key tab", "key a cmd", "type 4096", "key q cmd"])
+              "key , cmd", "sleep 50", "key enter", "sleep 400", "key tab", "key tab", "key tab", "key tab", "key a cmd", "type 4096", "key q cmd"])
     assert URL in d["open"][0]["prefs"] and "typing: " in d["key"][0]["prefs"] and d["chat"][0]["prefs"] == "", d["key"][0]
     assert saved()[0]["model"][0]["context"] == 4096, saved()
+
+    # A server gets another name, and the chats, what new ones start with and the key all stay with it.
+    cards = lambda: [json.load(open(f"{T}/data/chats/{c}/card.json"))["model"] for c in os.listdir(T + "/data/chats")]
+    was = URL[7:-3]
+    assert cards() == [was + "/m"], cards()
+    fields = ["key , cmd", "sleep 50", "key enter", "sleep 400", "key tab", "key tab", "key tab"]
+    d = play([*fields, dump("name"), "key a cmd", "type a/b", "key tab", "sleep 50", dump("slash"), "key tab shift", "key a cmd", "type my box", "key tab", "sleep 400", dump("named"), f"shot {SHOTS}/s9-name.png", "key escape", "sleep 50", dump("back"),
+              "key escape", "sleep 50", dump("page")])
+    assert d["name"][0]["prefs"].endswith("typing: " + was) and "can't have a slash" in d["slash"][0]["prefs"], (d["name"][0], d["slash"][0])
+    assert "Asking" not in d["named"][0]["prefs"] and "my box" in d["back"][0]["prefs"] and d["page"][0]["model"] == "my box/m", (d["named"][0], d["page"][0])
+    assert saved()[0]["name"] == "my box" and cards() == ["my box/m"] and json.load(open(T + "/data/Choices.json"))["model"] == "my box/m", (saved(), cards())
+    title = next(json.load(open(f"{T}/data/chats/{c}/card.json"))["title"] for c in os.listdir(T + "/data/chats"))
+    d = play(["sleep 200", f"side {title}", "sleep 100", dump("old"), "type say again", "key enter", "sleep 200", "wait", dump("sent")])
+    assert d["old"][0]["model"] == "my box/m" and "said again" in d["sent"][1], d["sent"]
+    assert json.loads(open(T + "/requests").read().strip().split("\n")[-1])["auth"] == "Bearer sk-sesame"
 
     # The gear opens and closes the settings. Text gets larger and smaller with keys, a typed size and the slider, and stays so.
     size = lambda: json.load(open(FILE))["text_size"]

@@ -4,7 +4,7 @@ namespace app
 
 /// Something the keyboard can stop at. Models are counted within the provider shown.
 @derive(Copy, Eq, Show)
-pub enum Stop { Back, Provider(u64), Add, Prompt, Percent, Url, Key, Start, Context(u64), Sees(u64), Remove, Tool(u64), AddTool, Command, Name, Folder, On, Others, Size }
+pub enum Stop { Back, Provider(u64), Add, Prompt, Percent, Url, Key, Start, Called, Context(u64), Sees(u64), Remove, Tool(u64), AddTool, Command, Name, Folder, On, Others, Size }
 
 pub struct Cell { pub col: u64, pub text: str, pub tone: Tone = .Text, pub stop: Option<Stop> = .None, pub cols: u64 = 0 }
 
@@ -42,7 +42,7 @@ priv const FIELD: u64 = 15
 priv const TOOL_FIELD: u64 = 19
 priv const SIZE_COLS: u64 = 10
 
-fn is_field(s: Stop) -> bool { s is .Percent | .Size | .Url | .Key | .Start | .Context(_) | .Command | .Name | .Folder }
+fn is_field(s: Stop) -> bool { s is .Percent | .Size | .Url | .Key | .Start | .Called | .Context(_) | .Command | .Name | .Folder }
 /// A field of the first screen, which belongs to no server.
 fn is_own_field(s: Stop) -> bool { s is .Percent | .Size }
 fn is_tool_field(s: Stop) -> bool { s is .Command | .Name | .Folder }
@@ -62,6 +62,7 @@ fn field_text(s: hemo.Settings, p: Prefs, stop: Stop) -> str {
     match stop {
         .Url => s.provider[i].base_url.clone()
         .Start => s.provider[i].start_command.clone()
+        .Called => s.provider[i].name.clone()
         .Context(k) => if k < s.provider[i].model.len() && s.provider[i].model[k].size() > 0 { "${s.provider[i].model[k].size()}" } else { "" }
         _ => ""
     }
@@ -132,6 +133,7 @@ pub fn Prefs.rows(p: Prefs, s: hemo.Settings, cols: u64) -> Vec<Vec<Cell>> {
     out.push([Cell { col: 0, text: "API key", tone: .Dim }, Cell { col: FIELD, text: about, tone: .Dim, stop: .Some(.Key), cols: wide }])
     let none = x.start_command.is_empty()
     out.push([Cell { col: 0, text: "Start command", tone: .Dim }, Cell { col: FIELD, text: if none { "Runs when a message can't reach the server" } else { x.start_command.clone() }, tone: if none { .Dim } else { .Text }, stop: .Some(.Start), cols: wide }])
+    out.push([Cell { col: 0, text: "Name", tone: .Dim }, Cell { col: FIELD, text: if x.name.is_empty() { "From the address" } else { x.name.clone() }, tone: if x.name.is_empty() { .Dim } else { .Text }, stop: .Some(.Called), cols: wide }])
     out.push([Cell { col: FIELD, text: p.why.clone(), tone: .Warn }])
     // Room for the context size and the last column.
     let ids: u64 = 10
@@ -415,7 +417,8 @@ fn State.change(mut s: State, c: Change) needs { std.sys.Fs, std.sys.Clock, hemo
             }
             if why.is_empty() {
                 s.keep_settings()
-                if stop is .Url | .Key { s.read_models(provider) }
+                // An answer still on its way is for the old name.
+                if stop is .Url | .Key | .Called { s.read_models(provider) }
                 if stop is .Command | .Folder { s.check_server(provider) }
             }
         }
@@ -424,7 +427,7 @@ fn State.change(mut s: State, c: Change) needs { std.sys.Fs, std.sys.Clock, hemo
 }
 
 /// Puts a typed value into the settings, or says why it can't be.
-fn State.set_field(mut s: State, i: u64, stop: Stop, text: str) -> str needs { std.sys.Clock, hemo.Keyring } {
+fn State.set_field(mut s: State, i: u64, stop: Stop, text: str) -> str needs { std.sys.Fs, std.sys.Clock, hemo.Keyring } {
     match stop {
         .Percent => {
             let .Some(n) = hemo.parse_percent(text) else { return "Write a number from 20 to 95, or 0 for off." }
@@ -452,6 +455,14 @@ fn State.set_field(mut s: State, i: u64, stop: Stop, text: str) -> str needs { s
             }
         }
         .Start => s.settings.provider[i].start_command = text.clone()
+        .Called => {
+            if text.is_empty() { return "A server needs a name." }
+            // A model is remembered as the server's name, a slash and its own.
+            if text.contains("/") { return "A name can't have a slash." }
+            for k in 0..s.settings.provider.len() { if k != i && s.settings.provider[k].name == text { return "Another server has that name." } }
+            let old = std.mem.replace(mut s.settings.provider[i].name, text.clone())
+            if !old.is_empty() { s.server_renamed(old, text) }
+        }
         .Context(k) => {
             let .Some(n) = hemo.parse_size(text) else { return "Write the context as a number of tokens, such as 131072 or 128k." }
             if k < s.settings.provider[i].model.len() { s.settings.provider[i].model[k].context = if n == s.settings.provider[i].model[k].server_context { 0 } else { n } }
@@ -474,6 +485,28 @@ fn State.set_field(mut s: State, i: u64, stop: Stop, text: str) -> str needs { s
     }
     ""
 }
+
+/// Keeps every chat, and what new ones start with, on the models of a server that has another name now.
+fn State.server_renamed(mut s: State, old: str, new: str) needs { std.sys.Fs } {
+    s.settings.default_model = moved_model(s.settings.default_model, old, new)
+    s.page.model = moved_model(s.page.model, old, new)
+    for p in mut s.away { p.model = moved_model(p.model, old, new) }
+    for k in mut s.keys { if k.0 == old { k.0 = new.clone() } }
+    let last = moved_model(s.shelf.choices.model, old, new)
+    if last != s.shelf.choices.model {
+        s.shelf.choices.model = last
+        s.keep_choices()
+    }
+    // Saving one can change their order.
+    let cards = [c.clone() for c in s.shelf.chats if c.model.starts_with("$old/")]
+    for c in mut cards {
+        c.model = moved_model(c.model, old, new)
+        s.keep_card(c)
+    }
+}
+
+/// `server/model` with the server's new name, if it is that one's.
+pub fn moved_model(model: str, old: str, new: str) -> str { if model.starts_with("$old/") { "$new${model[old.len()..model.len()]}" } else { model.clone() } }
 
 /// A name for a new tool server: the program its command runs, with a number if another has that.
 fn State.free_tool_name(s: State, command: str) -> str {

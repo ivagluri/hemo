@@ -9,8 +9,8 @@ test "Tab goes through every stop and round, arrows keep to a column" {
     let rows = p.rows(two(), 100)
     let at = app.Stop.Back
     let seen: Vec<app.Stop> = []
-    for _ in 0..9 { seen.push(at); at = app.next_stop(rows, at, .Next) }
-    assert seen == [app.Stop.Back, .Url, .Key, .Start, .Context(0), .Sees(0), .Context(1), .Sees(1), .Remove] && at == .Back
+    for _ in 0..10 { seen.push(at); at = app.next_stop(rows, at, .Next) }
+    assert seen == [app.Stop.Back, .Url, .Key, .Start, .Called, .Context(0), .Sees(0), .Context(1), .Sees(1), .Remove] && at == .Back
     assert app.next_stop(rows, .Sees(0), .Down) == .Sees(1) && app.next_stop(rows, .Sees(1), .Up) == .Sees(0)
     assert app.next_stop(rows, .Back, .Up) == .Back && app.next_stop(rows, .Remove, .Down) == .Remove
 }
@@ -27,6 +27,11 @@ test "a tool server's page has its own stops, and its cells don't overlap" {
             for r in q.rows(s, cols) { for i in 1..r.len() { assert r[i - 1].col + app.text_cols(r[i - 1].text) <= r[i].col } }
         }
     }
+}
+
+test "a renamed server keeps its own models, and only those" {
+    assert app.moved_model("10.0.0.1/org/m", "10.0.0.1", "box") == "box/org/m"
+    assert app.moved_model("10.0.0.1:81/m", "10.0.0.1", "box") == "10.0.0.1:81/m" && app.moved_model("", "a", "b") == ""
 }
 
 test "cells never overlap, however narrow the window" {

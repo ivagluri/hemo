@@ -24,7 +24,7 @@ Needs Blood 0.0.25, and an Apple silicon Mac or a Linux PC. Linux needs [a few m
 open build/Hemo.app                 # on Linux: build/Hemo
 ```
 
-Everything is in `~/Hemo` (`$HEMO_HOME` overrides it): `Settings.json`, `System prompt.md`, and in `chats` a folder for each chat with its record, `chat.jsonl`, and whatever it made. Cmd-comma, or Ctrl-comma on Linux, opens the settings: add a server by its address, and its models are read from it. An API key typed there goes to the Keychain, or to the desktop's keyring on Linux. `Commands` and `Skills` there hold Markdown files that `/name` starts. `/mcp` adds tool servers (MCP over stdio), by the command that starts them.
+Everything is in `~/Hemo` (`$HEMO_HOME` overrides it): `Settings.json`, `System prompt.md`, and in `chats` a folder for each chat with its record, `chat.jsonl`, and whatever it made. Cmd-comma, or Ctrl-comma on Linux, opens the settings: add a server by its address, and its models are read from it. Its name can be changed there too, and chats keep their model. An API key typed there goes to the Keychain, or to the desktop's keyring on Linux. `Commands` and `Skills` there hold Markdown files that `/name` starts. `/mcp` adds tool servers (MCP over stdio), by the command that starts them.
 
 `Prompts.toml` is there too, written by Hemo with everything commented out; `/engineprompts` shows it. Take the `#` off a text or a number to change it, and it counts from your next message on. If Hemo can't use what you wrote, it says why and sends nothing. What you leave alone follows Hemo's defaults, also after an update. The system prompt has a file of its own, `System prompt.md`, which `/systemprompt` edits.
 
