@@ -8,7 +8,7 @@ A plugin adds something to Hemo's window. What the *model* can do is extended wi
 
 1. Copy `examples/square` to `plugins/NAME`. `NAME` has only small letters, digits and `_`.
 2. In `package.blood` set `name` to `NAME`. In the `.blood` file, start with `namespace NAME`. Keep a `pub struct Plugin`, a `pub fn start() -> Plugin`, and `impl hook.Plugin for Plugin`.
-3. `blood check && blood test`. `blood guide` explains the language.
+3. `blood test` while you work, then `blood check && blood lint` once. `blood guide` explains the language.
 4. `./make-app.sh`. It finds the plugins in `plugins/`, and says which it builds in. A package there without a `Plugin`, such as one that several plugins share, is left out.
 5. Quit Hemo and start the new one. The plugin is on, and `/NAME` switches it off and on.
 
@@ -26,7 +26,7 @@ Hemo calls `hear` with each thing that happens, and then `look` for what to show
 
 ## What it can't do
 
-- Open files, use the network or run programs. The interface has no way to, and Blood refuses the build.
+- Open files, use the network or run programs. The interface has no way to, and Blood refuses the build, whatever `caps` says. Leave it `[]`.
 - Read the chat's text, or change what the model gets.
 - Send a message. `.Type` puts text in the message box, and the person sends it.
 - Survive its own crash: a plugin is part of the app, so one that fails, such as with an index out of range, takes Hemo down. If that happens at the start, move its folder out of `plugins/` and build again.

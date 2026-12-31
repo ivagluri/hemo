@@ -6,7 +6,7 @@ A native chat and coding agent for local models, on macOS and Linux, written in 
 
 **This is an experiment with Blood and a personal tool, not a production app.** It is entirely AI-built. Blood itself is pre-alpha, so expect rough edges, and no support.
 
-It streams chats with any OpenAI-compatible server, runs sandboxed tools, shows pictures and videos in place, and takes MCP tool servers, Markdown commands and skills.
+It streams chats with any OpenAI-compatible server, shows tool calls while the model still writes them, runs them in a sandbox, shows pictures and videos in place, and takes MCP tool servers, Markdown commands and skills.
 
 Nothing it tells a model is hidden: `~/Hemo/Prompts.toml` lists every text of Hemo's own, the names of its tools and their arguments, and the limits on what a model gets, each with what it is for, and you can change them. The defaults are in [engine/prompts.blood](engine/prompts.blood).
 
@@ -14,6 +14,7 @@ Nothing it tells a model is hidden: `~/Hemo/Prompts.toml` lists every text of He
 |---|---|
 | `engine/` | The agent: chat log, model requests, sandboxed tools and the loop. No interface. |
 | `app/` | The window: chat list, chat view, message box, and the threads that run the engine. |
+| `hook/` | What a [plugin](#plugins) and the window say to each other. `examples/square` is a plugin to copy from. |
 | `console/` | The engine on a command line, for testing it without the window. |
 | `spike/` | The stage 0 test window. Throwaway. |
 
