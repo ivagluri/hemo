@@ -74,7 +74,8 @@ class H(BaseHTTPRequestHandler):
         self.end_headers()
         try:
             if "This chat is about to be shortened" in ask:
-                time.sleep(0.4)
+                # Long enough to be stopped, also while all suites run at once.
+                time.sleep(1.5)
                 self.event({"reasoning_content": "What mattered?"})
                 self.event({"content": f"SUMMARY of {len(msgs)} messages"}, "stop")
             elif ask.startswith("Write a title"):
