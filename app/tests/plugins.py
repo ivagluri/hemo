@@ -32,6 +32,11 @@ try:
     assert square(d, "tool")[0] == "square 2 Tool" and square(d, "end")[0] == "square 2 Nothing done", [d[x][0]["plugins"] for x in ("tool", "end")]
     assert saved()["square"] == {"name": "square", "on": True, "kept": "2"}, saved()
 
+    # It hears of a tool call that failed, and nothing of one that was stopped.
+    d = play(["type run false", "key enter", "wait", "sleep 200", dump("failed"), "type run sleep 9", "key enter", "sleep 1500", "key escape", "wait", "sleep 200", dump("stopped")], *WORK)
+    assert square(d, "failed")[0] == "square 2 Nothing done, 1 failed", d["failed"][0]["plugins"]
+    assert square(d, "stopped")[0].endswith(", 1 failed"), d["stopped"][0]["plugins"]
+
     # It remembers the count, follows a drag that ends outside it, and is out of the way while settings show.
     d = play([
         dump("again"), f"drag 50 {TOP + 50} 350 {TOP + 250}", "sleep 100", dump("moved"), "key , cmd", "sleep 100", f"click 350 {TOP + 250}", "sleep 100", "key escape", "sleep 100", dump("back"),

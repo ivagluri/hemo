@@ -13,6 +13,8 @@ pub struct Plugin {
     ticks: u64 = 0
     chat: hook.Chat = hook.Chat {}
     ended: str = ""
+    /// How many tool calls have failed.
+    misses: u64 = 0
 }
 
 pub fn start() -> Plugin { Plugin {} }
@@ -32,6 +34,7 @@ impl hook.Plugin for Plugin {
             .Start { kept } => p.count = std.num.parse_u64(kept) ?? 0
             .Tick => p.ticks += 1
             .Chat(c) => p.chat = c
+            .Called { failed } => if failed { p.misses += 1 }
             .Ended { failed } => p.ended = if failed { " failed" } else { " done" }
             .Press { x, y } => {
                 p.held = .Some((x - p.x, y - p.y))
@@ -73,7 +76,7 @@ impl hook.Plugin for Plugin {
             tris: [fold], words: [hook.Words { x: 12.0, y: 22.0, text: "${p.count}", size: 22.0, color: white }]
             menu: [hook.Choice { id: "zero", label: "Count From 0" }], about: "count ${p.count}"
         }
-        hook.Look { panes: [pane], status: "square ${p.count} ${std.text.show(p.chat.doing).replace("Doing.", "")}${p.ended}", wake: if p.ticks < 3 { 100 } else { 0 } }
+        hook.Look { panes: [pane], status: "square ${p.count} ${std.text.show(p.chat.doing).replace("Doing.", "")}${p.ended}${if p.misses > 0 { ", ${p.misses} failed" } else { "" }}", wake: if p.ticks < 3 { 100 } else { 0 } }
     }
 }
 

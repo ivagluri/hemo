@@ -381,6 +381,7 @@ fn State.news(mut s: State, move n: News, reach: Reach, mail: std.sync.Mutex<Vec
     let at: Option<u64> = .None
     let who: Option<Page> = .None
     if s.page.key == key {
+        if what is .Show(x) && x is .ToolEnd { failed, .. } && flags[s.page.flag].load(.Acquire) & STOP == 0 { s.tell(.Called { failed }) }
         at = s.page.hear(move what)
         if ended {
             // A stop pressed just as the reply ended is still a stop.

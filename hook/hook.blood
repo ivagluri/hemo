@@ -39,6 +39,9 @@ pub enum Event {
     Size
     /// The chat on screen is another one, or does something else than before.
     Chat(Chat)
+    /// A tool call in the chat on screen has ended. One that was refused or skipped counts as failed, and nothing comes for
+    /// calls that the person stopped.
+    Called { failed: bool }
     /// The reply in the chat on screen has ended.
     Ended { failed: bool }
     /// The person typed or clicked somewhere.
