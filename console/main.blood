@@ -127,7 +127,7 @@ fn parse(args: Vec<str>) -> Options fails { Problem } {
 pub fn main() -> u8 {
     // Settings.find has already refused plain http to anything but a local address.
     let net = http.ClientReactorConfig { allow_http: true, allow_private_ips: true }
-    provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup, http.Client.Reactor(net), hemo.Sandbox.Native } {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup, tls.awslc.Sys, tls.awslc.Live, http.Client.Reactor(net), hemo.Sandbox.Native } {
         try { go(std.os.args())? } catch {
             Problem { why } => complain(why)
             hemo.BadSettings { why } => complain(why)

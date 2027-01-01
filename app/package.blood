@@ -1,7 +1,6 @@
 /// Hemo's window.
 Package {
     name: "app"
-    entry: "app.main"
     deps: [
         Dep { name: "engine", caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler] }
         Dep { name: "hook" }

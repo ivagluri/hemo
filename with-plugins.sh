@@ -5,10 +5,6 @@ set -eu
 cd "$(dirname "$0")"
 out=$1
 shift
-if [ $# = 0 ]; then
-    echo "plugins: none"
-    exec blood build app.main -o "$out"
-fi
 names="" deps="" fields="" starts="" n=0
 for dir in "$@"; do
     name=$(basename "$dir")
@@ -22,7 +18,7 @@ for dir in "$@"; do
     starts="$starts${starts:+, }a$n: $name.start()"
     n=$((n + 1))
 done
-echo "plugins:$names"
+echo "plugins:${names:- none}"
 
 # One line for each plugin in a function that passes something on. usage: arms TEXT, with @ for the plugin and % for its name
 arms() {
@@ -45,6 +41,7 @@ $deps        Dep { name: "app", caps: [.Clock, .Env, .Fs, .Net, .Process, .Rando
         Dep { name: "hook" }
         Dep { name: "engine", caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler] }
         Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "tls.awslc", source: .Blood, allow_ffi: true, caps: [.Fs, .Random] }
         Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
     ]
 }
@@ -88,8 +85,9 @@ $(arms '@.look(now)' 'hook.Look {}')
 fn all() -> All { All { $starts } }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup, http.Client.Reactor(app.network()), hemo.Sandbox.Native, ui.WindowHost, app.Shim, app.Wake } {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup, tls.awslc.Sys, tls.awslc.Live, http.Client.Reactor(app.network()), hemo.Sandbox.Native, ui.WindowHost, app.Shim, app.Wake } {
         let o = app.options(std.os.args())
+        // A scripted run must not touch the person's own keys.
         if o.script.is_empty() { provide { hemo.Keyring.Native } { app.start(o, all()) } } else { provide { hemo.Keyring.Folder("\${o.script}.keys") } { app.start(o, all()) } }
     }
 }

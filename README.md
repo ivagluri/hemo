@@ -18,7 +18,7 @@ Nothing it tells a model is hidden: `~/Hemo/Prompts.toml` lists every text of He
 | `console/` | The engine on a command line, for testing it without the window. |
 | `spike/` | The stage 0 test window. Throwaway. |
 
-Needs Blood 0.0.25, and an Apple silicon Mac or a Linux PC. Linux needs [a few more things](#linux).
+Needs Blood 0.0.30, and an Apple silicon Mac or a Linux PC. Linux needs [a few more things](#linux). HTTPS goes through AWS-LC, which Blood downloads at the first build; Blood's own part of that is not audited.
 
 ```sh
 ./make-app.sh                       # builds build/Hemo.app, or build/Hemo on Linux

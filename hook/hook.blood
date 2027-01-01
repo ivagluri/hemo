@@ -125,15 +125,3 @@ pub trait Set {
     fn hear(mut p: Self, i: u64, what: Event, now: Now) -> Vec<Ask>
     fn look(p: Self, i: u64, now: Now) -> Look
 }
-
-@derive(Copy)
-pub struct Nothing {}
-
-impl Set for Nothing {
-    fn count(p: Nothing) -> u64 { 0 }
-    fn name(p: Nothing, i: u64) -> str { "" }
-    fn about(p: Nothing, i: u64) -> str { "" }
-    fn commands(p: Nothing, i: u64) -> Vec<Command> { [] }
-    fn hear(mut p: Nothing, i: u64, what: Event, now: Now) -> Vec<Ask> { [] }
-    fn look(p: Nothing, i: u64, now: Now) -> Look { Look {} }
-}
