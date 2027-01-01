@@ -34,7 +34,7 @@ const HOUR_MS: u64 = 3600000
 /// Runs one turn. Fails only when the chat log can't be written, because going on would lose work.
 pub fn run_turn(move c: Chat, move s: Setup, text: str) -> Turn
     needs { http.Client, std.sys.Fs, std.sys.Process, std.sys.Clock, Sandbox, Front, Servers } fails { std.sys.IoError } {
-    c.say(s, Message { text: text.clone(), pictures: s.attached.clone() })?
+    c.say(s, Message { text: text.clone(), pictures: s.attached.clone() }, false)?
     let w = s.place.prompts.clone()
     let tools = c.tools(s.model.images, w)
     let most = if s.max_steps > 0 { s.max_steps } else { w.number("max_steps") }
@@ -50,7 +50,8 @@ pub fn run_turn(move c: Chat, move s: Setup, text: str) -> Turn
         let stop = Front.stopped()
         let more = if stop { Option<Message>.None } else { Front.steered() }
         if more is .Some(m) {
-            c.say(s, m)?
+            // After an answer the task is done, and the message starts a new turn.
+            c.say(s, m, !answered)?
             // The person has stepped in, so what went before is no sign of being stuck.
             steps = 0
             score = 0
@@ -183,10 +184,10 @@ fn run_call(s: Setup, call: Call, have: Vec<str>, mut fresh: Vec<str>) -> Outcom
     }
 }
 
-/// Adds what the person said to the chat. A picture that can't be used is said to be missing.
-fn Chat.say(mut c: Chat, s: Setup, m: Message) needs { std.sys.Fs, std.sys.Clock, Front } fails { std.sys.IoError } {
+/// Adds what the person said to the chat. With `steer` the turn goes on, and its thinking stays. A picture that can't be used is said to be missing.
+fn Chat.say(mut c: Chat, s: Setup, m: Message, steer: bool) needs { std.sys.Fs, std.sys.Clock, Front } fails { std.sys.IoError } {
     let text = m.text.clone()
-    if c.left_out(c.events.len()) is .Some(x) { Front.show(.Meant(x)) }
+    if !steer && c.left_out(c.events.len()) is .Some(x) { Front.show(.Meant(x)) }
     let given = ""
     let kind = ""
     let w: view Prompts = s.place.prompts
@@ -206,7 +207,7 @@ fn Chat.say(mut c: Chat, s: Setup, m: Message) needs { std.sys.Fs, std.sys.Clock
             }
         }
     }
-    c.append(Event { kind: "user", text, given, name: kind, pictures })?
+    c.append(Event { kind: "user", text, given, name: kind, steer, pictures })?
 }
 
 /// Goes up when a call gives a result it gave before in this turn, and down by more when something new

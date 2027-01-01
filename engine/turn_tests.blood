@@ -281,7 +281,7 @@ test "steering waits for the tool that runs, and the rest of its batch is not ru
 
 fn steer_in_batch(state: std.sync.Atomic<u64>) fails { std.sys.IoError } {
     provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Process.Test, hemo.Sandbox.Seatbelt, hemo.servers_tests.Off, Nudge(state, true), http.Client.Stub(http.ClientStubConfig.empty()) } {
-        http.ClientStubCtrl.on_post(URL, 200, "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"a\",\"function\":{\"name\":\"write\",\"arguments\":\"{\\\"path\\\":\\\"a\\\",\\\"content\\\":\\\"\\\"}\"}},{\"index\":1,\"id\":\"b\",\"function\":{\"name\":\"write\",\"arguments\":\"{\\\"path\\\":\\\"b\\\",\\\"content\\\":\\\"\\\"}\"}}]},\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n\n")
+        http.ClientStubCtrl.on_post(URL, 200, "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"my plan\",\"tool_calls\":[{\"index\":0,\"id\":\"a\",\"function\":{\"name\":\"write\",\"arguments\":\"{\\\"path\\\":\\\"a\\\",\\\"content\\\":\\\"\\\"}\"}},{\"index\":1,\"id\":\"b\",\"function\":{\"name\":\"write\",\"arguments\":\"{\\\"path\\\":\\\"b\\\",\\\"content\\\":\\\"\\\"}\"}}]},\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n\n")
         let s = setup()
         s.max_steps = 1
         let t = hemo.run_turn(chat()?, move s, "go")?
@@ -291,6 +291,8 @@ fn steer_in_batch(state: std.sync.Atomic<u64>) fails { std.sys.IoError } {
         let sent = http.ClientStubCtrl.requests()
         assert sent.len() == 2
         let last = match sent[1].body { .Json { data } => data.clone(), _ => "" }
+        // The thinking so far stays with the model.
+        assert t.chat.events[5].steer && last.contains("\"reasoning_content\":\"my plan\"")
         assert last.contains("\"tool_call_id\":\"b\"") && last.ends_with("{\"role\":\"user\",\"content\":\"wait, do this\"}]}")
     }
 }
@@ -304,5 +306,7 @@ fn steer_at_end(state: std.sync.Atomic<u64>) fails { std.sys.IoError } {
         s.max_steps = 1
         let t = hemo.run_turn(chat()?, move s, "go")?
         assert t.end is .Done && kinds(t.chat) == "chat user assistant user assistant"
+        // The task was done, so this is a new turn.
+        assert !t.chat.events[3].steer
     }
 }

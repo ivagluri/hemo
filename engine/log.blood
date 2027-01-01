@@ -25,7 +25,7 @@ pub struct Picture { pub file: str, pub mime: str }
 /// One line of the log. `kind` says which fields matter:
 /// - `chat`: `folder`, `model` and `text`, the system prompt, with `parts`. Always first.
 /// - `user`: `text` and `pictures`. `given` is what the model gets in place of `text` when that started a command or a skill,
-///   and `name` says which of the two.
+///   and `name` says which of the two. `steer` when it came in the middle of a task, which goes on with it.
 /// - `assistant`: `text`, `reasoning`, `calls`, `finish`, `model` and the token counts.
 /// - `result`: `call`, `name`, `text`, `failed`, `took_ms` and `pictures`.
 /// - `start`: `name`, the command that was run to start the model's server, `text`, what it printed, `failed` and `took_ms`.
@@ -59,6 +59,7 @@ pub struct Event {
     @std.Json(omit_empty: true)
     pub name: str = ""
     pub failed: bool = false
+    pub steer: bool = false
     @std.Json(omit_empty: true)
     pub parts: Vec<u64> = []
     pub from: u64 = 0
@@ -77,6 +78,9 @@ pub struct Event {
 
 /// A message's text as the model gets it.
 pub fn Event.said(e: Event) -> str { if e.given.is_empty() { e.text.clone() } else { e.given.clone() } }
+
+/// Whether a turn starts here: a message from the person, but not one that steers the turn under way.
+fn Event.opens(e: Event) -> bool { e.kind == "user" && !e.steer }
 
 /// The log is unreadable at `line`.
 @derive(std.Show)

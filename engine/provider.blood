@@ -168,11 +168,10 @@ fn num_at(v: std.json.Value, key: str, fallback: u64) -> u64 {
 }
 
 /// Builds the request. Reasoning goes back only for the current turn, where models that think
-/// between tool calls need it.
+/// between tool calls need it. Steering does not start a new one.
 /// Without `sees`, pictures are left out and said to be, because servers refuse them for a model that can't see.
 pub fn request_body(c: Chat, model: str, effort: str, tools: str, sees: bool, w: Prompts = Prompts {}) -> str needs { std.sys.Fs } {
-    let turn: u64 = 0
-    for i in 0..c.events.len() { if c.events[i].kind == "user" { turn = i } }
+    let turn = c.turn_start()
     let out = "{\"model\":${q(model)},\"stream\":true,\"stream_options\":{\"include_usage\":true}"
     if !effort.is_empty() { out.push(",\"reasoning_effort\":${q(effort)}") }
     out.push(",\"tools\":$tools,\"messages\":[")

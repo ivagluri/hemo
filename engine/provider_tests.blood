@@ -47,6 +47,12 @@ test "a request replays the log, with pictures after all results" {
         assert !text.contains("old thought") && text.contains("new thought")
         assert text.contains("data:image/png;base64,AQID")
         assert text.contains("\"reasoning_effort\":\"low\"")
+        // Steering goes on with the turn, and a message after it does not.
+        c.append(hemo.Event { kind: "user", text: "rather this", steer: true })?
+        let steered = hemo.request_body(c, "m", "", "[]", true)
+        assert !steered.contains("old thought") && steered.contains("new thought") && steered.contains("rather this")
+        c.append(hemo.Event { kind: "user", text: "third" })?
+        assert !hemo.request_body(c, "m", "", "[]", true).contains("new thought")
         std.sys.Fs.remove("${c.dir}/images/p.png")?
         assert hemo.request_body(c, "m", "", "[]", true).contains("A saved picture is missing")
     }

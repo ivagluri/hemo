@@ -159,6 +159,14 @@ fn thinks(log: std.sync.Mutex<Vec<str>>) fails { std.sys.IoError } {
         let next = c.clone()
         next.events.push(hemo.Event { kind: "user", text: "and now?" })
         assert next.size() < 1500 && next.left_out(2) is .None
+        // Steering takes nothing out, and neither hides what the next message does.
+        let steered = c.clone()
+        let at = steered.events.len()
+        steered.events.push(hemo.Event { kind: "user", text: "and now?", steer: true })
+        assert steered.size() > c.size() && steered.left_out(at) is .None
+        assert steered.left_out(at + 1) is .Some(y) && y.line == "About 19.9k tokens of earlier thinking left out"
+        steered.events.push(hemo.Event { kind: "user", text: "next" })
+        assert steered.size() < 1500
         // In the middle of the turn there is, and it keeps the latest steps with their thinking.
         assert compacted(mut c, setup(24000), false)?
         let e = c.events[c.events.len() - 1].clone()
