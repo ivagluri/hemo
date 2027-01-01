@@ -180,10 +180,11 @@ pub fn compact(mut c: Chat, mut s: Setup, by_hand: bool) -> bool needs { http.Cl
     let gone: u64 = 0
     for i in start..from { if c.events[i].kind == "user" || c.events[i].kind == "assistant" { gone += 1 } }
     let text = if c.unsaved { w.text("compacted_unsaved", [("summary", summary)]) } else { w.text("compacted", [("summary", summary), ("file", c.log_path())]) }
-    let asked: Option<u64> = .None
-    for i in 0..c.events.len() { if c.events[i].kind == "user" { asked = .Some(i) } }
-    // In the middle of a long turn, what the person asked for must not depend on the summary.
-    if asked is .Some(i) && i < from { text.push("\n\n${w.text("compacted_last", [("message", c.events[i].said())])}") }
+    // In the middle of a long turn, what the person asked for, and how they steered it, must not depend on the summary.
+    for i in c.turn_start()..from {
+        if c.events[i].kind != "user" { continue }
+        text.push("\n\n${w.text(if c.events[i].steer { "compacted_steer" } else { "compacted_last" }, [("message", c.events[i].said())])}")
+    }
     let e = Event { kind: "compact", text, from, count: gone, model: s.model.id.clone(), prompt_tokens: c.size() }
     let then = c.clone()
     then.events.push(e.clone())

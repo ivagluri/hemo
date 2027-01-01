@@ -131,7 +131,8 @@ fn own_requests() -> Vec<Prompt> {
         Prompt { key: "chat_clip", needs: ["text"], about: "A call or a result in it that is longer than compact_clip.", text: "{text}… (cut)" }
         Prompt { key: "compacted", needs: ["summary"], about: "What the model gets in place of the older messages. {file} is the chat's record.", text: "This chat was shortened. This is your summary of the earlier part:\n\n<summary>\n{summary}\n</summary>\n\nAll of it is still in {file}, one JSON object to a line, if you need a detail." }
         Prompt { key: "compacted_unsaved", needs: ["summary"], about: "The same in a private chat, which has no record.", text: "This chat was shortened. This is your summary of the earlier part:\n\n<summary>\n{summary}\n</summary>" }
-        Prompt { key: "compacted_last", needs: ["message"], about: "After that, when your last message is in the part that was summarized.", text: "The user's last message, word for word:\n\n{message}" }
+        Prompt { key: "compacted_last", needs: ["message"], about: "After that, when the message that started the latest task is in the part that was summarized.", text: "What the user last asked for, word for word:\n\n{message}" }
+        Prompt { key: "compacted_steer", needs: ["message"], about: "After that, for each message in that part that you sent while the model worked on it.", text: "What the user added during the work, word for word:\n\n{message}" }
         Prompt { key: "compacted_next", needs: ["summary", "message"], about: "Joins that to your next message, because some models take only one message from the user at a time.", text: "{summary}\n\nThe chat goes on:\n\n{message}" }
     ]
 }

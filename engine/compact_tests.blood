@@ -108,6 +108,43 @@ fn midway(log: std.sync.Mutex<Vec<str>>) fails { std.sys.IoError, std.Malformed,
     }
 }
 
+test "a request is kept word for word with what steered it, whichever of them was summarized" {
+    let log = std.sync.Mutex.new<Vec<str>>([])
+    defer { let _ = std.sync.Mutex.into_inner(move log) }
+    steered(log)?
+}
+
+fn steered(log: std.sync.Mutex<Vec<str>>) fails { std.sys.IoError } {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Process.Test, hemo.Sandbox.Seatbelt, hemo.servers_tests.Off, Watch(log), http.Client.Stub(http.ClientStubConfig.empty()) } {
+        http.ClientStubCtrl.on_post(URL, 200, says("SUMMARY"))
+        std.sys.Fs.make_dir_all("/work")?
+        let c = hemo.Chat.create("/data", "one", "/work", "m", "System.")?
+        c.append(hemo.Event { kind: "user", text: "an older task" })?
+        c.append(hemo.Event { kind: "assistant", text: "done" })?
+        c.append(hemo.Event { kind: "user", text: "do the thing" })?
+        step(mut c, "a", 36000)?
+        c.append(hemo.Event { kind: "user", text: "but in blue", steer: true })?
+        step(mut c, "b", 10)?
+        // The steering is among the latest messages, and only the request has gone.
+        assert compacted(mut c, setup(10000), false)?
+        let first = hemo.request_body(c, "m", "", "[]", true)
+        assert first.contains("asked for, word for word:\\n\\ndo the thing") && !first.contains("during the work") && first.contains("but in blue")
+        assert !first.contains("an older task")
+        // Later both have, and both are still there, once and in order.
+        step(mut c, "c", 36000)?
+        assert compacted(mut c, setup(10000), false)?
+        let body = hemo.request_body(c, "m", "", "[]", true)
+        assert body.contains("asked for, word for word:\\n\\ndo the thing\\n\\nWhat the user added during the work, word for word:\\n\\nbut in blue")
+        assert body.split("but in blue").len() == 2 && !body.contains("an older task")
+    }
+}
+
+/// A call and its result, of `size` bytes.
+fn step(mut c: hemo.Chat, id: str, size: u64) needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    c.append(hemo.Event { kind: "assistant", calls: [hemo.Call { id: id.clone(), name: "bash", args: "{}" }] })?
+    c.append(hemo.Event { kind: "result", call: id.clone(), name: "bash", text: "y".repeat(size) })?
+}
+
 test "when the whole chat no longer fits, a trimmed one is summarized, and failure changes nothing" {
     let log = std.sync.Mutex.new<Vec<str>>([])
     defer { let _ = std.sync.Mutex.into_inner(move log) }
