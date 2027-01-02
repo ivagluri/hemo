@@ -299,11 +299,13 @@ uint32_t hemo_pick_folder(uint8_t *out, size_t cap) {
     return run_panel(panel, out, cap);
 }
 
-// Asks where to save a file, with a name to start from. Asks before one that exists is replaced.
-uint32_t hemo_pick_save(const uint8_t *name, size_t len, uint8_t *out, size_t cap) {
+// Asks where to save a file, with a name and, if it is still there, a folder to start from. Asks before one that exists is replaced.
+uint32_t hemo_pick_save(const uint8_t *name, size_t len, const uint8_t *folder, size_t folder_len, uint8_t *out, size_t cap) {
     NSSavePanel *panel = [NSSavePanel savePanel];
     panel.canCreateDirectories = YES;
     panel.nameFieldStringValue = [[NSString alloc] initWithBytes:name length:len encoding:NSUTF8StringEncoding] ?: @"";
+    NSString *in = [[NSString alloc] initWithBytes:folder length:folder_len encoding:NSUTF8StringEncoding];
+    if (in.length && [NSFileManager.defaultManager fileExistsAtPath:in]) panel.directoryURL = [NSURL fileURLWithPath:in isDirectory:YES];
     return run_panel(panel, out, cap);
 }
 

@@ -287,7 +287,7 @@ fn State.act(mut s: State, move a: Act, reach: Reach, flags: Vec<std.sync.Atomic
             s.say = .Some(if ok { "Copied the picture" } else { "Could not copy the picture" })
         }
         .SaveAs(path) => {
-            let to = if reach.scripted { reach.pick.clone() } else { pick_save(file_name(path)) }
+            let to = if reach.scripted { reach.pick.clone() } else { pick_save(file_name(path), s.shelf.choices.saved_in) }
             if !to.is_empty() { s.save_copy(path, to) }
         }
         .CopyText(text) => s.wants.copy = .Some(move text)
@@ -524,10 +524,10 @@ fn pick_folder() -> str needs { Shim } {
     std.text.from_utf8(buf.slice(0, n)) catch { std.Malformed { .. } => "" }
 }
 
-/// Asks where to save a file, suggesting a name. Empty when cancelled. The dialog itself asks before replacing anything.
-fn pick_save(name: str) -> str needs { Shim } {
+/// Asks where to save a file, suggesting a name and a folder, which may be gone or `""`. Empty when cancelled. The dialog itself asks before replacing anything.
+fn pick_save(name: str, folder: str) -> str needs { Shim } {
     let buf: Vec<u8> = Vec.filled(4096, 0)
-    let n = Shim.pick_save(name, mut buf.items.slice_mut(0, 4096)).to_u64()
+    let n = Shim.pick_save(name, folder, mut buf.items.slice_mut(0, 4096)).to_u64()
     std.text.from_utf8(buf.slice(0, n)) catch { std.Malformed { .. } => "" }
 }
 
@@ -541,6 +541,12 @@ fn State.save_copy(mut s: State, path: str, to: str) needs { std.sys.Fs } {
         return
     }
     let done = try std.sys.Fs.copy_file_with(real, to, std.sys.CopyOptions {})
+    // A private chat leaves no trace of where its files went.
+    let folder = std.path.parent(to) ?? ""
+    if done is .Ok(_) && !is_private(s.page.id) && folder != s.shelf.choices.saved_in {
+        s.shelf.choices.saved_in = folder.clone()
+        s.keep_choices()
+    }
     s.say = .Some(match done { .Ok(_) => "Saved ${s.short_path(to)}", .Err(e) => "Could not save ${s.short_path(to)}: ${e.kind}" })
 }
 

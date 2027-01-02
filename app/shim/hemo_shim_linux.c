@@ -109,6 +109,7 @@ static struct {
     int (*gtk_dialog_run)(void *);
     char *(*gtk_file_chooser_get_filename)(void *);
     void (*gtk_file_chooser_set_current_name)(void *, const char *);
+    int (*gtk_file_chooser_set_current_folder)(void *, const char *);
     void (*gtk_file_chooser_set_do_overwrite_confirmation)(void *, int);
     void *(*gtk_menu_new)(void);
     void *(*gtk_menu_item_new_with_label)(const char *);
@@ -134,7 +135,7 @@ static bool gtk_ready(void) {
     LOAD(gtk_disable_setlocale) LOAD(gtk_init_check) LOAD(gtk_events_pending) LOAD(gtk_main_iteration)
     LOAD(gtk_widget_destroy) LOAD(gtk_widget_show_all) LOAD(gtk_widget_set_sensitive) LOAD(gtk_widget_get_visible)
     LOAD(gtk_file_chooser_dialog_new) LOAD(gtk_dialog_run) LOAD(gtk_file_chooser_get_filename)
-    LOAD(gtk_file_chooser_set_current_name) LOAD(gtk_file_chooser_set_do_overwrite_confirmation)
+    LOAD(gtk_file_chooser_set_current_name) LOAD(gtk_file_chooser_set_current_folder) LOAD(gtk_file_chooser_set_do_overwrite_confirmation)
     LOAD(gtk_menu_new) LOAD(gtk_menu_item_new_with_label) LOAD(gtk_check_menu_item_new_with_label) LOAD(gtk_check_menu_item_set_active)
     LOAD(gtk_separator_menu_item_new) LOAD(gtk_menu_item_set_submenu) LOAD(gtk_menu_shell_append) LOAD(gtk_menu_popup)
     LOAD(g_signal_connect_data) LOAD(g_object_ref_sink) LOAD(g_object_unref) LOAD(g_free)
@@ -170,14 +171,17 @@ uint32_t hemo_pick_folder(uint8_t *out, size_t cap) {
     return d ? run_chooser(d, out, cap) : 0;
 }
 
-// The same for where to save a file, with a name to start from. Asks before one that exists is replaced.
-uint32_t hemo_pick_save(const uint8_t *name, size_t len, uint8_t *out, size_t cap) {
+// The same for where to save a file, with a name and, if it is still there, a folder to start from. Asks before one that exists is replaced.
+uint32_t hemo_pick_save(const uint8_t *name, size_t len, const uint8_t *folder, size_t folder_len, uint8_t *out, size_t cap) {
     if (!gtk_ready()) return 0;
     char *start = strndup((const char *)name, len);
     if (!start) return 0;
     void *d = G.gtk_file_chooser_dialog_new("Save as", NULL, CHOOSE_SAVE, "_Cancel", CANCEL, "_Save", ACCEPT, NULL);
     if (d) {
         G.gtk_file_chooser_set_do_overwrite_confirmation(d, 1);
+        char *in = existing(folder, folder_len);
+        if (in) G.gtk_file_chooser_set_current_folder(d, in);
+        free(in);
         G.gtk_file_chooser_set_current_name(d, start);
     }
     free(start);

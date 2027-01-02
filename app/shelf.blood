@@ -29,7 +29,15 @@ pub struct PluginChoice { pub name: str, pub on: bool = true, pub kept: str = ""
 
 /// The last choices, used for new chats.
 @derive(std.Json)
-pub struct Choices { pub model: str = "", pub effort: str = "", pub side: bool = true, pub projects: Vec<Project> = [], pub plugins: Vec<PluginChoice> = [] }
+pub struct Choices {
+    pub model: str = ""
+    pub effort: str = ""
+    pub side: bool = true
+    pub projects: Vec<Project> = []
+    pub plugins: Vec<PluginChoice> = []
+    /// Where Save As… last put a file, and so where it opens next.
+    pub saved_in: str = ""
+}
 
 /// `data` is Hemo's folder, and `private` the temporary one for chats that are not saved.
 pub struct Shelf { pub data: str, pub private: str = "", pub chats: Vec<Card> = [], pub choices: Choices = Choices {} }

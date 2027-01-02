@@ -1,5 +1,5 @@
 """Files the model gives by linking them: as lines that open them, videos in place. usage: present.py PATH_TO_APP [KEEP_DIR]"""
-import os, shutil
+import json, os, shutil
 
 from harness import FINDER, MAC, SHOTS, T, asked, done, dump, play
 
@@ -43,6 +43,12 @@ try:
     assert open(f"{T}/home/saved clip.mp4", "rb").read() == clip and N["saved"] == "Saved ~/saved clip.mp4", N
     assert N["nowhere"].startswith("Could not save") and N["itself"] == "It is already saved there", N
     assert open(f"{WORK}/clip.mp4", "rb").read() == clip
+    # The dialog opens there next time, also after a restart. What failed does not count.
+    assert json.load(open(f"{T}/data/Choices.json"))["saved_in"] == f"{T}/home"
+    # A private chat can save too, but where is not remembered.
+    p = play(["type /private", "key enter", "sleep 50", answer(f"[A clip](<{T}/assets/clip.mp4>)"), "key enter", "wait", "sleep 100", "menuat 120 300", f"pick {T}/bin/private.mp4", "choose Save As…", "sleep 200", dump("private"), f"shot {SHOTS}/p3-private.png"])
+    assert p["private"][0]["notice"].startswith("Saved") and os.path.exists(f"{T}/bin/private.mp4"), p["private"][0]
+    assert json.load(open(f"{T}/data/Choices.json"))["saved_in"] == f"{T}/home"
     # One that can't be played is a file to open on Linux, where a decoder may only be missing.
     b = play([answer(f"[Broken](<{WORK}/broken.mp4>)"), "key enter", "wait", "sleep 500", dump("broken")], "--folder", T)
     broken = b["broken"][1].split("User|answer")[-1]
