@@ -108,6 +108,8 @@ static struct {
     void *(*gtk_file_chooser_dialog_new)(const char *, void *, int, const char *, ...);
     int (*gtk_dialog_run)(void *);
     char *(*gtk_file_chooser_get_filename)(void *);
+    void (*gtk_file_chooser_set_current_name)(void *, const char *);
+    void (*gtk_file_chooser_set_do_overwrite_confirmation)(void *, int);
     void *(*gtk_menu_new)(void);
     void *(*gtk_menu_item_new_with_label)(const char *);
     void *(*gtk_check_menu_item_new_with_label)(const char *);
@@ -132,6 +134,7 @@ static bool gtk_ready(void) {
     LOAD(gtk_disable_setlocale) LOAD(gtk_init_check) LOAD(gtk_events_pending) LOAD(gtk_main_iteration)
     LOAD(gtk_widget_destroy) LOAD(gtk_widget_show_all) LOAD(gtk_widget_set_sensitive) LOAD(gtk_widget_get_visible)
     LOAD(gtk_file_chooser_dialog_new) LOAD(gtk_dialog_run) LOAD(gtk_file_chooser_get_filename)
+    LOAD(gtk_file_chooser_set_current_name) LOAD(gtk_file_chooser_set_do_overwrite_confirmation)
     LOAD(gtk_menu_new) LOAD(gtk_menu_item_new_with_label) LOAD(gtk_check_menu_item_new_with_label) LOAD(gtk_check_menu_item_set_active)
     LOAD(gtk_separator_menu_item_new) LOAD(gtk_menu_item_set_submenu) LOAD(gtk_menu_shell_append) LOAD(gtk_menu_popup)
     LOAD(g_signal_connect_data) LOAD(g_object_ref_sink) LOAD(g_object_unref) LOAD(g_free)
@@ -145,13 +148,10 @@ static bool gtk_ready(void) {
 
 static void gtk_settle(void) { while (G.gtk_events_pending()) G.gtk_main_iteration(); }
 
-// Asks for a folder with GTK's chooser. Copies the path into out and returns its length, or 0 when cancelled or when
-// there is no GTK.
-uint32_t hemo_pick_folder(uint8_t *out, size_t cap) {
-    if (!gtk_ready()) return 0;
-    enum { SELECT_FOLDER = 2, CANCEL = -6, ACCEPT = -3 };
-    void *d = G.gtk_file_chooser_dialog_new("Add project", NULL, SELECT_FOLDER, "_Cancel", CANCEL, "_Add project", ACCEPT, NULL);
-    if (!d) return 0;
+enum { CHOOSE_SAVE = 1, CHOOSE_FOLDER = 2, CANCEL = -6, ACCEPT = -3 };
+
+// Runs a file chooser. Copies the path into out and returns its length, or 0 when cancelled.
+static uint32_t run_chooser(void *d, uint8_t *out, size_t cap) {
     char *path = G.gtk_dialog_run(d) == ACCEPT ? G.gtk_file_chooser_get_filename(d) : NULL;
     G.gtk_widget_destroy(d);
     gtk_settle();
@@ -160,6 +160,28 @@ uint32_t hemo_pick_folder(uint8_t *out, size_t cap) {
     if (n) memcpy(out, path, n);
     G.g_free(path);
     return (uint32_t)n;
+}
+
+// Asks for a folder with GTK's chooser. Copies the path into out and returns its length, or 0 when cancelled or when
+// there is no GTK.
+uint32_t hemo_pick_folder(uint8_t *out, size_t cap) {
+    if (!gtk_ready()) return 0;
+    void *d = G.gtk_file_chooser_dialog_new("Add project", NULL, CHOOSE_FOLDER, "_Cancel", CANCEL, "_Add project", ACCEPT, NULL);
+    return d ? run_chooser(d, out, cap) : 0;
+}
+
+// The same for where to save a file, with a name to start from. Asks before one that exists is replaced.
+uint32_t hemo_pick_save(const uint8_t *name, size_t len, uint8_t *out, size_t cap) {
+    if (!gtk_ready()) return 0;
+    char *start = strndup((const char *)name, len);
+    if (!start) return 0;
+    void *d = G.gtk_file_chooser_dialog_new("Save as", NULL, CHOOSE_SAVE, "_Cancel", CANCEL, "_Save", ACCEPT, NULL);
+    if (d) {
+        G.gtk_file_chooser_set_do_overwrite_confirmation(d, 1);
+        G.gtk_file_chooser_set_current_name(d, start);
+    }
+    free(start);
+    return d ? run_chooser(d, out, cap) : 0;
 }
 
 // Menus. Each line is a depth (0 or 1), a flag (t ticked, g gray, - separator, . plain) and a label.

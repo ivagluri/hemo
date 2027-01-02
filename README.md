@@ -76,6 +76,6 @@ Does what the Mac version does, but for the gaps below. Tried only on Debian 13 
 
 Shortcuts with Cmd are on Ctrl; Ctrl with the arrows or Backspace goes by word, Home and End stay in the message, and Ctrl-Page Up and Ctrl-Page Down go through the chats.
 
-Still missing: input methods, so Japanese, for example, can be pasted but not typed, and scripts that DejaVu lacks, such as Thai and Hindi. Under Wayland, files can't be dropped on the window and pictures can't be copied or pasted. Menus and the folder chooser come from GTK 3; without it, or under Wayland, a right-click shows a list in the window instead.
+Still missing: input methods, so Japanese, for example, can be pasted but not typed, and scripts that DejaVu lacks, such as Thai and Hindi. Under Wayland, files can't be dropped on the window and pictures can't be copied or pasted. Menus, the folder chooser and the save dialog come from GTK 3; without it, or under Wayland, a right-click shows a list in the window instead.
 
 The sandbox is [bubblewrap](https://github.com/containers/bubblewrap) at `/usr/bin/bwrap`; without it, sandboxed commands don't run. The rules are the same, except that commands see only their own processes and no graphics card, and `/run/user` is hidden, which keeps them from the desktop session, systemd and the keyring. The X11 display is out of reach too, because any program on it can type into other windows: a sandboxed command can't open windows or use the clipboard. That takes Linux 6.12 and Perl.

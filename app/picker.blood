@@ -64,6 +64,8 @@ pub enum Act {
     /// Opens a file from the chat, or shows it in the Finder if opening might run it.
     OpenGiven(str)
     CopyPicture(str)
+    /// Asks where to, and puts a copy of a file from the chat there.
+    SaveAs(str)
     CopyText(str)
     ToggleBlock(u64)
     BoxCut

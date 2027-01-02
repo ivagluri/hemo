@@ -280,18 +280,31 @@ uint32_t hemo_trash(const uint8_t *path, size_t len) {
     return p && [NSFileManager.defaultManager trashItemAtURL:[NSURL fileURLWithPath:p] resultingItemURL:nil error:nil];
 }
 
-// Asks for a folder. Copies its path into out and returns its length, or 0 when cancelled.
+// Runs an open or save panel. Copies the path into out and returns its length, or 0 when cancelled.
+static uint32_t run_panel(NSSavePanel *panel, uint8_t *out, size_t cap) {
+    if ([panel runModal] != NSModalResponseOK) return 0;
+    NSData *d = [panel.URL.path dataUsingEncoding:NSUTF8StringEncoding];
+    if (!d || d.length > cap) return 0;
+    memcpy(out, d.bytes, d.length);
+    return (uint32_t)d.length;
+}
+
+// Asks for a folder.
 uint32_t hemo_pick_folder(uint8_t *out, size_t cap) {
     NSOpenPanel *panel = [NSOpenPanel openPanel];
     panel.canChooseFiles = NO;
     panel.canChooseDirectories = YES;
     panel.canCreateDirectories = YES;
     panel.prompt = @"Add project";
-    if ([panel runModal] != NSModalResponseOK) return 0;
-    NSData *d = [panel.URL.path dataUsingEncoding:NSUTF8StringEncoding];
-    if (!d || d.length > cap) return 0;
-    memcpy(out, d.bytes, d.length);
-    return (uint32_t)d.length;
+    return run_panel(panel, out, cap);
+}
+
+// Asks where to save a file, with a name to start from. Asks before one that exists is replaced.
+uint32_t hemo_pick_save(const uint8_t *name, size_t len, uint8_t *out, size_t cap) {
+    NSSavePanel *panel = [NSSavePanel savePanel];
+    panel.canCreateDirectories = YES;
+    panel.nameFieldStringValue = [[NSString alloc] initWithBytes:name length:len encoding:NSUTF8StringEncoding] ?: @"";
+    return run_panel(panel, out, cap);
 }
 
 // Menus. Each line is a depth (0 or 1), a flag (t ticked, g gray, - separator, . plain) and a label.

@@ -48,7 +48,7 @@ fn Script.step(mut r: Script, mut s: State, mut w: ui.Scene<Msg>, sh: ui.Window,
         "patience" => r.patience = n[0].to_u64() * 1000000000
         "waitall" => if s.busy() > 0 { return false }
         "waitname" => if s.card(s.page.id) is .Some(c) { if !c.named { return false } } else { return false }
-        // The folder the next folder chooser gives.
+        // What the next folder chooser or save dialog gives.
         "pick" => r.pick = rest.clone()
         // What the clipboard holds besides text: letters as `hemo_paste_test` has them, then a file.
         "board" => r.files = if rest.is_empty() { [] } else { [word_of(rest), rest[word_of(rest).len() + 1..rest.len()].clone()] }

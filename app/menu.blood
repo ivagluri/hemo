@@ -135,6 +135,7 @@ fn State.place_menu(s: State, x: f32, y: f32) -> Menu {
         m.gap(0)
         m.add("Open", .OpenGiven(path.clone()))
         m.add(show_in("Show"), .Reveal(path.clone()))
+        m.add("Save As…", .SaveAs(path.clone()))
         if s.page.log.media[id].kind == .Picture { m.add("Copy Picture", .CopyPicture(path)) }
         return m
     }
@@ -143,6 +144,7 @@ fn State.place_menu(s: State, x: f32, y: f32) -> Menu {
         m.gap(0)
         m.add("Open", .OpenGiven(path.clone()))
         m.add(show_in("Show"), .Reveal(path.clone()))
+        m.add("Save As…", .SaveAs(path.clone()))
         m.add("Copy Path", .CopyText(path))
         return m
     }

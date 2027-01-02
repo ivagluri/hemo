@@ -18,6 +18,7 @@ extern service Shim {
     fn copy_picture(path: [u8]) -> u32 = "hemo_copy_picture"
     fn trash(path: [u8]) -> u32 = "hemo_trash"
     fn pick_folder(mut out: [u8]) -> u32 = "hemo_pick_folder"
+    fn pick_save(name: [u8], mut out: [u8]) -> u32 = "hemo_pick_save"
     fn size_hold() = "hemo_size_hold"
     fn size_keep() = "hemo_size_keep"
     fn window_seen() -> u32 = "hemo_window_seen"
